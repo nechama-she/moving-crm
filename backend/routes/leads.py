@@ -1571,6 +1571,10 @@ def get_leads(
             | Lead.number.ilike(q)
             | (Lead.number == re.sub(r'-\d+$', '', search.strip()))
             | Lead.contacts.any(LeadContact.value.ilike(q) | phone_search_condition(LeadContact.value, search))
+            # Any id, pasted whole: the lead's, its Facebook id, or one of its jobs' (each indexed).
+            | (Lead.id == search.strip())
+            | (Lead.facebook_user_id == search.strip())
+            | Lead.id.in_(db.query(LeadJob.lead_id).filter(LeadJob.id == search.strip()))
         )
 
     from lead_overview import overview
