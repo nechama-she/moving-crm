@@ -269,7 +269,7 @@ function ThirdPartyPayoutEditor({
           </span>
         ) : null}
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 1fr) minmax(120px, .45fr)", gap: 8 }}>
+      <div className="lead-payout-fields" style={{ display: "grid", gridTemplateColumns: "minmax(180px, 1fr) minmax(120px, .45fr)", gap: 8 }}>
         <label style={{ display: "grid", gap: 4, color: "#3e3e3c", fontSize: 12, fontWeight: 600 }}>
           Recipient
           <input value={recipient} onChange={(event) => setRecipient(event.target.value)} placeholder="Person or company" style={{ border: "1px solid #c9c7c5", borderRadius: 4, padding: "8px 12px", background: "#fff", color: "#181818", boxShadow: "inset 0 1px 2px rgba(0,0,0,.05)" }} />
@@ -3679,7 +3679,7 @@ export default function LeadDetail() {
           <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: 10, display: "grid", gap: 8 }}>
             <strong style={{ fontSize: 12, color: "#334155" }}>Add Job</strong>
             <div style={{ display: "grid", gap: 10 }}>
-              <div style={{ display: "grid", gap: 8, gridTemplateColumns: "minmax(220px, 1fr) 170px 170px" }}>
+              <div className="lead-new-job-grid" style={{ display: "grid", gap: 8, gridTemplateColumns: "minmax(220px, 1fr) 170px 170px" }}>
               <label style={{ display: "grid", gap: 4, fontSize: 11, color: "#475569" }}>
                 Company
                 <select value={newJobDraft.company_id} onChange={(e) => setNewJobDraft((prev) => ({ ...prev, company_id: e.target.value }))} style={{ border: "1px solid #cbd5e1", borderRadius: 4, padding: "6px 8px", fontSize: 12, background: "#fff" }}>
