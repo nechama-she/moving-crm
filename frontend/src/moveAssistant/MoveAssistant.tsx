@@ -1,6 +1,6 @@
 // The move page assistant: a chat with BoxBot about this move only. BoxBot saves the customer's changes through
 // the page's own API, and asks the page to open its signing windows; the customer signs there, never the chat.
-import { Fragment, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { AssistantError, callAssistant, displayText, type AssistantConfig } from './assistantClient';
 import type { AssistantMessage, AssistantMove, AssistantReply, AssistantStep, Audience, BotAction, PageScreen, SlotCard } from './assistantTypes';
 import './MoveAssistant.css';
@@ -58,6 +58,33 @@ type Edge = 'corner' | 'left' | 'top';
 
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
+// The rep view has two tabs: the rep's own chat, and the customer's chat as the customer sees it, read only.
+type Tab = 'mine' | 'theirs';
+const TABS: [Tab, string][] = [['mine', 'My chat'], ['theirs', "Customer's chat"]];
+type Theirs = { messages: AssistantMessage[]; loading: boolean; error: string; loadedAt: number | null };
+const THEIRS_FAILED = "I couldn't load the customer's chat just now. Please try again.";
+// In the viewer's own time: "Nov 30, 3:05 PM" under a message, "3:05 PM" for the last update.
+const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+// A tap on a tab (the chosen one too) squeezes its label and springs it back with a slight overshoot.
+const POP: Keyframe[] = [
+  { transform: 'scale(.74)', easing: 'cubic-bezier(.3,.5,.4,1)' },
+  { transform: 'scale(1.075)', offset: .5, easing: 'cubic-bezier(.45,0,.55,1)' },
+  { transform: 'scale(1)' },
+];
+function pop(element: HTMLElement) {
+  if (typeof element.animate !== 'function' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  element.animate(POP, { duration: 560 });
+}
+// The customer's chat shows a time once per run of messages: at the start, after a 10-minute pause, or on a new day.
+const newGroup = (seconds: number, before?: number) => before === undefined || seconds - before >= 600
+  || new Date(seconds * 1000).toDateString() !== new Date(before * 1000).toDateString();
+const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+// The typing box grows with its text, up to 120px.
+function fitInput(box: HTMLTextAreaElement) {
+  box.style.height = '';
+  box.style.height = `${Math.min(120, box.scrollHeight)}px`;
+}
+
 export default function MoveAssistant({ config, audience, move, steps, headers, hidden, onScreen, onBotAction, onReplied, onSessionEnded, onReverify }: Props) {
   const rep = audience === 'rep';
   // Open when the page was refreshed with the window open; closing it (not a page screen covering it) clears this.
@@ -85,9 +112,38 @@ export default function MoveAssistant({ config, audience, move, steps, headers, 
   const panel = useRef<HTMLElement>(null);
   const [size, setSize] = useState<Size | null>(() => kept.read());
   const [resizing, setResizing] = useState(false);
+  // Rep view only. The customer's chat has its own state and its own request, never mixed with the rep's.
+  const [tab, setTab] = useState<Tab>('mine');
+  const [theirs, setTheirs] = useState<Theirs>({ messages: [], loading: false, error: '', loadedAt: null });
+  const watching = useRef<AbortController | null>(null);
+  const theirLog = useRef<HTMLDivElement>(null);
 
   // Leaving stops the request in flight; a window that comes back (React mounts it again) asks for the greeting again.
   useEffect(() => () => { request.current?.abort(); opened.current = false; }, []);
+
+  // The window always opens on the rep's own chat.
+  useEffect(() => { if (!open) setTab('mine'); }, [open]);
+
+  // The customer's chat loads each time its tab is opened (Refresh loads it again; nothing polls). Leaving the tab or
+  // closing the window stops the load.
+  useEffect(() => {
+    if (!rep || !open || tab !== 'theirs') return;
+    void loadTheirs();
+    return () => {
+      watching.current?.abort();
+      watching.current = null;
+      setTheirs(current => current.loading ? { ...current, loading: false } : current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadTheirs() is read when the tab opens, not a reason to run again.
+  }, [rep, open, tab]);
+
+  useEffect(() => {
+    const box = theirLog.current;
+    if (box) box.scrollTo({ top: box.scrollHeight, behavior: 'auto' });
+  }, [theirs.messages, theirs.loading, theirs.error, tab]);
+
+  // Back on the rep's own chat: the typing box keeps the draft at its height.
+  useEffect(() => { if (tab === 'mine' && input.current) fitInput(input.current); }, [tab]);
 
   // The window opens by itself 5 seconds after each page load (a refresh too, even after the customer closed it),
   // and not over one of the page's screens: it then waits until the screen closes.
@@ -120,7 +176,7 @@ export default function MoveAssistant({ config, audience, move, steps, headers, 
   useEffect(() => {
     const box = log.current;
     if (box) box.scrollTo({ top: box.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-  }, [messages, thinking, slow, open]);
+  }, [messages, thinking, slow, open, tab]);
 
   // A message can take several seconds, because BoxBot saves it to the page first.
   useEffect(() => {
@@ -218,10 +274,82 @@ export default function MoveAssistant({ config, audience, move, steps, headers, 
     onScreen(type);
   }
 
+  // The customer's chat, read only. It never sends a message, never asks the page to reload or open anything, and
+  // always asks as the customer: BoxBot gives a rep's link the customer's conversation, and nothing more.
+  async function loadTheirs() {
+    watching.current?.abort();
+    const controller = new AbortController();
+    watching.current = controller;
+    setTheirs(current => ({ ...current, loading: true, error: '' }));
+    try {
+      const answer = await callAssistant({ config, accessId: move.accessId, audience, headers, signal: controller.signal, history: true });
+      if (controller.signal.aborted) return;
+      setTheirs({ messages: answer.history ?? [], loading: false, error: '', loadedAt: Date.now() });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setTheirs(current => ({ ...current, loading: false, error: error instanceof AssistantError && error.kind === 'busy' ? error.message : THEIRS_FAILED }));
+      if (error instanceof AssistantError && error.kind === 'session') onSessionEnded();
+    } finally {
+      if (watching.current === controller) watching.current = null;
+    }
+  }
+
+  function tabKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const next: Tab | null = event.key === 'Home' ? 'mine' : event.key === 'End' ? 'theirs'
+      : event.key === 'ArrowLeft' || event.key === 'ArrowRight' ? (tab === 'mine' ? 'theirs' : 'mine') : null;
+    if (!next) return;
+    event.preventDefault();
+    setTab(next);
+    document.getElementById(`ma-tab-${next}`)?.focus();
+  }
+
   const done = steps.filter(step => step.state === 'done').length;
   const left = steps.length - done;
   const company = move.company;
   const lastAssistant = [...messages].reverse().find(item => item.role === 'assistant' && !item.failed);
+
+  // The rep's own chat, and on the customer's link the whole window under the steps: the same as before the tabs.
+  const mine = (
+    <>
+      <div className="ma-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
+        {messages.map(item => (
+          <div key={item.id} className={`ma-row is-${item.role}`}>
+            <div className={`ma-bubble${item.failed ? ' is-failed' : ''}`}>
+              <RichText text={item.role === 'customer' ? displayText(item.text) : item.text} />
+              {item.failed && <button type="button" className="ma-retry" disabled={thinking} onClick={() => retry(item)}>Try again</button>}
+              {item.cards?.map((card, index) => <Slots key={index} card={card} disabled={thinking || item !== lastAssistant} onPick={start => send(`Book ${start}`)} />)}
+            </div>
+          </div>
+        ))}
+        {thinking && (
+          <div className="ma-row is-assistant">
+            <div className="ma-bubble ma-typing" aria-label="The assistant is typing"><i /><i /><i />
+              {greeting ? <span>Looking over your move details...</span> : slow && <span>Working on it. This can take a few seconds.</span>}</div>
+          </div>
+        )}
+      </div>
+
+      {!thinking && quickReplies.length > 0 && (
+        <div className="ma-suggest" aria-label="Quick replies">
+          {quickReplies.map(text => <button key={text} type="button" onClick={() => send(text)}>{text}</button>)}
+        </div>
+      )}
+
+      <form className="ma-compose" onSubmit={event => { event.preventDefault(); send(); }}>
+        {!move.readOnly && (
+          <button type="button" className="ma-icon-btn" aria-label="Upload photos or videos" title="Upload photos or videos" onClick={() => screen('upload_files')}>
+            <Icon name="clip" size={18} />
+          </button>
+        )}
+        <label className="ma-sr" htmlFor="move-assistant-input">Message</label>
+        <textarea id="move-assistant-input" ref={input} rows={1} value={draft} maxLength={1500} placeholder={rep ? 'Ask about this move' : 'Ask about your move or estimate'}
+          onChange={event => { setDraft(event.target.value); fitInput(event.target); }}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }} />
+        <button type="submit" className="ma-send" aria-label="Send" disabled={!draft.trim() || thinking}><Icon name="send" size={18} /></button>
+      </form>
+      <p className="ma-foot">{rep ? 'A separate conversation from the customer\'s. Changes are saved to this move.' : 'Changes you ask for are saved to this page. You always sign yourself.'}</p>
+    </>
+  );
 
   return (
     <div className={`ma-root${hidden ? ' is-hidden' : ''}`}>
@@ -259,6 +387,18 @@ export default function MoveAssistant({ config, audience, move, steps, headers, 
             <button type="button" className="ma-icon-btn" aria-label="Close assistant" onClick={close}><Icon name="close" size={18} /></button>
           </header>
 
+          {rep && (
+            <div className="ma-switch">
+              <div className={`ma-tabs is-${tab}`} role="tablist" aria-label="Conversations" onKeyDown={tabKeys}>
+                <span className="ma-thumb" aria-hidden="true" />
+                {TABS.map(([id, label]) => (
+                  <button key={id} id={`ma-tab-${id}`} type="button" role="tab" className={`ma-tab${tab === id ? ' is-active' : ''}`}
+                    aria-selected={tab === id} aria-controls={`ma-pane-${id}`} tabIndex={tab === id ? 0 : -1} onClick={event => { pop(event.currentTarget); setTab(id); }}>{label}</button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <nav className="ma-progress" aria-label="Your steps">
             <div className="ma-progress-top">
               <span>Your estimate</span>
@@ -277,47 +417,50 @@ export default function MoveAssistant({ config, audience, move, steps, headers, 
             </ol>
           </nav>
 
-          <div className="ma-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
-            {messages.map(item => (
-              <div key={item.id} className={`ma-row is-${item.role}`}>
-                <div className={`ma-bubble${item.failed ? ' is-failed' : ''}`}>
-                  <RichText text={item.role === 'customer' ? displayText(item.text) : item.text} />
-                  {item.failed && <button type="button" className="ma-retry" disabled={thinking} onClick={() => retry(item)}>Try again</button>}
-                  {item.cards?.map((card, index) => <Slots key={index} card={card} disabled={thinking || item !== lastAssistant} onPick={start => send(`Book ${start}`)} />)}
+          {!rep ? mine : tab === 'mine'
+            ? <div className="ma-pane" id="ma-pane-mine" role="tabpanel" aria-labelledby="ma-tab-mine">{mine}</div>
+            : (
+              <div className="ma-pane" id="ma-pane-theirs" role="tabpanel" aria-labelledby="ma-tab-theirs">
+                <div className="ma-log" ref={theirLog} role="log" aria-live="polite" aria-busy={theirs.loading} aria-label="The customer's conversation">
+                  {theirs.messages.map((item, index) => (
+                    <Fragment key={item.id}>
+                      {item.ts !== undefined && newGroup(item.ts, theirs.messages[index - 1]?.ts) && (
+                        <time className="ma-when" dateTime={new Date(item.ts * 1000).toISOString()}>{stamp(item.ts)}</time>
+                      )}
+                      <div className={`ma-row is-${item.role}`}>
+                        <div className="ma-bubble" title={item.ts !== undefined ? stamp(item.ts) : undefined}>
+                          <RichText text={item.role === 'customer' ? displayText(item.text) : item.text} />
+                        </div>
+                      </div>
+                    </Fragment>
+                  ))}
+                  {!theirs.messages.length && theirs.loadedAt !== null && !theirs.loading && !theirs.error && (
+                    <div className="ma-empty"><Icon name="chat" size={26} /><span>The customer hasn't chatted yet.</span></div>
+                  )}
+                  {theirs.loading && (
+                    <div className="ma-row is-assistant">
+                      <div className="ma-bubble ma-typing" aria-label="Loading the customer's chat"><i /><i /><i /><span>Loading the customer's chat...</span></div>
+                    </div>
+                  )}
+                  {theirs.error && !theirs.loading && (
+                    <div className="ma-row is-assistant">
+                      <div className="ma-bubble is-failed" role="alert"><p>{theirs.error}</p>
+                        <button type="button" className="ma-retry" onClick={() => void loadTheirs()}>Try again</button></div>
+                    </div>
+                  )}
+                </div>
+                <div className="ma-watchbar">
+                  <Icon name="eye" size={16} />
+                  <span className="ma-watch-text">
+                    <span>What the customer sees, read only</span>
+                    <small>{theirs.loading ? 'Updating...' : theirs.loadedAt !== null ? `Updated ${clock(theirs.loadedAt)}` : ' '}</small>
+                  </span>
+                  <button type="button" className={`ma-refresh${theirs.loading ? ' is-loading' : ''}`} aria-label="Refresh the customer's chat" title="Refresh" disabled={theirs.loading} onClick={() => void loadTheirs()}>
+                    <Icon name="refresh" size={18} />
+                  </button>
                 </div>
               </div>
-            ))}
-            {thinking && (
-              <div className="ma-row is-assistant">
-                <div className="ma-bubble ma-typing" aria-label="The assistant is typing"><i /><i /><i />
-                  {greeting ? <span>Looking over your move details...</span> : slow && <span>Working on it. This can take a few seconds.</span>}</div>
-              </div>
             )}
-          </div>
-
-          {!thinking && quickReplies.length > 0 && (
-            <div className="ma-suggest" aria-label="Quick replies">
-              {quickReplies.map(text => <button key={text} type="button" onClick={() => send(text)}>{text}</button>)}
-            </div>
-          )}
-
-          <form className="ma-compose" onSubmit={event => { event.preventDefault(); send(); }}>
-            {!move.readOnly && (
-              <button type="button" className="ma-icon-btn" aria-label="Upload photos or videos" title="Upload photos or videos" onClick={() => screen('upload_files')}>
-                <Icon name="clip" size={18} />
-              </button>
-            )}
-            <label className="ma-sr" htmlFor="move-assistant-input">Message</label>
-            <textarea id="move-assistant-input" ref={input} rows={1} value={draft} maxLength={1500} placeholder={rep ? 'Ask about this move' : 'Ask about your move or estimate'}
-              onChange={event => {
-                setDraft(event.target.value);
-                event.target.style.height = '';
-                event.target.style.height = `${Math.min(120, event.target.scrollHeight)}px`;
-              }}
-              onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }} />
-            <button type="submit" className="ma-send" aria-label="Send" disabled={!draft.trim() || thinking}><Icon name="send" size={18} /></button>
-          </form>
-          <p className="ma-foot">{rep ? 'A separate conversation from the customer\'s. Changes are saved to this move.' : 'Changes you ask for are saved to this page. You always sign yourself.'}</p>
         </section>
       )}
     </div>
@@ -360,7 +503,7 @@ function bold(line: string): ReactNode {
   return line.split(/(\*\*[^*]+\*\*)/).map((part, i) => part.startsWith('**') && part.endsWith('**') && part.length > 4 ? <strong key={i}>{part.slice(2, -2)}</strong> : part);
 }
 
-function Icon({ name, size }: { name: 'chat' | 'close' | 'phone' | 'clip' | 'send' | 'check' | 'grow' | 'shrink'; size: number }) {
+function Icon({ name, size }: { name: 'chat' | 'close' | 'phone' | 'clip' | 'send' | 'check' | 'grow' | 'shrink' | 'eye' | 'refresh'; size: number }) {
   const paths: Record<typeof name, ReactNode> = {
     chat: <><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12Z" /><path d="M8.5 11h.01M12 11h.01M15.5 11h.01" strokeWidth="2.6" /></>,
     close: <path d="M6 6l12 12M18 6 6 18" />,
@@ -370,6 +513,8 @@ function Icon({ name, size }: { name: 'chat' | 'close' | 'phone' | 'clip' | 'sen
     check: <path d="m5 12.5 4.5 4.5L19 7.5" strokeWidth="3" />,
     grow: <path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7" />,
     shrink: <path d="M19 10h-5V5M14 10l6-6M5 14h5v5M10 14l-6 6" />,
+    eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="2.8" /></>,
+    refresh: <><path d="M20 11a8 8 0 0 0-14.4-4.6L4 8M4 3.5V8h4.5" /><path d="M4 13a8 8 0 0 0 14.4 4.6L20 16M20 20.5V16h-4.5" /></>,
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
