@@ -74,6 +74,24 @@ const META_FIELDS: Field[] = [
     description: "Sent automatically on Messenger or Instagram when a new lead comes from there.",
     placeholders: "{first_name}, {company_name}, {company_phone}, {smartmoving_id}, {customer_link}",
   },
+  {
+    key: "rep_assignment_meta",
+    label: "Rep Assignment message",
+    description: "For a lead from Messenger or Instagram, when it is assigned to a sales rep.",
+    placeholders: "{first_name}, {rep_name}, {company_name}, {company_phone}, {customer_link}",
+  },
+  {
+    key: "day2_followup_meta",
+    label: "Day 2 Followup message",
+    description: "For a lead from Messenger or Instagram, ~2 days after lead creation if the client has not responded.",
+    placeholders: "{first_name}, {company_name}",
+  },
+  {
+    key: "day3_followup_meta",
+    label: "Day 3 Followup message",
+    description: "For a lead from Messenger or Instagram, ~3 days after lead creation if the client has not responded.",
+    placeholders: "{first_name}, {company_name}",
+  },
 ];
 
 // An HTML field is saved as base64 of its UTF-8 (key_base64), as the server reads it back.

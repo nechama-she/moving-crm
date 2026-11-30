@@ -72,7 +72,7 @@ SYSTEM_DEFAULT_PREFIX = "sms_system_default."
 EMAIL_TEMPLATE_KEYS = ["welcome_email_subject", "welcome_email_body"]
 EMAIL_SYSTEM_DEFAULT_PREFIX = "email_system_default."
 # The automated Messenger/Instagram messages: the same system default and company templates, with no text of their own.
-META_TEMPLATE_KEYS = ["welcome_meta"]
+META_TEMPLATE_KEYS = ["welcome_meta", "rep_assignment_meta", "day2_followup_meta", "day3_followup_meta"]
 META_SYSTEM_DEFAULT_PREFIX = "meta_system_default."
 SMS = (TEMPLATE_KEYS, SYSTEM_DEFAULT_PREFIX, DEFAULTS)
 EMAIL = (EMAIL_TEMPLATE_KEYS, EMAIL_SYSTEM_DEFAULT_PREFIX, {})
@@ -195,6 +195,9 @@ class EmailTemplatesUpdate(BaseModel):
 
 class MetaTemplatesUpdate(BaseModel):
     welcome_meta: str | None = Field(default=None)
+    rep_assignment_meta: str | None = Field(default=None)
+    day2_followup_meta: str | None = Field(default=None)
+    day3_followup_meta: str | None = Field(default=None)
 
 
 def _defaults_payload(db: Session, kind, updated_by=""):
