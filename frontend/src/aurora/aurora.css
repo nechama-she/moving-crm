@@ -732,28 +732,32 @@
   .aurora .aur-main[data-page="sales-work-queue"] nav[aria-label="Sales work queue categories"] > button > span:not(:first-child) { display: none; }
   .aurora .aur-main[data-page="sales-work-queue"] select[aria-label^="Filter work queue"] { width: 100% !important; max-width: none !important; }
 }
+/* The work queue and Outreach: a card per row on narrower screens, each value beside its column name */
 @media (max-width: 1180px) {
-  .aurora .aur-main[data-page="sales-work-queue"] table { min-width: 0 !important; table-layout: auto !important; }
-  .aurora .aur-main[data-page="sales-work-queue"] :is(table, tbody, tr, td) { display: block; width: 100%; box-sizing: border-box; }
-  .aurora .aur-main[data-page="sales-work-queue"] thead { display: none; }
-  .aurora .aur-main[data-page="sales-work-queue"] tbody tr { margin: 0 0 10px; padding: 8px 14px; border: 1px solid var(--aur-line); border-radius: 14px; background: var(--aur-surface) !important; }
-  .aurora .aur-main[data-page="sales-work-queue"] tbody td { padding: 6px 0 !important; border: 0 !important; background: transparent !important; overflow-wrap: anywhere; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) table { min-width: 0 !important; table-layout: auto !important; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) :is(table, tbody, tr, td) { display: block; width: 100%; box-sizing: border-box; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) thead { display: none; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) tbody tr { margin: 0 0 10px; padding: 8px 14px; border: 1px solid var(--aur-line); border-radius: 14px; background: var(--aur-surface) !important; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) tbody td { padding: 6px 0 !important; border: 0 !important; background: transparent !important; overflow-wrap: anywhere; }
   /* The column name stays on the left, everything in the cell stacks on the right */
-  .aurora .aur-main[data-page="sales-work-queue"] tbody td[data-label] { display: grid; grid-template-columns: 104px minmax(0, 1fr); column-gap: 10px; row-gap: 2px; align-items: baseline; }
-  .aurora .aur-main[data-page="sales-work-queue"] tbody td[data-label]::before { content: attr(data-label); grid-column: 1; grid-row: 1 / span 6; font-size: 12px; font-weight: 600; color: var(--aur-muted); }
-  .aurora .aur-main[data-page="sales-work-queue"] tbody td[data-label] > * { grid-column: 2; min-width: 0; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) tbody td[data-label] { display: grid; grid-template-columns: 104px minmax(0, 1fr); column-gap: 10px; row-gap: 2px; align-items: baseline; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) tbody td[data-label]::before { content: attr(data-label); grid-column: 1; grid-row: 1 / span 6; font-size: 12px; font-weight: 600; color: var(--aur-muted); }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) tbody td[data-label] > * { grid-column: 2; min-width: 0; }
   /* The list header and its tabs wrap */
   .aurora .aur-main[data-page="sales-work-queue"] section > div:first-child div:has(> h2) { flex-wrap: wrap; }
   .aurora .aur-main[data-page="sales-work-queue"] section > div:first-child div:has(> button.slds-button + button.slds-button) { flex-wrap: wrap; }
 }
 /* Tablets: two cards per row */
 @media (min-width: 701px) and (max-width: 1180px) {
-  .aurora .aur-main[data-page="sales-work-queue"] tbody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 10px; }
-  .aurora .aur-main[data-page="sales-work-queue"] tbody tr { margin: 0; }
-  .aurora .aur-main[data-page="sales-work-queue"] tbody tr:has(> td[colspan]) { grid-column: 1 / -1; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) tbody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 10px; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) tbody tr { margin: 0; }
+  .aurora .aur-main:is([data-page="sales-work-queue"], [data-page="outreach"]) tbody tr:has(> td[colspan]) { grid-column: 1 / -1; }
 }
 /* Wider screens keep the table, with columns sized to their content and long messages capped */
 @media (min-width: 1181px) {
+  /* Outreach: its eleven columns fit without scrolling sideways (narrower padding, headers wrap) */
+  .aurora .aur-main[data-page="outreach"] :is(th, td) { padding-left: 8px !important; padding-right: 8px !important; }
+  .aurora .aur-main[data-page="outreach"] th { white-space: normal !important; }
   .aurora .aur-main[data-page="sales-work-queue"] table { table-layout: auto !important; min-width: 0 !important; }
   .aurora .aur-main[data-page="sales-work-queue"] :is(th, td) { padding-left: 12px !important; padding-right: 12px !important; }
   .aurora .aur-main[data-page="sales-work-queue"] td[title] { min-width: 180px; }

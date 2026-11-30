@@ -218,7 +218,7 @@ export default function OutreachEventsPage() {
 
       {!loading && !error && items.length > 0 ? (
         <div style={{ overflow: "auto", border: "1px solid #e5e7eb", borderRadius: 10, background: "#fff", flex: 1, minHeight: 0 }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1200 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ background: "#f8fafc" }}>
                 <th
@@ -350,6 +350,8 @@ const tdStyle: React.CSSProperties = {
   verticalAlign: "top",
   fontSize: 14,
   color: "#111827",
+  // Long job ids break, so the table fits the screen instead of scrolling sideways.
+  overflowWrap: "anywhere",
 };
 
 const filterInput: React.CSSProperties = {

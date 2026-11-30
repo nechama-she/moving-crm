@@ -58,14 +58,14 @@ def test_a_dry_run_sends_nothing_and_records_what_would_go(db, sent, monkeypatch
     assert recorded.dry_run and recorded.message == 'Hi Chaim, thanks for reaching out to Gorilla Haulers.'
 
 
-def test_a_dry_run_makes_no_customer_page(db, sent, monkeypatch):
+def test_a_dry_run_fills_the_real_customer_link_as_live(db, sent, monkeypatch):
     import routes.leads as leads
     from models import AppSetting
     monkeypatch.setenv('WELCOME_META_DRY_RUN', 'true')
-    monkeypatch.setattr(leads, '_customer_link_value', lambda *args: pytest.fail('made a customer page on a dry run'))
+    monkeypatch.setattr(leads, '_customer_link_value', lambda *args: {'customer_link': 'https://example.com/m/abc'})
     db.get(AppSetting, 'meta_system_default.welcome_meta').value = 'Your page: {customer_link}'
     db.commit()
-    assert event(db).message == 'Your page: [customer page link]'
+    assert event(db).message == 'Your page: https://example.com/m/abc' and sent == []
 
 
 def test_a_companys_own_message_is_used_before_the_system_default(db, sent):

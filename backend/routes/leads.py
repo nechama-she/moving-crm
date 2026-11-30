@@ -5154,9 +5154,7 @@ def _welcome_meta_event(lead: Lead, company: Company, db: Session, template: str
             company_name=company.name,
             smartmoving_id=lead.smartmoving_id or "",
             company_phone=company.phone or "",
-            # A dry run makes no customer page for a message it does not send: it shows where the link would go.
-            **({"customer_link": "[customer page link]"} if dry_run and "{customer_link}" in template
-               else _customer_link_value(template, lead, db)),
+            **_customer_link_value(template, lead, db),
         )
         if message is None:
             message, reason = "", f"no value for {', '.join(missing)}"[:100]
