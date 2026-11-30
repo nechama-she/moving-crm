@@ -101,3 +101,19 @@ def test_a_failed_send_is_recorded_and_does_not_stop_the_lead(db, monkeypatch):
         raise RuntimeError('Meta is down')
     monkeypatch.setattr(messenger, 'send_meta_message', fail)
     assert event(db).qualification_reason == 'send_failed'
+
+
+def connect_welcome(db, user_id='chat-1'):
+    from models import Lead
+    from routes.leads import send_welcome_meta_on_connect
+    send_welcome_meta_on_connect(db.get(Lead, 'lead'), user_id, db)
+
+
+def test_a_connected_chat_gets_the_welcome_message(db, sent):
+    from models import Lead, OutreachEvent
+    db.get(Lead, 'lead').facebook_user_id = None  # Connected from the chat, not from the ad.
+    db.commit()
+    connect_welcome(db)
+    assert sent == [('chat-1', 'Hi Chaim, thanks for reaching out to Gorilla Haulers.', 'page-1')]
+    assert db.query(OutreachEvent).one().outreach_type == 'welcome_meta'
+

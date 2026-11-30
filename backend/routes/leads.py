@@ -5131,12 +5131,15 @@ def _html_to_text(html_body: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.strip() for line in text.splitlines())).strip()
 
 
-def _welcome_meta_event(lead: Lead, company: Company, db: Session, template: str) -> OutreachEvent | None:
-    """The welcome message on Messenger or Instagram to a new lead that came from there (has a Facebook user id),
-    from the company's page: the company's template, else the system default; none when either is empty, the company
-    has no page, or a placeholder has no value. WELCOME_META_DRY_RUN sends nothing. Returns the outreach event that
-    records it (the Outreach page's Welcome Meta tab), sent or not, with the message it sends or would send."""
-    if not lead.facebook_user_id:
+def _welcome_meta_event(lead: Lead, company: Company, db: Session, template: str,
+                        user_id: str | None = None) -> OutreachEvent | None:
+    """The welcome message on Messenger or Instagram to a new lead that came from there (has a Facebook user id), or
+    to the chat user_id just connected to the lead, from the company's page: the company's template, else the system
+    default; none when either is empty, the company has no page, or a placeholder has no value. WELCOME_META_DRY_RUN
+    sends nothing. Returns the outreach event that records it (the Outreach page's Welcome Meta tab), sent or not,
+    with the message it sends or would send."""
+    user_id = user_id or lead.facebook_user_id
+    if not user_id:
         return None
     dry_run = os.getenv("WELCOME_META_DRY_RUN", "true").strip().lower() == "true"
     message, reason = "", "ok"
@@ -5160,8 +5163,8 @@ def _welcome_meta_event(lead: Lead, company: Company, db: Session, template: str
     if reason == "ok" and not dry_run:
         from routes.meta.messenger import send_meta_message
         try:
-            send_meta_message(lead.facebook_user_id, message, company.facebook_page_id)
-            logger.info("Welcome Meta message for lead %s sent to %s", lead.id, lead.facebook_user_id)
+            send_meta_message(user_id, message, company.facebook_page_id)
+            logger.info("Welcome Meta message for lead %s sent to %s", lead.id, user_id)
         except Exception:
             # A new lead is saved whatever happens to its message.
             logger.exception("Welcome Meta message for lead %s could not be sent", lead.id)
@@ -5181,6 +5184,18 @@ def _welcome_meta_event(lead: Lead, company: Company, db: Session, template: str
         aircall=False,
         dry_run=dry_run,
     )
+
+
+def send_welcome_meta_on_connect(lead: Lead, user_id: str, db: Session) -> None:
+    """The welcome message to a Messenger or Instagram chat just connected to the lead, as to a new lead from there.
+    Recorded as a welcome."""
+    from routes.templates import META, company_templates
+    company = lead.company
+    template = company_templates(db, company.id, META)["welcome_meta"] if company.facebook_page_id else ""
+    event = _welcome_meta_event(lead, company, db, template, user_id=user_id)
+    if event:
+        db.add(event)
+        db.commit()
 
 
 def _send_welcome_email(lead: Lead, company: Company, db: Session, templates: dict[str, str]) -> None:
