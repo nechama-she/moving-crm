@@ -67,6 +67,15 @@ const EMAIL_FIELDS: Field[] = [
   },
 ];
 
+const META_FIELDS: Field[] = [
+  {
+    key: "welcome_meta",
+    label: "Welcome message",
+    description: "Sent automatically on Messenger or Instagram when a new lead comes from there.",
+    placeholders: "{first_name}, {company_name}, {company_phone}, {smartmoving_id}, {customer_link}",
+  },
+];
+
 // An HTML field is saved as base64 of its UTF-8 (key_base64), as the server reads it back.
 const HTML_KEYS = new Set(EMAIL_FIELDS.filter((f) => f.html).map((f) => f.key));
 const encoded = (values: Record<string, string>) => Object.fromEntries(Object.entries(values).map(([key, value]) =>
@@ -76,6 +85,7 @@ const encoded = (values: Record<string, string>) => Object.fromEntries(Object.en
 const KINDS = {
   sms: { title: "Automated SMS Templates", fields: SMS_FIELDS, path: "templates" },
   email: { title: "Automated Email Templates", fields: EMAIL_FIELDS, path: "email-templates" },
+  meta: { title: "Automated Messenger/Instagram Templates", fields: META_FIELDS, path: "meta-templates" },
 };
 
 export default function CompanyTemplatesPage({ kind = "sms" }: { kind?: keyof typeof KINDS }) {

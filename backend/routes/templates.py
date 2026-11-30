@@ -1,4 +1,4 @@
-"""Per-company automated SMS and email message templates."""
+"""Per-company automated SMS, email and Messenger/Instagram message templates."""
 
 import logging
 import re
@@ -71,21 +71,26 @@ SYSTEM_DEFAULT_PREFIX = "sms_system_default."
 # The automated emails: the same system default and company templates as the SMS ones, with no text of their own.
 EMAIL_TEMPLATE_KEYS = ["welcome_email_subject", "welcome_email_body"]
 EMAIL_SYSTEM_DEFAULT_PREFIX = "email_system_default."
+# The automated Messenger/Instagram messages: the same system default and company templates, with no text of their own.
+META_TEMPLATE_KEYS = ["welcome_meta"]
+META_SYSTEM_DEFAULT_PREFIX = "meta_system_default."
 SMS = (TEMPLATE_KEYS, SYSTEM_DEFAULT_PREFIX, DEFAULTS)
 EMAIL = (EMAIL_TEMPLATE_KEYS, EMAIL_SYSTEM_DEFAULT_PREFIX, {})
+META = (META_TEMPLATE_KEYS, META_SYSTEM_DEFAULT_PREFIX, {})
 
 
-def _system_defaults(db: Session, kind=SMS) -> dict[str, str]:
-    keys, prefix, defaults = kind
+def _system_defaults(db: Session, *kinds) -> dict[str, str]:
+    """The system defaults of the given kinds (SMS when none), in one query."""
+    kinds = kinds or (SMS,)
     rows = (
         db.query(AppSetting)
-        .filter(AppSetting.key.in_([f"{prefix}{key}" for key in keys]))
+        .filter(AppSetting.key.in_([f"{prefix}{key}" for keys, prefix, _ in kinds for key in keys]))
         .all()
     )
-    saved = {row.key.removeprefix(prefix): row.value for row in rows}
+    saved = {row.key: row.value for row in rows}
     return {
-        key: (saved.get(key) or "").strip() or defaults.get(key, "")
-        for key in keys
+        key: (saved.get(f"{prefix}{key}") or "").strip() or defaults.get(key, "")
+        for keys, prefix, defaults in kinds for key in keys
     }
 
 
@@ -105,15 +110,16 @@ def get_company_template(db: Session, company_id: str, key: str) -> str:
     return _system_defaults(db)[key]
 
 
-def company_templates(db: Session, company_id: str, kind) -> dict[str, str]:
-    """A company's templates of a kind (SMS or EMAIL): each its own, else the system default (empty when neither)."""
+def company_templates(db: Session, company_id: str, *kinds) -> dict[str, str]:
+    """A company's templates of the given kinds (SMS, EMAIL, META): each its own, else the system default (empty when
+    neither). Two queries for any number of kinds."""
     row = (
         db.query(CompanyMessageTemplate)
         .filter(CompanyMessageTemplate.company_id == company_id)
         .first()
     )
-    defaults = _system_defaults(db, kind)
-    return {key: ((getattr(row, key, "") or "").strip() if row else "") or defaults[key] for key in kind[0]}
+    defaults = _system_defaults(db, *kinds)
+    return {key: ((getattr(row, key, "") or "").strip() if row else "") or defaults[key] for key in defaults}
 
 
 _PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
@@ -185,6 +191,10 @@ class EmailTemplatesUpdate(BaseModel):
             except (binascii.Error, UnicodeDecodeError) as error:
                 raise ValueError("The email body could not be read. Reload the page and save again.") from error
         return self
+
+
+class MetaTemplatesUpdate(BaseModel):
+    welcome_meta: str | None = Field(default=None)
 
 
 def _defaults_payload(db: Session, kind, updated_by=""):
@@ -281,6 +291,23 @@ def update_system_default_email_templates(
     return _save_defaults(body, user, db, EMAIL)
 
 
+@router.get("/meta-templates/defaults", summary="Get system-default Messenger/Instagram templates")
+def get_system_default_meta_templates(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _defaults_payload(db, META)
+
+
+@router.put("/meta-templates/defaults", summary="Update system-default Messenger/Instagram templates (admin)")
+def update_system_default_meta_templates(
+    body: MetaTemplatesUpdate,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return _save_defaults(body, user, db, META)
+
+
 @router.get("/{company_id}/templates", summary="Get per-company SMS templates")
 def get_templates(
     company_id: str,
@@ -317,3 +344,22 @@ def update_email_templates(
     db: Session = Depends(get_db),
 ):
     return _save_company_templates(company_id, body, user, db, EMAIL)
+
+
+@router.get("/{company_id}/meta-templates", summary="Get per-company Messenger/Instagram templates")
+def get_meta_templates(
+    company_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _company_templates(company_id, user, db, META)
+
+
+@router.put("/{company_id}/meta-templates", summary="Update per-company Messenger/Instagram templates (admin)")
+def update_meta_templates(
+    company_id: str,
+    body: MetaTemplatesUpdate,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return _save_company_templates(company_id, body, user, db, META)

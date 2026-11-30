@@ -110,12 +110,18 @@ def send_messenger_message(user_id: str, req: MessengerSendRequest):
     """Send a Messenger message to a user."""
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty")
-    token = _get_page_token(req.page_id)
+    send_meta_message(user_id, req.message.strip(), req.page_id)
+    return {"ok": True}
+
+
+def send_meta_message(user_id: str, message: str, page_id: str) -> None:
+    """Send a message from the page to a Messenger or Instagram user."""
+    token = _get_page_token(page_id)
     url = f"{GRAPH_API_URL}/me/messages?access_token={token}"
     payload = {
         "recipient": {"id": user_id},
         "messaging_type": "RESPONSE",
-        "message": {"text": req.message.strip()},
+        "message": {"text": message},
     }
     data = json.dumps(payload).encode("utf-8")
     http_req = urllib.request.Request(
@@ -130,8 +136,8 @@ def send_messenger_message(user_id: str, req: MessengerSendRequest):
         body = exc.read().decode("utf-8", errors="replace")
         logger.error("Messenger send error %s: %s", exc.code, body)
         # Retry once with fresh token
-        _page_token_cache.pop(req.page_id, None)
-        token = _get_page_token(req.page_id)
+        _page_token_cache.pop(page_id, None)
+        token = _get_page_token(page_id)
         url = f"{GRAPH_API_URL}/me/messages?access_token={token}"
         http_req2 = urllib.request.Request(
             url, data=data,
@@ -140,4 +146,3 @@ def send_messenger_message(user_id: str, req: MessengerSendRequest):
         )
         with urllib.request.urlopen(http_req2, timeout=10) as resp2:
             logger.info("Messenger sent (retry) to %s", user_id)
-    return {"ok": True}

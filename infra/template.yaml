@@ -1620,6 +1620,9 @@ Resources:
           # The welcome email: on prod, to the customer; on dev, only to the test address.
           WELCOME_EMAIL_DRY_RUN: "false"
           WELCOME_EMAIL_REDIRECT_TO: !If [IsProd, "", "nechamashemesh@gmail.com"]
+          # The welcome Messenger/Instagram message: a dry run everywhere for now; each one is on the Outreach page
+          # (Welcome Meta) with the message it would send.
+          WELCOME_META_DRY_RUN: "true"
           PUBLIC_MOVE_COGNITO_POOL_ID: !Ref CustomerPortalUserPool
           PUBLIC_MOVE_ORIGIN: !If
             - IsProd

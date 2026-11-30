@@ -1209,6 +1209,8 @@ class CompanyMessageTemplate(Base):
     # The automated emails' templates, as the SMS ones.
     welcome_email_subject = Column(Text, nullable=False, default="")
     welcome_email_body = Column(Text, nullable=False, default="")
+    # The welcome message on Messenger or Instagram, as the SMS ones.
+    welcome_meta = Column(Text, nullable=False, default="")
     updated_by = Column(String(36), ForeignKey("users.id"))
     updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
 

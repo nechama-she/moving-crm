@@ -26,6 +26,7 @@ const TITLES: Record<string, string> = {
   '/settings/moving-terms': 'Moving terms',
   '/settings/templates': 'Automated SMS templates',
   '/settings/email-templates': 'Automated email templates',
+  '/settings/meta-templates': 'Automated Messenger/Instagram templates',
   '/settings/message-templates': 'Message templates',
   '/pending-duplications': 'Pending duplications',
   '/settings/duplication-rules': 'Duplication rules',
