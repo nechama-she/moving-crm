@@ -40,6 +40,8 @@ export type AssistantMessage = {
   role: 'assistant' | 'customer';
   text: string;
   cards?: SlotCard[];
+  // When it was written, in epoch seconds (from BoxBot's history).
+  ts?: number;
   // A message that could not be answered (or the opening that failed): shown with a retry.
   failed?: { retry: { message: string } | { open: true } };
 };
@@ -52,6 +54,8 @@ export type AssistantReply = {
   cards: SlotCard[];
   action?: BotAction;
   reverify: boolean;
+  // BoxBot's answer to the history call: the conversation is shown, never continued.
+  readOnly: boolean;
 };
 
 export type Audience = 'customer' | 'rep';
