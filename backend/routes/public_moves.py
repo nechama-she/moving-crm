@@ -2934,18 +2934,29 @@ def update_page(lead_id: str, body: StaffPagePatch, user: User = Depends(get_cur
 @router.get('/api/walkthrough-requests')
 def staff_requests(user: User = Depends(require_admin), db: Session = Depends(get_db)):
     companies = _get_user_company_ids(user, db)
-    leads = db.query(Lead).join(PublicMoveAccess, Lead.id == PublicMoveAccess.lead_id).filter(or_(Lead.company_id.in_(companies), Lead.company_id.is_(None))).order_by(Lead.created_at.desc()).all()
-    rows = []
-    for lead in leads:
-        access = db.query(PublicMoveAccess).filter_by(lead_id=lead.id).one()
-        meetings = db.query(WalkthroughRequest).filter_by(lead_id=lead.id).order_by(WalkthroughRequest.created_at.desc()).all()
-        job = db.get(LeadJob, access.job_id)
-        rows.append({'lead_id': lead.id, 'name': lead.full_name, 'company_id': lead.company_id or '',
-                     'phone': lead.phone or '', 'pickup': job.pickup_zip if job else lead.pickup_zip,
-                     'delivery': job.delivery_zip if job else lead.delivery_zip, 'move_date': job.move_date if job else lead.move_date,
-                     'company': lead.company.name if lead.company else 'Unassigned', 'job_id': access.job_id,
-                     'requests': [{**meeting_dict(m), 'rep_name': (db.get(User, m.assigned_to).name if m.assigned_to and db.get(User, m.assigned_to) else '')} for m in meetings]})
-    return {'items': rows, 'companies': [{'id': c.id, 'name': c.name} for c in db.query(Company).filter(Company.id.in_(companies)).all()],
+    # One query: the leads that have meetings (the page lists no other), each with its customer page's job, company
+    # and its meetings' reps, newest lead first and each lead's newest meeting first.
+    found = (db.query(WalkthroughRequest, Lead, PublicMoveAccess.job_id, LeadJob, Company.name, User.name)
+             .join(Lead, Lead.id == WalkthroughRequest.lead_id)
+             .join(PublicMoveAccess, PublicMoveAccess.lead_id == Lead.id)
+             .outerjoin(LeadJob, LeadJob.id == PublicMoveAccess.job_id)
+             .outerjoin(Company, Company.id == Lead.company_id)
+             .outerjoin(User, User.id == WalkthroughRequest.assigned_to)
+             .filter(or_(Lead.company_id.in_(companies), Lead.company_id.is_(None)))
+             .order_by(Lead.created_at.desc(), Lead.id, WalkthroughRequest.created_at.desc())
+             .all())
+    by_lead = {}
+    for meeting, lead, job_id, job, company_name, rep_name in found:
+        row = by_lead.get(lead.id)
+        if row is None:
+            row = by_lead[lead.id] = {
+                'lead_id': lead.id, 'name': lead.full_name, 'company_id': lead.company_id or '',
+                'phone': lead.phone or '', 'pickup': job.pickup_zip if job else lead.pickup_zip,
+                'delivery': job.delivery_zip if job else lead.delivery_zip, 'move_date': job.move_date if job else lead.move_date,
+                'company': company_name or 'Unassigned', 'job_id': job_id, 'requests': []}
+        row['requests'].append({**meeting_dict(meeting), 'rep_name': rep_name or ''})
+    rows = list(by_lead.values())
+    return {'items': rows,'companies': [{'id': c.id, 'name': c.name} for c in db.query(Company).filter(Company.id.in_(companies)).all()],
             'reps': [{'id': u.id, 'name': u.name} for u in db.query(User).filter(User.role.in_(['admin', 'sales_rep'])).all()]}
 
 
