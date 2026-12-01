@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
+import { ExcelButton, type ExcelFile } from "./excelDownload";
 
 type DispatchPageMode = "calendar" | "manage";
 
@@ -1613,6 +1614,24 @@ function CompanyCalendar({
     bucket.push(job);
     jobsByDay.set(day, bucket);
   }
+
+  // The jobs the calendar shows, day by day, with the same filters, as on their cards.
+  function calendarFile(): ExcelFile {
+    const days = shortRange
+      ? shortRange.map((key) => [key, jobsByDate.get(key) || []] as const)
+      : Array.from({ length: daysInMonth }, (_, index) => [dayKey(new Date(year, month, index + 1)), jobsByDay.get(index + 1) || []] as const);
+    const rows = days.flatMap(([day, dayJobs]) => dayJobs.map((job) => [
+      day, job.full_name, job.company_name || "Unknown company", job.pickup_zip, job.delivery_zip,
+      typeof job.volume === "number" && Number.isFinite(job.volume) ? Math.round(job.volume) : null,
+      typeof job.weight === "number" && Number.isFinite(job.weight) ? Math.round(job.weight) : null,
+      job.number, job.price ?? null,
+    ]));
+    return { fileName: `dispatch-calendar-${shortRange ? `${shortRange[0]}-to-${shortRange[shortRange.length - 1]}` : monthKey(viewDate)}.xlsx`, sheetTitle: companyName, columns: [
+      { header: "Move date", kind: "date", width: 12 }, { header: "Client" }, { header: "Company" }, { header: "Pickup" }, { header: "Delivery" },
+      { header: "Cuft", kind: "number", width: 10 }, { header: "Weight", kind: "number", width: 10 }, { header: "Job number" }, { header: "Price", kind: "money", width: 14 },
+    ], rows };
+  }
+
   const panelDayJobs = useMemo(() => {
     const base = jobPanelDay == null ? [] : (jobsByDay.get(jobPanelDay) || []);
     return [...base].sort((left, right) => {
@@ -1789,11 +1808,12 @@ function CompanyCalendar({
 
   return (
     <section className={shortRange ? "aur-range-mode" : undefined} style={{ border: "1px solid #dddbda", borderRadius: 4, background: "#fff", boxShadow: "0 1px 2px rgba(0,0,0,.06)", marginBottom: 14 }}>
-      <div style={{ padding: "10px 14px", borderBottom: "1px solid #dddbda", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-        <div>
+      <div style={{ padding: "10px 14px", borderBottom: "1px solid #dddbda", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ marginRight: "auto" }}>
           <h2 style={{ margin: 0, fontSize: 15, color: "#032d60" }}>{companyName}</h2>
           <p style={{ margin: "2px 0 0", fontSize: 12, color: "#64748b" }}>Calendar for selected jobs</p>
         </div>
+        <ExcelButton file={calendarFile} />
         {shortRange ? <strong className="aur-range-title">{rangeLabel(shortRange)}</strong> : (
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button className="slds-button" type="button" onClick={onPrevMonth} style={calendarNavBtn}>◀</button>

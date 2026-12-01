@@ -7,6 +7,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
+import { ExcelButton, type ExcelFile } from "./excelDownload";
 
 type SalesCalendarJob = {
   id: string;
@@ -1007,6 +1008,21 @@ export default function SalesCalendarPage() {
     return map;
   }, [filteredJobs]);
 
+  // The jobs the calendar shows, day by day, with the same filters, as on their cards.
+  function calendarFile(): ExcelFile {
+    const days = shortRange
+      ? shortRange.map((key) => [key, jobsByDate.get(key) || []] as const)
+      : Array.from({ length: daysInMonth }, (_, index) => [dayKey(new Date(year, month, index + 1)), jobsByDay.get(index + 1) || []] as const);
+    const rows = days.flatMap(([day, dayJobs]) => dayJobs.map((job) => [
+      day, job.full_name || "Unnamed", job.assigned_to_name || "Unassigned", job.company_name || "Unknown company",
+      job.pickup_zip, job.delivery_zip, job.status || "booked", leadDisplayAmount(job), leadRepCommissionStatus(job)?.label || "",
+    ]));
+    return { fileName: `sales-calendar-${shortRange ? `${shortRange[0]}-to-${shortRange[shortRange.length - 1]}` : monthKey(viewMonth)}.xlsx`, sheetTitle: "Sales Calendar", columns: [
+      { header: "Move date", kind: "date", width: 12 }, { header: "Client" }, { header: "Assigned to" }, { header: "Company" },
+      { header: "Pickup" }, { header: "Delivery" }, { header: "Status" }, { header: "Amount", kind: "money", width: 14 }, { header: "Rep commission" },
+    ], rows };
+  }
+
   return (
     <div style={{ padding: "20px 24px", overflow: "auto", height: "calc(100vh - 52px)", boxSizing: "border-box" }}>
       <h1 style={{ fontSize: 20, color: "#032d60", fontWeight: 700, marginBottom: 4 }}>Sales Calendar</h1>
@@ -1318,11 +1334,12 @@ export default function SalesCalendarPage() {
       ) : null}
 
       <section className={shortRange ? "aur-range-mode" : undefined} style={{ border: "1px solid #dddbda", borderRadius: 4, background: "#fff", boxShadow: "0 1px 2px rgba(0,0,0,.06)", marginBottom: 14 }}>
-        <div style={{ padding: "10px 14px", borderBottom: "1px solid #dddbda", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div>
+        <div style={{ padding: "10px 14px", borderBottom: "1px solid #dddbda", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <div style={{ marginRight: "auto" }}>
             <h2 style={{ margin: 0, fontSize: 15, color: "#032d60" }}>Sales Jobs</h2>
             <p style={{ margin: "2px 0 0", fontSize: 12, color: "#64748b" }}>Filtered by first booked move date</p>
           </div>
+          <ExcelButton file={calendarFile} disabled={loading} />
           {shortRange ? <strong className="aur-range-title">{rangeLabel(shortRange)}</strong> : (
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button className="slds-button" type="button" onClick={() => setViewMonth((d) => new Date(d.getFullYear(), d.getMonth() - 1, 1))} style={calendarNavBtn}>◀</button>
