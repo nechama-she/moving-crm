@@ -6,6 +6,7 @@ import ReportControls, { type ReportOptions } from "./ReportControls";
 import { period } from "./reportPeriods";
 import "./ReportsPage.css";
 import "./MeetingRequests.css";
+import { appointment, requestDates } from "./meetingTime";
 
 type Meeting={created_at?:string;id:string;status:string;availability:string;timezone:string;scheduled_at:string|null;assigned_to:string};
 type Row={phone:string;pickup:string;delivery:string;move_date:string;lead_id:string;name:string;company:string;company_id:string;requests:Meeting[]};
@@ -60,14 +61,6 @@ export default function WalkthroughRequestsPage(){
     </section>
   </main>;
 }
-function requestDates(meeting:Meeting){return meeting.availability.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g)||[];}
-function appointment(meeting:Meeting){
-  const dates=requestDates(meeting);
-  if(meeting.scheduled_at)return new Date(meeting.scheduled_at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
-  if(dates.length){const start=new Date(dates[0]!);return `${start.toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}${dates[1]?' - '+new Date(dates[1]).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):''}`;}
-  return meeting.availability.split(';')[0]||'—';
-}
-
 function MeetingRow({meeting,row,reps,onSave}:{meeting:Meeting;row:Row;reps:{id:string;name:string}[];onSave:()=>Promise<void>}){
   const {token}=useAuth();
   const [currentStatus,setCurrentStatus]=useState(meeting.status);

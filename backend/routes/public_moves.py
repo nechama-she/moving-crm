@@ -2672,7 +2672,17 @@ def request_meeting(body: MeetingBody, access: PublicMoveAccess = Depends(verifi
     if existing: return meeting_dict(existing)
     row = WalkthroughRequest(lead_id=access.lead_id, job_id=access.job_id, availability=body.availability, timezone=body.timezone)
     db.add(row); db.commit(); db.refresh(row)
+    _announce_meeting(row, job, db, rescheduled=False)
     return meeting_dict(row)
+
+
+def _announce_meeting(row, job, db, rescheduled):
+    """The admins' notice (on every page) that a customer asked for a meeting or moved it."""
+    from realtime import publish_realtime_event
+    lead = db.get(Lead, row.lead_id)
+    publish_realtime_event({'type': 'meeting_requested', 'meeting': {
+        'id': row.id, 'client': lead.full_name if lead else '', 'job_number': job_number(lead, job) if lead else '',
+        'availability': row.availability or '', 'rescheduled': rescheduled}})
 
 
 @router.post('/api/public-moves/{access_id}/reschedule')
@@ -2689,6 +2699,7 @@ def reschedule_meeting(body: MeetingBody, access: PublicMoveAccess = Depends(ver
     row.availability = body.availability; row.timezone = body.timezone
     row.status = 'requested'; row.scheduled_at = None; row.updated_at = NOW()
     db.commit()
+    _announce_meeting(row, job, db, rescheduled=True)
     return meeting_dict(row)
 
 
@@ -2938,6 +2949,19 @@ def staff_requests(user: User = Depends(require_admin), db: Session = Depends(ge
             'reps': [{'id': u.id, 'name': u.name} for u in db.query(User).filter(User.role.in_(['admin', 'sales_rep'])).all()]}
 
 
+def requested_meeting_count(user, db):
+    """The meetings still Requested among the ones the Meetings page shows this user (its companies' leads): the
+    number on the side menu's Meetings."""
+    companies = _get_user_company_ids(user, db)
+    return db.query(func.count(WalkthroughRequest.id)).join(Lead, Lead.id == WalkthroughRequest.lead_id).filter(
+        WalkthroughRequest.status == 'requested', or_(Lead.company_id.in_(companies), Lead.company_id.is_(None))).scalar()
+
+
+@router.get('/api/walkthrough-requests/requested-count')
+def staff_requested_count(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return {'count': requested_meeting_count(user, db)}
+
+
 def window_count(db, start, exclude=None):
     query = db.query(WalkthroughRequest).filter(
         WalkthroughRequest.status == 'scheduled',
@@ -3012,8 +3036,13 @@ def schedule(request_id: str, body: ScheduleBody, user: User = Depends(require_a
         if window_count(db, row.scheduled_at, row.id) >= 4:
             raise HTTPException(409, 'This time window is full. Choose another appointment time.')
 
+    status_changed = row.status != target_status
     row.status = target_status
     db.commit()
+    if status_changed:
+        # The side menu's Requested count follows.
+        from realtime import publish_realtime_event
+        publish_realtime_event({'type': 'meetings_changed'})
     return meeting_dict(row)
 
 

@@ -71,9 +71,14 @@ def change_password(
 
 @router.get("/me")
 def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    # The lead priorities (Settings > Priorities) come with it: the app reads them once, when it opens.
-    return {**user.to_dict(), "lead_priorities": [
+    # The lead priorities (Settings > Priorities) come with it: the app reads them once, when it opens. So does, for
+    # admins, the side menu's count of Requested meetings (kept current by live updates after that).
+    result = {**user.to_dict(), "lead_priorities": [
         {"number": row.number, "label": row.label} for row in db.query(LeadPriority).order_by(LeadPriority.number)]}
+    if user.role == "admin":
+        from routes.public_moves import requested_meeting_count
+        result["requested_meetings"] = requested_meeting_count(user, db)
+    return result
 
 
 @router.post("/impersonate/{user_id}", response_model=LoginResponse)

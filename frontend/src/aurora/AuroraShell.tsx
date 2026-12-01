@@ -14,6 +14,7 @@ import { useTheme } from "./theme";
 import { setUiMode } from "./uiMode";
 
 import { useMediaQuery } from "./useMediaQuery";
+import { useRequestedMeetings } from "../meetingCount";
 const COLLAPSE_KEY = "crm-aurora-collapsed";
 // Below this width the menu beside the page leaves too little room for it (the lead page's two columns). On a phone
 // (900px and less) the menu slides out instead, as before.
@@ -27,6 +28,7 @@ export default function AuroraShell({ children, banner }: { children: ReactNode;
   const { user, logout, isImpersonating } = useAuth();
   const { pathname } = useLocation();
   const sections = useMemo(() => navSections(user?.role), [user?.role]);
+  const requestedMeetings = useRequestedMeetings();
   const pages = useMemo(() => sections.flatMap(s => s.items), [sections]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [theme, setTheme] = useTheme();
@@ -132,6 +134,8 @@ export default function AuroraShell({ children, banner }: { children: ReactNode;
                 <NavLink key={item.to} to={item.to} end={item.to === "/"} title={collapsed ? item.label : undefined}
                   className={() => `aur-nav-link${isActive(pathname, item.to) ? " is-active" : ""}`} onClick={event => goTo(event, item.to)}>
                   <Icon name={item.icon} /><span>{item.label}</span>
+                  {item.to === "/walkthrough-requests" && requestedMeetings > 0
+                    ? <b className="aur-nav-count" aria-label={`${requestedMeetings} requested`}>{requestedMeetings}</b> : null}
                 </NavLink>
               ))}
             </div>

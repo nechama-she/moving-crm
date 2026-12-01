@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { API_BASE } from "./apiConfig";
+import { authHeaders } from "./AuthContext";
+import { setRequestedMeetings } from "./meetingCount";
 import { RealtimeEvent, useRealtimeUpdates } from "./useRealtimeUpdates";
 import { activityActor, activityLabel, type ActivityRow } from "./customerActivity";
+import { appointment } from "./meetingTime";
 import { CUSTOMER_PAGE_EVENT, customerPageQueueTab, customerPageStateLabel, type CustomerPageRow } from "./customerPageStates";
 
 type Notice = { key: string; client: string; line: string; jobNumber: string; to: string };
@@ -19,8 +23,16 @@ const customerPageNotice = (row: CustomerPageRow): Notice => ({
   to: `/sales-work-queue?queue=${customerPageQueueTab(row)}&customer_page=${encodeURIComponent(row.lead_id)}`,
 });
 
-/** For admins, on every page: each new Customer Activity event, and each new or moved Customer Page / Customer Chat
- *  row, as a notice until closed. Clicking it opens its work queue tab with its row marked. */
+// A customer asked for a meeting, or moved it, with the time asked for: opens the Meetings Calendar.
+type MeetingRow = { id: string; client: string; job_number: string; availability: string; rescheduled: boolean };
+const meetingNotice = (row: MeetingRow): Notice => ({
+  key: `meeting:${row.id}`, client: row.client, jobNumber: row.job_number,
+  line: `${row.rescheduled ? "Meeting rescheduled" : "Meeting requested"} · ${appointment(row)}`,
+  to: "/walkthrough-requests",
+});
+
+/** For admins, on every page: each new Customer Activity event, each new or moved Customer Page / Customer Chat
+ *  row, and each meeting request, as a notice until closed. Clicking it opens where it is handled. */
 export default function CustomerActivityNotice({ token }: { token: string }) {
   const [notices, setNotices] = useState<Notice[]>([]);
   const navigate = useNavigate();
@@ -30,6 +42,15 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
     if (activity?.id) show(activityNotice(activity));
     const row = event.type === CUSTOMER_PAGE_EVENT ? event.row as CustomerPageRow | null | undefined : null;
     if (row?.lead_id) show(customerPageNotice(row));
+    const meeting = event.type === "meeting_requested" ? event.meeting as MeetingRow | null | undefined : null;
+    if (meeting?.id) show(meetingNotice(meeting));
+    // A meeting was requested, moved or had its status changed: the side menu's Requested count follows.
+    if (event.type === "meeting_requested" || event.type === "meetings_changed") {
+      fetch(`${API_BASE}/api/walkthrough-requests/requested-count`, { headers: authHeaders(token) })
+        .then((res) => res.ok ? res.json() : null)
+        .then((data) => { if (data) setRequestedMeetings(Number(data.count) || 0); })
+        .catch(() => undefined);
+    }
   };
   useRealtimeUpdates(token, (event) => {
     // The customer's chat comes in the work queue's batch of message stream changes.
