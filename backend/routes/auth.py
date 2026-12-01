@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from auth import hash_password, verify_password, create_access_token, get_current_user, require_impersonator
 from database import get_db
-from models import User, UserCompany
+from models import LeadPriority, User, UserCompany
 
 logger = logging.getLogger("moving-crm")
 
@@ -70,8 +70,10 @@ def change_password(
 
 
 @router.get("/me")
-def get_me(user: User = Depends(get_current_user)):
-    return user.to_dict()
+def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # The lead priorities (Settings > Priorities) come with it: the app reads them once, when it opens.
+    return {**user.to_dict(), "lead_priorities": [
+        {"number": row.number, "label": row.label} for row in db.query(LeadPriority).order_by(LeadPriority.number)]}
 
 
 @router.post("/impersonate/{user_id}", response_model=LoginResponse)

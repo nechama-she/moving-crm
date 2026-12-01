@@ -1,6 +1,7 @@
 import { SESSION_EXPIRED, tokenExpiry } from './sessionFetch';
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
 import { API_BASE } from "./apiConfig";
+import { setPriorityLabels } from "./leadUtils";
 
 export interface User {
   id: string;
@@ -52,14 +53,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!token) { setLoading(false); return; }
+    // Pages wait for this (after a login too): it brings the lead priorities they show.
+    setLoading(true);
     const controller = new AbortController();
     fetch(`${API_BASE}/api/auth/me`, { headers: authHeaders(token), signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error("expired");
         return res.json();
       })
-      .then((u) => {
+      .then(({ lead_priorities: priorities, ...u }) => {
         if (controller.signal.aborted) return;
+        setPriorityLabels(priorities || []);
         setUser(u);
         localStorage.setItem("user", JSON.stringify(u));
       })
