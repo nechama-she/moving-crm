@@ -52,6 +52,7 @@ export default function AuroraSettings() {
       entry("Assignment rules", "/assign-period", "Rep availability and admin unavailability windows.", "rules"),
       entry("Assignment tracker", "/auto-assign-tracker", "Review automatic lead assignments.", "tracker"),
       entry("Duplication rules", "/settings/duplication-rules", "Configure lead duplication.", "duplicate"),
+      entry("Priorities", "/settings/priorities", "The priorities a lead can have.", "rules"),
     ] : [] },
     { title: "Communication & integrations", tone: "green", items: admin ? [
       entry("Automated SMS templates", "/settings/templates", "Welcome, assignment and follow-up messages.", "template"),

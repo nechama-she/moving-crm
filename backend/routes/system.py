@@ -1,11 +1,12 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import case, func, desc
 from sqlalchemy.orm import Session
 
-from auth import require_admin
+from auth import get_current_user, require_admin
 from database import get_db
-from models import AccessAuditLog, User
+from models import AccessAuditLog, LeadPriority, User
 
 router = APIRouter(prefix="/api", tags=["System"])
 
@@ -13,6 +14,47 @@ router = APIRouter(prefix="/api", tags=["System"])
 @router.get("/health")
 def health():
     return {"status": "ok"}
+
+
+# Lead priorities (Settings > Priorities): a number, from 0 to 99 as the follow-up filters take, and what it means.
+class LeadPriorityBody(BaseModel):
+    label: str = Field(min_length=1, max_length=255, pattern=r"\S")
+
+
+class NewLeadPriority(LeadPriorityBody):
+    number: int = Field(ge=0, le=99)
+
+
+@router.get("/lead-priorities")
+def list_lead_priorities(_: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return [{"number": row.number, "label": row.label} for row in db.query(LeadPriority).order_by(LeadPriority.number)]
+
+
+@router.post("/lead-priorities")
+def add_lead_priority(body: NewLeadPriority, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    if db.get(LeadPriority, body.number):
+        raise HTTPException(409, f"Priority {body.number} already exists")
+    db.add(LeadPriority(number=body.number, label=body.label.strip()))
+    db.commit()
+    return {"number": body.number, "label": body.label.strip()}
+
+
+@router.put("/lead-priorities/{number}")
+def edit_lead_priority(number: int, body: LeadPriorityBody, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    row = db.get(LeadPriority, number)
+    if not row:
+        raise HTTPException(404, "Priority not found")
+    row.label = body.label.strip()
+    db.commit()
+    return {"number": number, "label": row.label}
+
+
+# Leads with this priority keep their number.
+@router.delete("/lead-priorities/{number}")
+def delete_lead_priority(number: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    db.query(LeadPriority).filter(LeadPriority.number == number).delete()
+    db.commit()
+    return {"ok": True}
 
 
 def _apply_audit_filters(

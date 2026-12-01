@@ -30,6 +30,7 @@ const TITLES: Record<string, string> = {
   '/settings/message-templates': 'Message templates',
   '/pending-duplications': 'Pending duplications',
   '/settings/duplication-rules': 'Duplication rules',
+  '/settings/priorities': 'Priorities',
   '/settings/ignored-call-numbers': 'Ignored numbers',
   '/settings/impersonate': 'View as user',
   '/settings/access-history': 'Access history',

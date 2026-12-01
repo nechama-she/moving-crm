@@ -26,6 +26,16 @@ def migrate() -> None:
     with engine.begin() as connection:
         for column in ('welcome_meta', 'rep_assignment_meta', 'day2_followup_meta', 'day3_followup_meta'):
             add_column(connection, 'company_message_templates', column, "TEXT NOT NULL DEFAULT ''")
+    # The lead priorities table, with the priorities the lead page lists today. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        from models import LeadPriority
+        LeadPriority.__table__.create(connection, checkfirst=True)
+        connection.execute(text(
+            "INSERT INTO lead_priorities (number, label) VALUES "
+            "(0, 'New lead - not yet contacted'), (1, 'Estimate sent - likely to book'), "
+            "(2, 'Estimate sent - unlikely to book'), (3, 'Contacted - estimate not yet sent'), "
+            "(4, 'Online estimate - no calls'), (5, 'Home for sale - awaiting contract'), (6, 'Unqualified lead') "
+            "ON CONFLICT (number) DO NOTHING"))
 
 
 if __name__ == "__main__":
