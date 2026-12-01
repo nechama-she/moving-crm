@@ -852,6 +852,15 @@ html.aur-dark .aur-funnel-fill { background: linear-gradient(180deg, #6C95FF, #2
 .aur-leads .aur-page-head { align-items: flex-start; }
 .aur-leads .aur-page-head .aur-month { margin-top: 18px; }
 
+/* Leads list on laptops and tablets (and beside the open lead panel): the table fits the width; a long route or company
+   name wraps onto another line instead of making the table scroll sideways */
+@media (min-width: 701px) {
+  .aur-leads .aur-table { min-width: 0; }
+  .aur-leads .aur-route { white-space: normal; flex-wrap: wrap; row-gap: 2px; }
+  .aur-leads .aur-table td:nth-child(3) { min-width: 140px; }
+  .aur-leads .aur-person-text small { white-space: normal; }
+}
+
 /* Leads list on phones: one card per lead (name and stage, route and quote, move date, created and owner)
    instead of a table that scrolls sideways */
 @media (max-width: 700px) {
