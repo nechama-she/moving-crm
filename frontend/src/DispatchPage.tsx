@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
-import { ExcelButton, type ExcelFile } from "./excelDownload";
+import { ExcelButton, type ExcelFile, type ExcelSheet } from "./excelDownload";
 
 type DispatchPageMode = "calendar" | "manage";
 
@@ -261,6 +261,10 @@ function formatMoney(value: number): string {
     currency: "USD",
     maximumFractionDigits: 2,
   }).format(value || 0);
+}
+
+function cents(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 function formatPercent(value: number): string {
@@ -1039,6 +1043,29 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Failed to delete dispatch user"); }
   }
 
+  // The totals cards and the company breakdown, as the page shows them, and the filters they are for.
+  function summarySheet(): ExcelSheet {
+    const summaryRow = (name: string, item: typeof calendarMoneySummary) => [
+      name, item.leadCount, cents(item.estimatedTotal), cents(item.paymentsTotal), item.paymentsPercent / 100,
+      cents(item.remainingTotal), item.remainingPercent / 100,
+    ];
+    const names = dispatchCompanies.filter((company) => selectedDispatchCompanyIds.includes(company.id)).map((company) => company.name);
+    return {
+      title: "Summary",
+      columns: [
+        { header: "Company" }, { header: "Leads", kind: "number", width: 8 }, { header: "Estimated total", kind: "money", width: 16 },
+        { header: "Payments", kind: "money", width: 14 }, { header: "Payments %", kind: "percent", width: 12 },
+        { header: "Remaining", kind: "money", width: 14 }, { header: "Remaining %", kind: "percent", width: 12 },
+      ],
+      rows: calendarMoneySummary.companies.map((company) => summaryRow(company.companyName, { ...company, companies: [] })),
+      totals: summaryRow("Total", calendarMoneySummary),
+      notes: [
+        dateRange ? `Dates: ${dateRange.from} to ${dateRange.to}` : `Month: ${dispatchMonth.toLocaleString(undefined, { month: "long", year: "numeric" })}`,
+        `Companies: ${names.length === dispatchCompanies.length ? "All" : names.join(", ") || "None"}`,
+      ],
+    };
+  }
+
   if (showCalendar) {
     return (
       <div style={{ padding: "20px 24px", overflow: "auto", height: "calc(100vh - 52px)", boxSizing: "border-box" }}>
@@ -1307,6 +1334,7 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
             onNextMonth={() => setDispatchMonth((d) => new Date(d.getFullYear(), d.getMonth() + 1, 1))}
             onLoadDaySetting={loadDispatchCalendarDaySettingForCompany}
             onSaveDaySetting={saveDispatchCalendarDaySettingForCompany}
+            summarySheet={summarySheet}
           />
         ) : null}
       </div>
@@ -1491,6 +1519,7 @@ function CompanyCalendar({
   onNextMonth,
   onLoadDaySetting,
   onSaveDaySetting,
+  summarySheet,
 }: {
   companyName: string;
   daySettingCompanies: Company[];
@@ -1503,6 +1532,8 @@ function CompanyCalendar({
   onNextMonth: () => void;
   onLoadDaySetting: (companyId: string, dayDate: string, month: Date) => Promise<DispatchCalendarDaySetting | null>;
   onSaveDaySetting: (companyId: string, dayDate: string, isFull: boolean, note: string) => Promise<DispatchCalendarDaySetting | null>;
+  // The Excel file's Summary sheet: the totals above the calendar and the filters they are for.
+  summarySheet: () => ExcelSheet;
 }) {
   const location = useLocation();
   const dark = useIsDarkTheme(); // company tints are computed per theme
@@ -1620,16 +1651,30 @@ function CompanyCalendar({
     const days = shortRange
       ? shortRange.map((key) => [key, jobsByDate.get(key) || []] as const)
       : Array.from({ length: daysInMonth }, (_, index) => [dayKey(new Date(year, month, index + 1)), jobsByDay.get(index + 1) || []] as const);
-    const rows = days.flatMap(([day, dayJobs]) => dayJobs.map((job) => [
-      day, job.full_name, job.company_name || "Unknown company", job.pickup_zip, job.delivery_zip,
-      typeof job.volume === "number" && Number.isFinite(job.volume) ? Math.round(job.volume) : null,
-      typeof job.weight === "number" && Number.isFinite(job.weight) ? Math.round(job.weight) : null,
-      job.number, job.price ?? null,
-    ]));
-    return { fileName: `dispatch-calendar-${shortRange ? `${shortRange[0]}-to-${shortRange[shortRange.length - 1]}` : monthKey(viewDate)}.xlsx`, sheetTitle: companyName, columns: [
+    // The estimate and payments are the lead's: on its first job's row only, so a lead with two jobs is counted once.
+    const counted = new Set<string>();
+    const totals = { price: 0, estimated: 0, payments: 0 };
+    const rows = days.flatMap(([day, dayJobs]) => dayJobs.map((job) => {
+      const first = !counted.has(job.lead_id || job.id);
+      counted.add(job.lead_id || job.id);
+      const estimated = Number(job.estimatedTotal?.finalTotal || 0);
+      const payments = (job.payments || []).reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+      totals.price += job.price || 0;
+      if (first) { totals.estimated += estimated; totals.payments += payments; }
+      return [
+        day, job.full_name, job.company_name || "Unknown company", job.pickup_zip, job.delivery_zip,
+        typeof job.volume === "number" && Number.isFinite(job.volume) ? Math.round(job.volume) : null,
+        typeof job.weight === "number" && Number.isFinite(job.weight) ? Math.round(job.weight) : null,
+        job.number, job.price ?? null,
+        first ? cents(estimated) : null, first ? cents(payments) : null, first ? cents(estimated - payments) : null,
+      ];
+    }));
+    return { fileName: `dispatch-calendar-${shortRange ? `${shortRange[0]}-to-${shortRange[shortRange.length - 1]}` : monthKey(viewDate)}.xlsx`, sheets: [summarySheet(), { title: "Jobs", columns: [
       { header: "Move date", kind: "date", width: 12 }, { header: "Client" }, { header: "Company" }, { header: "Pickup" }, { header: "Delivery" },
       { header: "Cuft", kind: "number", width: 10 }, { header: "Weight", kind: "number", width: 10 }, { header: "Job number" }, { header: "Price", kind: "money", width: 14 },
-    ], rows };
+      { header: "Estimated total", kind: "money", width: 16 }, { header: "Payments", kind: "money", width: 14 }, { header: "Remaining", kind: "money", width: 14 },
+    ], rows, totals: ["Total", `${counted.size} lead${counted.size === 1 ? "" : "s"}, ${rows.length} job${rows.length === 1 ? "" : "s"}`, "", "", "", "", "", "",
+      cents(totals.price), cents(totals.estimated), cents(totals.payments), cents(totals.estimated - totals.payments)] }] };
   }
 
   const panelDayJobs = useMemo(() => {

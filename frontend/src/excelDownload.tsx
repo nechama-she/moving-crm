@@ -1,11 +1,12 @@
-// Downloads rows as an Excel file (.xlsx), made in the browser from what the page already shows: one sheet, a bold
-// header row that stays in view, a filter on each column, money and dates as real Excel numbers.
+// Downloads sheets as an Excel file (.xlsx), made in the browser from what the page already shows: on each sheet a
+// bold header row that stays in view, a filter on each column, money, percents and dates as real Excel numbers.
 
-export type ExcelColumn = { header: string; kind?: "text" | "money" | "number" | "date"; width?: number };
-// A date cell is its day as YYYY-MM-DD; an empty cell is null or "".
+export type ExcelColumn = { header: string; kind?: "text" | "money" | "number" | "percent" | "date"; width?: number };
+// A date cell is its day as YYYY-MM-DD; a percent cell is a fraction (0.25 for 25%); an empty cell is null or "".
 export type ExcelCell = string | number | null;
-
-export type ExcelFile = { fileName: string; sheetTitle: string; columns: ExcelColumn[]; rows: ExcelCell[][] };
+// totals: a bold row under the rows, outside the filter. notes: lines of text under the table, after a blank row.
+export type ExcelSheet = { title: string; columns: ExcelColumn[]; rows: ExcelCell[][]; totals?: ExcelCell[]; notes?: string[] };
+export type ExcelFile = { fileName: string; sheets: ExcelSheet[] };
 
 // The calendars' Download Excel button: file() gives what to download when it is clicked.
 export function ExcelButton({ file, disabled }: { file: () => ExcelFile; disabled?: boolean }) {
@@ -18,16 +19,16 @@ export function ExcelButton({ file, disabled }: { file: () => ExcelFile; disable
   );
 }
 
-function downloadExcel({ fileName, sheetTitle, columns, rows }: ExcelFile) {
-  const sheetName = sheetTitle.replace(/[\\/?*[\]:']/g, " ").slice(0, 31);
+function downloadExcel({ fileName, sheets }: ExcelFile) {
+  const names = sheets.map((sheet) => sheet.title.replace(/[\\/?*[\]:']/g, " ").slice(0, 31));
   const files: Array<[string, string]> = [
-    ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
+    ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
     ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-    ["xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${xml(sheetName)}" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'${xml(sheetName)}'!$A$1:$${columnName(columns.length - 1)}$${rows.length + 1}</definedName></definedNames></workbook>`],
-    ["xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
-    // Styles: 0 plain, 1 header (bold white on navy), 2 money, 3 date.
-    ["xl/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF032D60"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
-    ["xl/worksheets/sheet1.xml", sheetXml(columns, rows)],
+    ["xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((name, index) => `<sheet name="${xml(name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join("")}</sheets><definedNames>${sheets.map((sheet, index) => `<definedName name="_xlnm._FilterDatabase" localSheetId="${index}" hidden="1">'${xml(names[index])}'!$A$1:$${columnName(sheet.columns.length - 1)}$${sheet.rows.length + 1}</definedName>`).join("")}</definedNames></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    // Styles: 0 plain, 1 header (bold white on navy), 2 money, 3 date, 4 bold, 5 bold money, 6 percent, 7 bold percent.
+    ["xl/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="0.0%"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF032D60"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="164" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+    ...sheets.map((sheet, index) => [`xl/worksheets/sheet${index + 1}.xml`, sheetXml(sheet)] as [string, string]),
   ];
   const url = URL.createObjectURL(new Blob([zip(files)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
   const link = document.createElement("a");
@@ -39,27 +40,35 @@ function downloadExcel({ fileName, sheetTitle, columns, rows }: ExcelFile) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function sheetXml(columns: ExcelColumn[], rows: ExcelCell[][]) {
+// A number column's style: plain and bold (in the totals row).
+const NUMBER_STYLES = { money: [2, 5], number: [0, 4], percent: [6, 7] } as const;
+
+function sheetXml({ columns, rows, totals, notes }: ExcelSheet) {
   const widths = columns.map((column, index) => column.width ?? Math.min(45, Math.max(10, column.header.length + 2,
     ...rows.map((row) => String(row[index] ?? "").length + 2))));
   const cols = widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join("");
   const header = `<row r="1">${columns.map((column, index) => textCell(`${columnName(index)}1`, column.header, 1)).join("")}</row>`;
-  const body = rows.map((row, rowIndex) => {
-    const r = rowIndex + 2;
-    return `<row r="${r}">${columns.map((column, index) => {
-      const value = row[index];
-      const ref = `${columnName(index)}${r}`;
-      if (value === null || value === "") return "";
-      if (column.kind === "date" && typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-        const [year, month, day] = value.split("-").map(Number);
-        return `<c r="${ref}" s="3"><v>${(Date.UTC(year, month - 1, day) - Date.UTC(1899, 11, 30)) / 86400000}</v></c>`;
-      }
-      if ((column.kind === "money" || column.kind === "number") && typeof value === "number" && Number.isFinite(value)) {
-        return `<c r="${ref}"${column.kind === "money" ? ' s="2"' : ""}><v>${value}</v></c>`;
-      }
-      return textCell(ref, String(value), 0);
-    }).join("")}</row>`;
-  }).join("");
+  const rowXml = (row: ExcelCell[], r: number, bold: boolean) => `<row r="${r}">${columns.map((column, index) => {
+    const value = row[index];
+    const ref = `${columnName(index)}${r}`;
+    if (value === null || value === undefined || value === "") return "";
+    if (column.kind === "date" && typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const [year, month, day] = value.split("-").map(Number);
+      return `<c r="${ref}" s="3"><v>${(Date.UTC(year, month - 1, day) - Date.UTC(1899, 11, 30)) / 86400000}</v></c>`;
+    }
+    if (column.kind && column.kind in NUMBER_STYLES && typeof value === "number" && Number.isFinite(value)) {
+      const style = NUMBER_STYLES[column.kind as keyof typeof NUMBER_STYLES][bold ? 1 : 0];
+      return `<c r="${ref}"${style ? ` s="${style}"` : ""}><v>${value}</v></c>`;
+    }
+    return textCell(ref, String(value), bold ? 4 : 0);
+  }).join("")}</row>`;
+  let next = rows.length + 2;
+  let body = rows.map((row, rowIndex) => rowXml(row, rowIndex + 2, false)).join("");
+  if (totals) body += rowXml(totals, next++, true);
+  if (notes?.length) {
+    next++;
+    body += notes.map((note) => { const r = next++; return `<row r="${r}">${textCell(`A${r}`, note, 0)}</row>`; }).join("");
+  }
   const last = `${columnName(columns.length - 1)}${rows.length + 1}`;
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${header}${body}</sheetData><autoFilter ref="A1:${last}"/></worksheet>`;
 }
