@@ -2256,6 +2256,12 @@ JOB_DELIVERIES_SETTING_PREFIX = "lead_job_deliveries:"
 JOB_STOPS_SETTING_PREFIX = "lead_job_stops:"
 
 
+def new_lead_count(user: User, db: Session) -> int:
+    """The leads in stage New that the Leads list shows this admin: the number on the side menu's Leads."""
+    visibility = or_(_company_or_calendar_leads(user, _get_user_company_ids(user, db)), Lead.company_id.is_(None))
+    return db.query(func.count(Lead.id)).filter(visibility, Lead.status == "new").scalar()
+
+
 def _company_or_calendar_leads(user: User, company_ids: list[str]):
     """Its companies' leads; and for dispatch and foremen, also every lead their dispatch calendar shows, as it shows
     them (get_dispatch_calendar): a job of a calendar status whose subcontractor, or else its company, is theirs."""
@@ -4486,6 +4492,7 @@ def _apply_lead_update(
         raise HTTPException(status_code=403, detail="Only admin can change lead company")
 
     prev_assigned_to = lead.assigned_to
+    was_new = lead.status == "new"
 
     if body.status is not None:
         # Booked in the CRM: the booked date is today, by the company's clock, as SmartMoving's sync records it.
@@ -4906,6 +4913,9 @@ def _apply_lead_update(
     db.refresh(lead)
     _sync_smartmoving_job_details(lead, db)
     publish_realtime_event({"type": "followup_tasks_changed", "lead_id": lead.id})
+    if was_new != (lead.status == "new"):
+        # The side menu's count of New leads follows.
+        publish_realtime_event({"type": "lead_status_changed", "lead_id": lead.id})
 
     # If assignment changed to a new rep, send the rep_assignment SMS.
     will_send_rep_assignment_sms = (
@@ -5865,6 +5875,9 @@ def _create_lead(body, x_api_secret, db, *, created_in_smartmoving_here=False):
         "event_id": f"lead-created:{lead.id}",
         "action": "created",
         "lead_id": lead.id,
+        # For the admins' new lead notice.
+        "full_name": lead.full_name,
+        "company_name": company.name,
     })
 
     return {

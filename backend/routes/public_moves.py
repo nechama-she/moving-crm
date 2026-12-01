@@ -2968,11 +2968,6 @@ def requested_meeting_count(user, db):
         WalkthroughRequest.status == 'requested', or_(Lead.company_id.in_(companies), Lead.company_id.is_(None))).scalar()
 
 
-@router.get('/api/walkthrough-requests/requested-count')
-def staff_requested_count(user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    return {'count': requested_meeting_count(user, db)}
-
-
 def window_count(db, start, exclude=None):
     query = db.query(WalkthroughRequest).filter(
         WalkthroughRequest.status == 'scheduled',

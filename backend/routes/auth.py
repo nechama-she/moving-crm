@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
-from auth import hash_password, verify_password, create_access_token, get_current_user, require_impersonator
+from auth import hash_password, verify_password, create_access_token, get_current_user, require_admin, require_impersonator
 from database import get_db
 from models import LeadPriority, User, UserCompany
 
@@ -71,14 +71,25 @@ def change_password(
 
 @router.get("/me")
 def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    # The lead priorities (Settings > Priorities) come with it: the app reads them once, when it opens. So does, for
-    # admins, the side menu's count of Requested meetings (kept current by live updates after that).
+    # The lead priorities (Settings > Priorities) come with it: the app reads them once, when it opens. So do, for
+    # admins, the side menu's counts (kept current by live updates after that, through /menu-counts).
     result = {**user.to_dict(), "lead_priorities": [
         {"number": row.number, "label": row.label} for row in db.query(LeadPriority).order_by(LeadPriority.number)]}
     if user.role == "admin":
-        from routes.public_moves import requested_meeting_count
-        result["requested_meetings"] = requested_meeting_count(user, db)
+        result["menu_counts"] = menu_counts(user, db)
     return result
+
+
+def menu_counts(user: User, db: Session) -> dict:
+    """The numbers on the side menu: Requested meetings and New leads."""
+    from routes.leads import new_lead_count
+    from routes.public_moves import requested_meeting_count
+    return {"requested_meetings": requested_meeting_count(user, db), "new_leads": new_lead_count(user, db)}
+
+
+@router.get("/menu-counts")
+def get_menu_counts(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return menu_counts(user, db)
 
 
 @router.post("/impersonate/{user_id}", response_model=LoginResponse)

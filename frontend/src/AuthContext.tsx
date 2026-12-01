@@ -2,7 +2,7 @@ import { SESSION_EXPIRED, tokenExpiry } from './sessionFetch';
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
 import { API_BASE } from "./apiConfig";
 import { setPriorityLabels } from "./leadUtils";
-import { setRequestedMeetings } from "./meetingCount";
+import { setMenuCounts } from "./menuCounts";
 
 export interface User {
   id: string;
@@ -62,10 +62,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!res.ok) throw new Error("expired");
         return res.json();
       })
-      .then(({ lead_priorities: priorities, requested_meetings: requestedMeetings, ...u }) => {
+      .then(({ lead_priorities: priorities, menu_counts: menuCounts, ...u }) => {
         if (controller.signal.aborted) return;
         setPriorityLabels(priorities || []);
-        setRequestedMeetings(Number(requestedMeetings) || 0);
+        setMenuCounts(menuCounts);
         setUser(u);
         localStorage.setItem("user", JSON.stringify(u));
       })
