@@ -97,7 +97,6 @@ def _plan_counts_by_id(db: Session, plan_ids: list[str]) -> tuple[dict[str, int]
     return rate_counts, rule_counts, service_counts
 
 
-from pricing_books import MASTER_KEY
 
 
 def _plan_summary_rows(plans: list[PricingPlan], db: Session) -> list[dict]:
@@ -115,8 +114,8 @@ def _plan_summary_rows(plans: list[PricingPlan], db: Session) -> list[dict]:
             "fuel_percent": float(plan.fuel_percent) if plan.fuel_percent is not None else None,
             "admin_fee": float(plan.admin_fee) if plan.admin_fee is not None else None,
             "active": bool(plan.active),
-            # The master book: new books start with its values (pricing_books).
-            "master": plan.source_key == MASTER_KEY,
+            # A default book: new books can start as a copy of it (pricing_books).
+            "is_default": bool(plan.is_default),
             "rate_count": 0,
             "rule_count": 0,
             "service_count": 0,
@@ -776,8 +775,8 @@ def list_pricing_plans(
         query = query.filter(PricingPlan.company_id == company_id)
     plans = (
         query
-        # The default book first, then the companies' books.
-        .order_by((PricingPlan.source_key == MASTER_KEY).desc(), PricingPlan.company_name, PricingPlan.sort_order, PricingPlan.name)
+        # The default books first, then the companies' books.
+        .order_by(PricingPlan.is_default.desc(), PricingPlan.company_name, PricingPlan.sort_order, PricingPlan.name)
         .all()
     )
     return _plan_summary_rows(plans, db)
@@ -2034,55 +2033,65 @@ def calculate_pricing(
 
 
 class NewPricingPlan(BaseModel):
-    company_id: str = Field(min_length=1, max_length=36)
-    # The book's name: the area it prices, such as "MD, VA, DC".
+    # A company's book, or a default book (is_default, no company).
+    company_id: str = Field(default="", max_length=36)
+    is_default: bool = False
+    # The book's name: the area it prices, such as "MD, VA, DC", or "Default North East".
     name: str = Field(min_length=1, max_length=255)
+    # The book it starts as a full copy of: a default or any company's book; none leaves it empty.
+    source_id: str = Field(default="", max_length=36)
 
 
 @router.post("")
 def create_pricing_plan(body: NewPricingPlan, user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """A new pricing book for a company, after its others, with the master book's values. With no pickup areas of its
-    own it prices no job until they are filled in."""
+    """A new pricing book, for a company or a default one, after the others of its kind: a full copy of the book picked
+    (its pickup areas and local pricing included), or empty."""
     from uuid import uuid4
     from sqlalchemy import func
     from models import Company
-    from pricing_books import copy_book, master_id
-    company = db.get(Company, body.company_id)
-    if company is None:
-        raise HTTPException(status_code=404, detail="Company not found")
+    from pricing_books import copy_book
     if not body.name.strip():
         raise HTTPException(status_code=422, detail="Enter a name for the pricing book")
-    last = db.query(func.max(PricingPlan.sort_order)).filter(PricingPlan.company_id == company.id).scalar()
-    plan = PricingPlan(company_id=company.id, company_name=company.name, name=body.name.strip(),
-                       source_key=f"manual:{uuid4()}", sort_order=(last or 0) + 1)
+    source = _plan_or_404(db, user, body.source_id) if body.source_id else None
+    if body.is_default:
+        company = None
+        last = db.query(func.max(PricingPlan.sort_order)).filter(PricingPlan.is_default.is_(True)).scalar()
+    else:
+        company = db.get(Company, body.company_id) if body.company_id else None
+        if company is None:
+            raise HTTPException(status_code=404, detail="Company not found")
+        last = db.query(func.max(PricingPlan.sort_order)).filter(PricingPlan.company_id == company.id).scalar()
+    plan = PricingPlan(company_id=company.id if company else None, company_name=company.name if company else "",
+                       name=body.name.strip(), source_key=f"manual:{uuid4()}", sort_order=(last or 0) + 1,
+                       # A default book never prices a job.
+                       is_default=body.is_default, active=not body.is_default)
     db.add(plan)
     db.flush()
-    master = master_id(db.connection())
-    if master:
-        copy_book(db.connection(), master, plan.id)
+    if source is not None:
+        copy_book(db.connection(), source.id, plan.id)
     db.commit()
     db.refresh(plan)
     return _plan_summary_rows([plan], db)[0]
 
 
-class CopyMaster(BaseModel):
-    # The cards to copy (pricing_books.PARTS); the book's other cards, name, company and pickup areas stay.
+class CopyFromBook(BaseModel):
+    # The book to copy from: a default or any company's book.
+    source_id: str = Field(min_length=1, max_length=36)
+    # The cards to copy (pricing_books.PARTS); the book's other cards, its name and company stay.
     parts: list[str] = Field(min_length=1, max_length=50)
 
 
-@router.post("/{plan_id}/copy-master")
-def copy_master_into_plan(plan_id: str, body: CopyMaster, user: User = Depends(require_admin), db: Session = Depends(get_db), response: Response = None):
-    """Replaces the chosen cards of this book with the master book's."""
-    from pricing_books import NEW_BOOK_PARTS, copy_book, master_id
-    if not body.parts or not set(body.parts) <= set(NEW_BOOK_PARTS):
+@router.post("/{plan_id}/copy-from")
+def copy_into_plan(plan_id: str, body: CopyFromBook, user: User = Depends(require_admin), db: Session = Depends(get_db), response: Response = None):
+    """Replaces the chosen cards of this book with another book's."""
+    from pricing_books import PARTS, copy_book
+    if not body.parts or not set(body.parts) <= set(PARTS):
         raise HTTPException(status_code=422, detail="Choose the cards to copy")
+    source = _plan_or_404(db, user, body.source_id)
+    if source.id == plan_id:
+        raise HTTPException(status_code=400, detail="Choose another book to copy from")
     plan = _plan_to_edit(db, user, plan_id, response)
-    master = master_id(db.connection())
-    if not master:
-        raise HTTPException(status_code=404, detail="There is no default pricing book")
-    if master == plan.id:
-        raise HTTPException(status_code=400, detail="This is the default pricing book")
-    copy_book(db.connection(), master, plan.id, list(dict.fromkeys(body.parts)))
+    copy_book(db.connection(), source.id, plan.id, list(dict.fromkeys(body.parts)))
     db.commit()
     db.expire_all()
     return _plan_summary_rows([db.get(PricingPlan, plan.id)], db)[0]
@@ -2374,8 +2383,6 @@ def update_pricing_section(plan_id: str, section: str, body: SectionUpdate, user
                     default=max((row.sort_order for row in plan.services), default=-1) + 1)
         save_bulky_items(plan, body.services, first)
     elif section == 'pickup':
-        if plan.source_key == MASTER_KEY:
-            raise HTTPException(422, 'The default book has no pickup areas.')
         areas = body.pickup_areas
         if areas is None or len({area.state for area in areas}) != len(areas):
             raise HTTPException(422, 'Add each pickup state only once.')
