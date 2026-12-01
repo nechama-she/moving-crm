@@ -5440,6 +5440,21 @@ def create_lead(
     return _create_lead(body, x_api_secret, db)
 
 
+@router.post("/leads/with-customer-page")
+def create_lead_with_customer_page(
+    body: NewLead,
+    x_api_secret: str = Header(...),
+    db: Session = Depends(get_db),
+):
+    """Creates the lead exactly as POST /leads does, and also returns its customer page link (customer_page_url): the
+    one it has, else made now, as the Estimate button makes it; empty while the page can't open."""
+    result = _create_lead(body, x_api_secret, db)
+    from template_fields import customer_page_link
+    link = customer_page_link(db, db.get(Lead, result["lead_id"]))
+    db.commit()
+    return {**result, "customer_page_url": link}
+
+
 def _hydrate_new_lead_from_smartmoving(body: NewLead) -> NewLead:
     smartmoving_id = _clean_optional_text(body.smartmoving_id)
     if not smartmoving_id:
