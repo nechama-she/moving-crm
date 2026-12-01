@@ -1,4 +1,5 @@
 import CompanyLogoEditor from './CompanyLogoEditor';
+import "./CompaniesPage.css";
 import { useEffect, useMemo, useState } from "react";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
@@ -82,6 +83,8 @@ export default function CompaniesPage() {
   const [form, setForm] = useState<CompanyForm>(emptyForm);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  // The form opens in a panel beside the list, for a new company or the one being edited.
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   const editing = !!editingId;
   const previewColor = form.color || generateCompanyColor(form.name || "Company");
@@ -191,6 +194,7 @@ export default function CompaniesPage() {
 
       setInfo(editing ? "Company updated." : "Company created.");
       resetForm();
+      setSheetOpen(false);
       await loadCompanies();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to save company");
@@ -268,288 +272,246 @@ export default function CompaniesPage() {
     });
   }, [companies, search]);
 
+  const companyName = (id?: string) => companies.find((c) => c.id === id)?.name || "";
+
+  function openNew() {
+    resetForm();
+    setSheetOpen(true);
+    setError("");
+    setInfo("");
+  }
+
+  function closeSheet() {
+    if (saving) return;
+    resetForm();
+    setSheetOpen(false);
+  }
+
   if (!canUse) {
     return (
-      <div style={{ padding: "20px 24px" }}>
-        <h1 style={{ fontSize: 20, color: "#032d60", marginBottom: 8 }}>Companies</h1>
-        <p style={{ color: "#ba0517" }}>Only admins can manage company settings.</p>
+      <div className="companies-page">
+        <div className="companies-head"><div><h1>Companies</h1><p>Only admins can manage company settings.</p></div></div>
       </div>
     );
   }
 
   return (
-    <div style={{ padding: "20px 24px", overflow: "auto", height: "calc(100vh - 52px)", boxSizing: "border-box" }}>
-      <h1 style={{ fontSize: 20, color: "#032d60", fontWeight: 700, marginBottom: 4 }}>Companies</h1>
-      <p style={{ marginTop: 4, marginBottom: 16, color: "#706e6b" }}>
-        Add, edit, and remove company records used for lead routing, messaging, and SmartMoving sync.
-      </p>
-
-      <div style={{ border: "1px solid #dddbda", borderRadius: 4, padding: 16, background: "#fff", boxShadow: "0 1px 2px rgba(0,0,0,.06)", marginBottom: 14 }}>
-        <h2 style={sectionHeader}>{editing ? "Edit Company" : "Create Company"}</h2>
-        <CompanyLogoEditor key={editingId || "new"} value={form.logo} name={form.name} color={previewColor} disabled={saving} onChange={value => updateField("logo", value)} />
-        <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
-          <label style={fieldLabel}>
-            Name
-            <input value={form.name} onChange={(e) => updateField("name", e.target.value)} style={inputStyle} />
-          </label>
-          <label style={fieldLabel}>
-            Color
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <input type="color" value={previewColor} onChange={(e) => updateField("color", e.target.value)} style={colorInputStyle} />
-              <input value={form.color} onChange={(e) => updateField("color", e.target.value)} style={inputStyle} placeholder="Auto-generated if blank" />
-            </div>
-          </label>
-          <label style={fieldLabel}>
-            Phone
-            <input value={form.phone} onChange={(e) => updateField("phone", e.target.value)} style={inputStyle} />
-          </label>
-          <label style={{ ...fieldLabel, gridColumn: "1 / -1" }}>
-            USDOT number
-            <input value={form.dot_number} onChange={(e) => updateField("dot_number", e.target.value)} style={inputStyle} inputMode="numeric" placeholder="Enter USDOT number" maxLength={30} />
-          </label>
-          <label style={fieldLabel}>
-            ICC/MC number
-            <input value={form.mc_number} onChange={(e) => updateField("mc_number", e.target.value)} style={inputStyle} placeholder="Enter MC number" maxLength={30} />
-            <small>Printed on the Bill of Lading.</small>
-          </label>
-          <label style={fieldLabel}>
-            Valuation ($ per lb)
-            <input type="number" min={0} step="0.01" value={form.valuation_per_lb} onChange={(e) => updateField("valuation_per_lb", e.target.value)} style={inputStyle} placeholder="e.g. 0.60" />
-            <small>Printed on work orders.</small>
-          </label>
-          <label style={{ ...fieldLabel, gridColumn: "1 / -1" }}>
-            Office address
-            <input value={form.office_address} onChange={(e) => updateField("office_address", e.target.value)} style={inputStyle} placeholder="Street address, city, state, ZIP" maxLength={1000} />
-            <small>Used for local travel time: office to pickup, and delivery back to office.</small>
-          </label>
-          <label style={{ ...fieldLabel, gridColumn: "1 / -1" }}>
-            Website
-            <input value={form.website} onChange={(e) => updateField("website", e.target.value)} style={inputStyle} inputMode="url" placeholder="https://www.company.com" maxLength={255} />
-            <small>Used in message templates (@CompanyWebsite).</small>
-          </label>
-          <label style={{ ...fieldLabel, gridColumn: "1 / -1" }}>
-            Sender email
-            <input type="email" value={form.sender_email} onChange={(e) => updateField("sender_email", e.target.value)} style={inputStyle} placeholder="sales@company.com" maxLength={255} />
-            <small>Customer emails (verification codes) are sent from this address. Its domain must be verified in AWS SES first; leave empty to use the generic AWS sender.</small>
-          </label>
-          <label style={fieldLabel}>
-            Facebook Page ID
-            <input value={form.facebook_page_id} onChange={(e) => updateField("facebook_page_id", e.target.value)} style={inputStyle} />
-          </label>
-          <label style={fieldLabel}>
-            Aircall Number ID
-            <input value={form.aircall_number_id} onChange={(e) => updateField("aircall_number_id", e.target.value)} style={inputStyle} />
-          </label>
-          <label style={fieldLabel}>
-            Aircall Name
-            <input value={form.aircall_name} onChange={(e) => updateField("aircall_name", e.target.value)} style={inputStyle} placeholder="e.g. Gorilla New Jersey" />
-          </label>
-          <label style={fieldLabel}>
-            SmartMoving Branch ID
-            <input value={form.samrtmoving_branch_id} onChange={(e) => updateField("samrtmoving_branch_id", e.target.value)} style={inputStyle} />
-          </label>
-          <label style={fieldLabel}>
-            Subcontractor for (contract company)
-            <select value={form.dispatches_for_company_id} onChange={(e) => updateField("dispatches_for_company_id", e.target.value)} style={inputStyle}>
-              <option value="">Own contracts</option>
-              {companies.filter((c) => c.id !== editingId && !c.dispatches_for_company_id).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
-            <small>When SmartMoving sends this company, use the selected company for the contract and this company as the subcontractor. Existing subcontractor assignments are kept.</small>
-          </label>
-          <label style={fieldLabel}>
-            Granot API ID
-            <input value={form.granot_api_id} onChange={(e) => updateField("granot_api_id", e.target.value)} style={inputStyle} />
-          </label>
-          <label style={fieldLabel}>
-            Granot Mover Ref
-            <input value={form.granot_mover_ref} onChange={(e) => updateField("granot_mover_ref", e.target.value)} style={inputStyle} />
-          </label>
-          <label style={fieldLabel}>
-            Timezone
-            <input value={form.timezone} onChange={(e) => updateField("timezone", e.target.value)} style={inputStyle} />
-          </label>
+    <div className="companies-page">
+      <div className="companies-head">
+        <div>
+          <h1>Companies</h1>
+          <p>Company records used for lead routing, messaging, paperwork and integrations.</p>
         </div>
-
-        <div style={{ marginTop: 14, display: "flex", gap: 8 }}>
-          <button className="slds-button"
-            type="button"
-            onClick={() => void saveCompany()}
-            disabled={saving}
-            style={{ border: "none", background: saving ? "#5a9fd4" : "#0176d3", color: "#fff", borderRadius: 4, padding: "8px 14px", fontWeight: 600 }}
-          >
-            {saving ? (editing ? "Saving..." : "Creating...") : (editing ? "Save Company" : "Create Company")}
+        <div className="companies-tools">
+          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search companies" aria-label="Search companies" />
+          <button className="companies-btn is-primary" type="button" onClick={openNew}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
+            New company
           </button>
-          {editing ? (
-            <button className="slds-button"
-              type="button"
-              onClick={resetForm}
-              style={{ border: "1px solid #c9c7c5", background: "#fff", color: "#3e3e3c", borderRadius: 4, padding: "8px 14px", fontWeight: 600 }}
-            >
-              Cancel
+        </div>
+      </div>
+
+      {!sheetOpen && error ? <p className="companies-message is-error" role="alert">{error}</p> : null}
+      {info ? <p className="companies-message is-info" role="status">{info}</p> : null}
+
+      {loading ? <p className="companies-empty">Loading...</p> : null}
+      {!loading && filteredCompanies.length === 0 ? <p className="companies-empty">No companies found.</p> : null}
+
+      <div className="companies-grid">
+        {!loading && filteredCompanies.map((company) => {
+          const color = company.color || generateCompanyColor(company.name || "Company");
+          return (
+            <article key={company.id} className={`company-card${editingId === company.id ? " is-editing" : ""}`}>
+              <div className="company-card-head">
+                <span className="company-avatar" style={{ background: color }}>
+                  {company.logo ? <img src={company.logo} alt="" /> : initials(company.name)}
+                </span>
+                <div className="company-card-title">
+                  <h2>{company.name || "-"}</h2>
+                  <span>{company.dispatches_for_company_id ? `Subcontractor for ${companyName(company.dispatches_for_company_id) || "another company"}` : "Own contracts"}</span>
+                </div>
+              </div>
+              <label className="company-default" title="SMS sender for customer verification when no company is assigned">
+                <input
+                  type="checkbox"
+                  aria-label={`Use ${company.name} as default company`}
+                  checked={!!company.is_default_company}
+                  disabled={savingDefault || saving}
+                  onChange={(e) => void setDefaultCompany(company, e.target.checked)}
+                />
+                Default company
+              </label>
+              <dl className="company-facts">
+                <Fact label="Phone" value={company.phone} />
+                <Fact label="Office" value={company.office_address} />
+                <Fact label="Website" value={company.website} />
+                <Fact label="Timezone" value={company.timezone} />
+              </dl>
+              <div className="company-card-section">
+                <h3>Integrations</h3>
+                <dl className="company-facts">
+                  <Fact label="Company ID" value={company.id} id />
+                  <Fact label="Facebook Page" value={company.facebook_page_id} id />
+                  <Fact label="Aircall" value={[company.aircall_name, company.aircall_number_id].filter(Boolean).join(" - ")} />
+                  <Fact label="SmartMoving" value={company.samrtmoving_branch_id} id />
+                  <Fact label="Granot" value={[company.granot_api_id, company.granot_mover_ref].filter(Boolean).join(" - ")} />
+                </dl>
+              </div>
+              <div className="company-card-actions">
+                <button className="companies-btn is-small" type="button" onClick={() => { startEdit(company); setSheetOpen(true); }}>Edit</button>
+                <button className="companies-btn is-small is-danger" type="button" onClick={() => void deleteCompany(company)}>Delete</button>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
+      {sheetOpen ? <>
+        <div className="companies-scrim" onClick={closeSheet} />
+        <div className="companies-sheet" role="dialog" aria-modal="true" aria-labelledby="companies-sheet-title"
+          onKeyDown={(e) => { if (e.key === "Escape") closeSheet(); }}>
+          <div className="companies-sheet-head">
+            <h2 id="companies-sheet-title">{editing ? `Edit ${form.name || "company"}` : "New company"}</h2>
+            <button className="companies-btn is-small" type="button" onClick={closeSheet} disabled={saving} aria-label="Close">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
             </button>
-          ) : null}
+          </div>
+          <form className="companies-sheet-body" id="company-form" onSubmit={(e) => { e.preventDefault(); void saveCompany(); }}>
+            <fieldset className="companies-fieldset">
+              <legend>Company</legend>
+              <CompanyLogoEditor key={editingId || "new"} value={form.logo} name={form.name} color={previewColor} disabled={saving} onChange={value => updateField("logo", value)} />
+              <div className="companies-fields">
+                <label className="companies-field">
+                  Name
+                  <input value={form.name} onChange={(e) => updateField("name", e.target.value)} autoFocus required />
+                </label>
+                <label className="companies-field">
+                  Color
+                  <span className="companies-color">
+                    <input type="color" value={previewColor} onChange={(e) => updateField("color", e.target.value)} aria-label="Pick color" />
+                    <input value={form.color} onChange={(e) => updateField("color", e.target.value)} placeholder="Auto-generated if blank" />
+                  </span>
+                </label>
+                <label className="companies-field">
+                  Phone
+                  <input type="tel" value={form.phone} onChange={(e) => updateField("phone", e.target.value)} />
+                </label>
+                <label className="companies-field">
+                  Timezone
+                  <input value={form.timezone} onChange={(e) => updateField("timezone", e.target.value)} />
+                </label>
+                <label className="companies-field is-wide">
+                  Website
+                  <input value={form.website} onChange={(e) => updateField("website", e.target.value)} inputMode="url" placeholder="https://www.company.com" maxLength={255} />
+                  <small>Used in message templates (@CompanyWebsite).</small>
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset className="companies-fieldset">
+              <legend>Paperwork</legend>
+              <div className="companies-fields">
+                <label className="companies-field">
+                  USDOT number
+                  <input value={form.dot_number} onChange={(e) => updateField("dot_number", e.target.value)} inputMode="numeric" placeholder="Enter USDOT number" maxLength={30} />
+                </label>
+                <label className="companies-field">
+                  ICC/MC number
+                  <input value={form.mc_number} onChange={(e) => updateField("mc_number", e.target.value)} placeholder="Enter MC number" maxLength={30} />
+                  <small>Printed on the Bill of Lading.</small>
+                </label>
+                <label className="companies-field">
+                  Valuation ($ per lb)
+                  <input type="number" min={0} step="0.01" value={form.valuation_per_lb} onChange={(e) => updateField("valuation_per_lb", e.target.value)} placeholder="e.g. 0.60" />
+                  <small>Printed on work orders.</small>
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset className="companies-fieldset">
+              <legend>Office and email</legend>
+              <div className="companies-fields">
+                <label className="companies-field is-wide">
+                  Office address
+                  <input value={form.office_address} onChange={(e) => updateField("office_address", e.target.value)} placeholder="Street address, city, state, ZIP" maxLength={1000} />
+                  <small>Used for local travel time: office to pickup, and delivery back to office.</small>
+                </label>
+                <label className="companies-field is-wide">
+                  Sender email
+                  <input type="email" value={form.sender_email} onChange={(e) => updateField("sender_email", e.target.value)} placeholder="sales@company.com" maxLength={255} />
+                  <small>Customer emails (verification codes) are sent from this address. Its domain must be verified in AWS SES first; leave empty to use the generic AWS sender.</small>
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset className="companies-fieldset">
+              <legend>Integrations</legend>
+              <div className="companies-fields">
+                <label className="companies-field">
+                  Facebook Page ID
+                  <input value={form.facebook_page_id} onChange={(e) => updateField("facebook_page_id", e.target.value)} />
+                </label>
+                <label className="companies-field">
+                  Aircall Number ID
+                  <input value={form.aircall_number_id} onChange={(e) => updateField("aircall_number_id", e.target.value)} />
+                </label>
+                <label className="companies-field">
+                  Aircall Name
+                  <input value={form.aircall_name} onChange={(e) => updateField("aircall_name", e.target.value)} placeholder="e.g. Gorilla New Jersey" />
+                </label>
+                <label className="companies-field">
+                  SmartMoving Branch ID
+                  <input value={form.samrtmoving_branch_id} onChange={(e) => updateField("samrtmoving_branch_id", e.target.value)} />
+                </label>
+                <label className="companies-field">
+                  Granot API ID
+                  <input value={form.granot_api_id} onChange={(e) => updateField("granot_api_id", e.target.value)} />
+                </label>
+                <label className="companies-field">
+                  Granot Mover Ref
+                  <input value={form.granot_mover_ref} onChange={(e) => updateField("granot_mover_ref", e.target.value)} />
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset className="companies-fieldset">
+              <legend>Contracts</legend>
+              <div className="companies-fields">
+                <label className="companies-field is-wide">
+                  Subcontractor for (contract company)
+                  <select value={form.dispatches_for_company_id} onChange={(e) => updateField("dispatches_for_company_id", e.target.value)}>
+                    <option value="">Own contracts</option>
+                    {companies.filter((c) => c.id !== editingId && !c.dispatches_for_company_id).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                  <small>When SmartMoving sends this company, use the selected company for the contract and this company as the subcontractor. Existing subcontractor assignments are kept.</small>
+                </label>
+              </div>
+            </fieldset>
+          </form>
+          <div className="companies-sheet-foot">
+            {error ? <p className="companies-message is-error" role="alert">{error}</p> : null}
+            <button className="companies-btn" type="button" onClick={closeSheet} disabled={saving}>Cancel</button>
+            <button className="companies-btn is-primary" type="submit" form="company-form" disabled={saving}>
+              {saving ? (editing ? "Saving..." : "Creating...") : (editing ? "Save company" : "Create company")}
+            </button>
+          </div>
         </div>
-      </div>
-
-      {error ? <p style={{ marginBottom: 10, color: "#ba0517", fontSize: 13 }}>{error}</p> : null}
-      {info ? <p style={{ marginBottom: 10, color: "#2e844a", fontSize: 13 }}>{info}</p> : null}
-
-      <div style={{ border: "1px solid #dddbda", borderRadius: 4, overflow: "auto", background: "#fff", boxShadow: "0 1px 2px rgba(0,0,0,.06)" }}>
-        <div style={{ padding: 12, borderBottom: "1px solid #dddbda", display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center" }}>
-          <strong style={{ color: "#032d60", fontSize: 14 }}>Company Directory</strong>
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search companies"
-            style={{ ...inputStyle, width: 250, margin: 0 }}
-          />
-        </div>
-
-        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1080 }}>
-          <thead>
-            <tr>
-              <th style={th}>Company ID</th>
-              <th style={th}>Name</th>
-              <th style={th}>Default company</th>
-              <th style={th}>Color</th>
-              <th style={th}>Phone</th>
-              <th style={th}>Office address</th>
-              <th style={th}>Facebook Page ID</th>
-              <th style={th}>Aircall Number ID</th>
-              <th style={th}>Aircall Name</th>
-              <th style={th}>SmartMoving Branch ID</th>
-              <th style={th}>Subcontractor for</th>
-              <th style={th}>Granot API ID</th>
-              <th style={th}>Granot Mover Ref</th>
-              <th style={th}>Timezone</th>
-              <th style={th}>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr>
-                <td style={td} colSpan={15}>Loading...</td>
-              </tr>
-            ) : null}
-
-            {!loading && filteredCompanies.length === 0 ? (
-              <tr>
-                <td style={td} colSpan={15}>No companies found.</td>
-              </tr>
-            ) : null}
-
-            {!loading && filteredCompanies.map((company) => (
-              <tr key={company.id} style={{ borderTop: "1px solid #f1f0ef" }}>
-                <td style={{ ...td, fontFamily: "monospace", fontSize: 12, userSelect: "all" }}>{company.id}</td>
-                <td style={td}>{company.name || "-"}</td>
-                <td style={td}>
-                  <input
-                    type="checkbox"
-                    aria-label={`Use ${company.name} as default company`}
-                    title="SMS sender for customer verification when no company is assigned"
-                    checked={!!company.is_default_company}
-                    disabled={savingDefault || saving}
-                    onChange={(e) => void setDefaultCompany(company, e.target.checked)}
-                  />
-                </td>
-                <td style={td}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span style={{ width: 16, height: 16, borderRadius: 999, background: company.color || "#ffffff", border: "1px solid #cbd5e1", display: "inline-block" }} />
-                    <span>{company.color || "-"}</span>
-                  </div>
-                </td>
-                <td style={td}>{company.phone || "-"}</td>
-                <td style={td}>{company.office_address || "Not set"}</td>
-                <td style={td}>{company.facebook_page_id || "-"}</td>
-                <td style={td}>{company.aircall_number_id || "-"}</td>
-                <td style={td}>{company.aircall_name || "-"}</td>
-                <td style={td}>{company.samrtmoving_branch_id || "-"}</td>
-                <td style={td}>{companies.find((c) => c.id === company.dispatches_for_company_id)?.name || "Own contracts"}</td>
-                <td style={td}>{company.granot_api_id || "-"}</td>
-                <td style={td}>{company.granot_mover_ref || "-"}</td>
-                <td style={td}>{company.timezone || "-"}</td>
-                <td style={td}>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <button className="slds-button"
-                      type="button"
-                      onClick={() => startEdit(company)}
-                      style={{ border: "1px solid #0176d3", color: "#0176d3", background: "#fff", borderRadius: 4, padding: "4px 10px", fontSize: 12, fontWeight: 600 }}
-                    >
-                      Edit
-                    </button>
-                    <button className="slds-button"
-                      type="button"
-                      onClick={() => void deleteCompany(company)}
-                      style={{ border: "1px solid #ba0517", color: "#ba0517", background: "#fff", borderRadius: 4, padding: "4px 10px", fontSize: 12, fontWeight: 600 }}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      </> : null}
     </div>
   );
 }
 
-const sectionHeader: React.CSSProperties = {
-  margin: "0 0 10px",
-  fontSize: 13,
-  fontWeight: 700,
-  textTransform: "uppercase",
-  letterSpacing: "0.05em",
-  color: "#3e3e3c",
-};
+// A company detail on its card: the value, or a muted dash when it is not set; an id selects whole on a click.
+function Fact({ label, value, id }: { label: string; value?: string; id?: boolean }) {
+  return <>
+    <dt>{label}</dt>
+    <dd className={!value ? "is-empty" : id ? "is-id" : undefined}>{value || "-"}</dd>
+  </>;
+}
 
-const fieldLabel: React.CSSProperties = {
-  display: "grid",
-  gap: 5,
-  fontSize: 12,
-  color: "#3e3e3c",
-  fontWeight: 600,
-};
-
-const inputStyle: React.CSSProperties = {
-  height: 34,
-  border: "1px solid #c9c7c5",
-  borderRadius: 4,
-  padding: "0 10px",
-  fontSize: 13,
-  color: "#181818",
-  background: "#fff",
-  boxSizing: "border-box",
-};
-
-const th: React.CSSProperties = {
-  textAlign: "left",
-  fontSize: 12,
-  color: "#706e6b",
-  fontWeight: 700,
-  padding: "10px 12px",
-  borderBottom: "1px solid #dddbda",
-  background: "#fafaf9",
-  whiteSpace: "nowrap",
-};
-
-const td: React.CSSProperties = {
-  padding: "10px 12px",
-  fontSize: 13,
-  color: "#181818",
-  verticalAlign: "top",
-};
-
-const colorInputStyle: React.CSSProperties = {
-  width: 40,
-  height: 34,
-  border: "1px solid #c9c7c5",
-  borderRadius: 4,
-  padding: 2,
-  background: "#fff",
-  boxSizing: "border-box",
-};
+function initials(name?: string) {
+  return (name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((word) => word[0].toUpperCase()).join("");
+}
 
 function generateCompanyColor(name: string): string {
   const normalizedName = (name || "company").trim().toLowerCase() || "company";
