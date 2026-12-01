@@ -54,8 +54,10 @@ def overview(query, db, now=None, month=None):
     # Comparison figures and a daily series for the overview cards' trend lines.
     previous = dict(new_today=0, new_month=0, quotes=0, quote_value=Decimal(0), booked_value=Decimal(0))
     trend = {key: [Decimal(0)] * days for key in ('new_leads', 'quotes', 'quote_value', 'booked_value')}
+    # The month's new leads by stage (status), for the Leads page's pipeline.
+    by_status = {}
 
-    for row in query.with_entities(Lead.created_time, Lead.created_at, Lead.priority, *TOTAL).yield_per(1000):
+    for row in query.with_entities(Lead.created_time, Lead.created_at, Lead.priority, Lead.status, *TOTAL).yield_per(1000):
         created = created_date(row, zone)
         if created == today:
             result['new_today'] += 1
@@ -65,6 +67,8 @@ def overview(query, db, now=None, month=None):
             day = (created - start).days
             result['new_month'] += 1
             trend['new_leads'][day] += 1
+            status = (row.status or '').strip().lower()
+            by_status[status] = by_status.get(status, 0) + 1
             if row.priority == 1:
                 value = amount(row)
                 result['quotes'] += 1
@@ -94,5 +98,6 @@ def overview(query, db, now=None, month=None):
     return {
         **plain(result),
         'previous': plain(previous),
+        'by_status': by_status,
         'trend': {key: [float(value) for value in series] for key, series in trend.items()},
     }

@@ -5,9 +5,6 @@ import { useState } from 'react';
 import { PRIORITY_LABELS } from './leadUtils';
 
 export const localDate = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-const priorities = [
-  ['all', 'All priorities'], ...Object.entries(PRIORITY_LABELS), ['none', 'No priority assigned'],
-];
 
 export default function FollowupFilters({ priority, from, to, onPriority, onDates, counts, loading, datesOnly = false }: {
   datesOnly?: boolean;
@@ -16,6 +13,10 @@ export default function FollowupFilters({ priority, from, to, onPriority, onDate
   onDates: (from: string, to: string) => void;
 }) {
   const [rangeLabel, setRangeLabel] = useState('');
+  // Read here, not when the file loads: PRIORITY_LABELS is filled when the app opens.
+  const priorities = [
+    ['all', 'All priorities'], ...Object.entries(PRIORITY_LABELS), ['none', 'No priority assigned'],
+  ];
   // `priority` is "all" or a comma-separated selection such as "1,3,none".
   const selected = new Set(priority === 'all' ? [] : priority.split(',').filter(Boolean));
   const toggle = (value: string) => {

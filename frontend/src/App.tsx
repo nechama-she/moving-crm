@@ -37,6 +37,7 @@ const SystemUsersPage = lazy(() => import("./SystemUsersPage"));
 const SalesCalendarPage = lazy(() => import("./SalesCalendarPage"));
 const PendingDuplicationsPage = lazy(() => import("./PendingDuplicationsPage"));
 const LeadDuplicationRulesPage = lazy(() => import("./LeadDuplicationRulesPage"));
+const PrioritiesPage = lazy(() => import("./PrioritiesPage"));
 const PricingPage = lazy(() => import("./PricingPage"));
 const SalesPerformancePage = lazy(() => import("./SalesPerformancePage"));
 const ForemenPage = lazy(() => import("./ForemenPage"));
@@ -129,6 +130,7 @@ function ProtectedRoutes() {
           <Route path="/settings/message-templates" element={<MessageTemplatesPage />} />
           <Route path="/pending-duplications" element={<PendingDuplicationsPage />} />
           <Route path="/settings/pending-duplications" element={<Navigate to="/pending-duplications" replace />} />
+          <Route path="/settings/priorities" element={user?.role === "admin" ? <PrioritiesPage /> : <Navigate to="/" replace />} />
           <Route path="/settings/duplication-rules" element={user?.role === "admin" ? <LeadDuplicationRulesPage /> : <Navigate to="/" replace />} />
           <Route path="/settings/ignored-call-numbers" element={user?.role === "admin" ? <IgnoredCallNumbersPage /> : <Navigate to="/" replace />} />
           <Route path="/settings/impersonate" element={<ImpersonateUsersPage />} />

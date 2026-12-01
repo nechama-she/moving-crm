@@ -23,6 +23,7 @@ const HIDDEN_FIELDS = new Set(["entry_id", "inbox_url", "estimatedTotal", "estim
 type CompanyOption = {
   id: string;
   name: string;
+  timezone: string;
 };
 
 function JobActionIcon({ kind }: { kind: "calendar" | "save" }) {
@@ -596,6 +597,7 @@ export default function LeadDetail() {
             return {
               id: String(item.id || ""),
               name: String(item.name || ""),
+              timezone: String(item.timezone || ""),
             };
           })
           .filter((c) => c.id);
@@ -1868,7 +1870,8 @@ export default function LeadDetail() {
   );
   const tasksPanel = (
     <div id="tasks" ref={tasksSection} style={{ scrollMarginTop: 80 }}>
-      <TasksPanel key={`${leadId}:${taskRevision}`} leadId={leadId!} token={token} selectedTaskId={new URLSearchParams(location.search).get('task') || undefined} />
+      <TasksPanel key={`${leadId}:${taskRevision}`} leadId={leadId!} token={token} selectedTaskId={new URLSearchParams(location.search).get('task') || undefined}
+        timeZone={companies.find((company) => company.id === lead?.company_id)?.timezone} />
     </div>
   );
 

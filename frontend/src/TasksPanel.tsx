@@ -74,21 +74,73 @@ interface Props {
   selectedTaskId?: string;
   leadId: string;
   token: string | null;
+  // The lead's company's timezone: task times are picked and shown in it (the computer's until it is known).
+  timeZone?: string;
 }
 
 // ─── Date helpers ──────────────────────────────────────────────────────────
-function todayISO(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+// A moment's day (YYYY-MM-DD) and time (HH:MM) on the clock in timeZone.
+function zoneParts(moment: Date, timeZone: string): { date: string; time: string } {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(moment).map((part) => [part.type, part.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }
 
-function formatDueLabel(due: string): string {
+// The moment a day and time on the clock in timeZone are, as ISO (UTC).
+function zonedToIso(date: string, time: string, timeZone: string): string {
+  const [year, month, day] = date.split("-").map(Number);
+  const [hour, minute] = time.split(":").map(Number);
+  const wanted = Date.UTC(year, month - 1, day, hour, minute);
+  let moment = wanted;
+  // Twice: the zone's offset can differ between the first guess and the answer (daylight saving changes).
+  for (let pass = 0; pass < 2; pass++) {
+    const shown = zoneParts(new Date(moment), timeZone);
+    const [shownYear, shownMonth, shownDay] = shown.date.split("-").map(Number);
+    const [shownHour, shownMinute] = shown.time.split(":").map(Number);
+    moment += wanted - Date.UTC(shownYear, shownMonth - 1, shownDay, shownHour, shownMinute);
+  }
+  return new Date(moment).toISOString();
+}
+
+// The zone's short name now, such as EST or EDT.
+function zoneName(timeZone: string): string {
+  return new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" }).formatToParts(new Date())
+    .find((part) => part.type === "timeZoneName")?.value || timeZone;
+}
+
+// A moment as a day and time in timeZone, such as "Dec 1, 2:30 PM EST" (with the year when it is not this year).
+function formatMoment(value: string, timeZone: string): string {
+  const moment = new Date(value);
+  const sameYear = zoneParts(moment, timeZone).date.slice(0, 4) === todayISO(timeZone).slice(0, 4);
+  return moment.toLocaleString("en-US", {
+    timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+    year: sameYear ? undefined : "numeric",
+  });
+}
+
+// The tasks by the day they are due in timeZone, each day's in time order.
+function groupByDate(list: Task[], timeZone: string): Record<string, Task[]> {
+  const map: Record<string, Task[]> = {};
+  for (const t of list) {
+    const key = t.due_at ? zoneParts(new Date(t.due_at), timeZone).date : t.due_date || "No Due Date";
+    (map[key] ||= []).push(t);
+  }
+  for (const key of Object.keys(map)) {
+    map[key].sort((a, b) => (a.due_at || a.created_at).localeCompare(b.due_at || b.created_at));
+  }
+  return map;
+}
+
+function todayISO(timeZone: string): string {
+  return zoneParts(new Date(), timeZone).date;
+}
+
+function formatDueLabel(due: string, timeZone: string): string {
   if (!due) return "";
-  const today = todayISO();
+  const today = todayISO(timeZone);
   if (due === today) return "Today";
-  const t = new Date();
-  t.setDate(t.getDate() + 1);
-  const tomorrow = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+  const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
   if (due === tomorrow) return "Tomorrow";
   const d = new Date(`${due}T00:00:00`);
   return d.toLocaleDateString(undefined, {
@@ -100,9 +152,9 @@ function formatDueLabel(due: string): string {
 
 
 
-function formatDateHeader(key: string): string {
+function formatDateHeader(key: string, timeZone: string): string {
   if (key === "No Due Date") return "No Due Date";
-  const today = todayISO();
+  const today = todayISO(timeZone);
   const d = new Date(`${key}T00:00:00`);
   const base = d.toLocaleDateString(undefined, {
     weekday: "short",
@@ -115,16 +167,18 @@ function formatDateHeader(key: string): string {
   return base;
 }
 
-function dateHeaderColor(key: string): string {
+function dateHeaderColor(key: string, timeZone: string): string {
   if (key === "No Due Date") return "#706e6b";
-  const today = todayISO();
+  const today = todayISO(timeZone);
   if (key < today) return "#c23934";
   if (key === today) return "#0176d3";
   return "#3e3e3c";
 }
 
 // ─── Component ─────────────────────────────────────────────────────────────
-export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
+export default function TasksPanel({ leadId, token, selectedTaskId, timeZone: companyTimeZone }: Props) {
+  const timeZone = companyTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone = zoneName(timeZone);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -176,7 +230,7 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
     await fetch(`${API_BASE}/api/leads/${leadId}/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders(token) },
-      body: JSON.stringify({ title, due_date: newDueDate || null, due_at: newDueDate && newDueTime ? new Date(`${newDueDate}T${newDueTime}`).toISOString() : null, task_type: newType, notes: newNotes }),
+      body: JSON.stringify({ title, due_date: newDueDate || null, due_at: newDueDate && newDueTime ? zonedToIso(newDueDate, newDueTime, timeZone) : null, task_type: newType, notes: newNotes }),
     });
     setNewTitle("");
     setNewDueDate("");
@@ -205,7 +259,7 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
       body: JSON.stringify({
         title: editTitle.trim() || task.title,
         due_date: editDueDate || null,
-        due_at: editDueDate && editDueTime ? new Date(`${editDueDate}T${editDueTime}`).toISOString() : null,
+        due_at: editDueDate && editDueTime ? zonedToIso(editDueDate, editDueTime, timeZone) : null,
         status: editStatus,
         task_type: editType,
         notes: editNotes,
@@ -230,26 +284,13 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
     setEditTitle(task.title);
     setEditDueDate(task.due_date);
     if (task.due_at) {
-      const due = new Date(task.due_at);
-      setEditDueDate(`${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-${String(due.getDate()).padStart(2, "0")}`);
-      setEditDueTime(`${String(due.getHours()).padStart(2, "0")}:${String(due.getMinutes()).padStart(2, "0")}`);
+      const due = zoneParts(new Date(task.due_at), timeZone);
+      setEditDueDate(due.date);
+      setEditDueTime(due.time);
     } else setEditDueTime("");
     setEditStatus(task.status);
     setEditType(task.task_type || "other");
     setEditNotes(task.notes || "");
-  }
-
-  function groupByDate(list: Task[]): Record<string, Task[]> {
-    const map: Record<string, Task[]> = {};
-    for (const t of list) {
-      const due = t.due_at ? new Date(t.due_at) : null;
-      const key = due ? `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-${String(due.getDate()).padStart(2, "0")}` : t.due_date || "No Due Date";
-      (map[key] ||= []).push(t);
-    }
-    for (const key of Object.keys(map)) {
-      map[key].sort((a, b) => (a.due_at || a.created_at).localeCompare(b.due_at || b.created_at));
-    }
-    return map;
   }
 
   function sortKeys(map: Record<string, Task[]>, descending = false): string[] {
@@ -258,8 +299,8 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
     return map["No Due Date"] ? [...dated, "No Due Date"] : dated;
   }
 
-  const upcomingGrouped = useMemo(() => groupByDate(tasks.filter((t) => t.status !== "done")), [tasks]);
-  const completedGrouped = useMemo(() => groupByDate(tasks.filter((t) => t.status === "done")), [tasks]);
+  const upcomingGrouped = useMemo(() => groupByDate(tasks.filter((t) => t.status !== "done"), timeZone), [tasks, timeZone]);
+  const completedGrouped = useMemo(() => groupByDate(tasks.filter((t) => t.status === "done"), timeZone), [tasks, timeZone]);
   const upcomingKeys = useMemo(() => sortKeys(upcomingGrouped), [upcomingGrouped]);
   const completedKeys = useMemo(() => sortKeys(completedGrouped, true), [completedGrouped]);
 
@@ -292,43 +333,43 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
             autoFocus
             style={inputStyle}
           />
-          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-            <label style={{ flex: 1, fontSize: 11, color: "#706e6b" }}>
+          <div style={fieldRow}>
+            <label style={fieldLabel}>
               Type
               <select
                 value={newType}
                 onChange={(e) => setNewType(e.target.value as TaskType)}
-                style={{ ...inputStyle, marginTop: 3 }}
+                style={fieldInput}
               >
                 {TYPE_OPTIONS.map((t) => (
                   <option key={t} value={t}>{TYPE_ICONS[t]} {TYPE_LABELS[t]}</option>
                 ))}
               </select>
             </label>
-            <label style={{ flex: 1, fontSize: 11, color: "#706e6b" }}>
+            <label style={fieldLabel}>
               Due date
               <input
                 type="date"
                 value={newDueDate}
                 onChange={(e) => setNewDueDate(e.target.value)}
-                style={{ ...inputStyle, marginTop: 3 }}
+                style={fieldInput}
               />
             </label>
-            <label style={{ flex: 1, fontSize: 11, color: "#706e6b" }}>
-              Due time (your timezone)
-              <select value={newDueTime} disabled={!newDueDate} onChange={(e) => setNewDueTime(e.target.value)} style={{ ...inputStyle, marginTop: 3 }}>
+            <label style={fieldLabel} title={timeZone}>
+              Due time ({zone})
+              <select value={newDueTime} disabled={!newDueDate} onChange={(e) => setNewDueTime(e.target.value)} style={fieldInput}>
                 <TaskTimeOptions value={newDueTime} />
               </select>
             </label>
           </div>
-          <label style={{ display: "block", fontSize: 11, color: "#706e6b", marginTop: 8 }}>
+          <label style={{ ...fieldLabel, marginTop: 10 }}>
             Notes
             <textarea
               value={newNotes}
               onChange={(e) => setNewNotes(e.target.value)}
               placeholder="Add details (optional)…"
               rows={3}
-              style={{ ...inputStyle, marginTop: 3, resize: "vertical", fontFamily: "inherit" }}
+              style={{ ...inputStyle, resize: "vertical", fontFamily: "inherit" }}
             />
           </label>
           <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end" }}>
@@ -359,12 +400,12 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
             return (
               <div key={key}>
                 <div
-                  style={{ ...bucketHeader(dateHeaderColor(dateKey)), cursor: "pointer" }}
+                  style={{ ...bucketHeader(dateHeaderColor(dateKey, timeZone)), cursor: "pointer" }}
                   onClick={() => toggleDate(key)}
                 >
                   <span style={{ fontSize: 10, color: "#706e6b" }}>{collapsed ? "▸" : "▾"}</span>
-                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: dateHeaderColor(dateKey), display: "inline-block" }} />
-                  {formatDateHeader(dateKey)}
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: dateHeaderColor(dateKey, timeZone), display: "inline-block" }} />
+                  {formatDateHeader(dateKey, timeZone)}
                   <span style={{ color: "#706e6b", fontWeight: 400, marginLeft: 4 }}>· {upcomingGrouped[dateKey].length}</span>
                 </div>
                 {!collapsed && upcomingGrouped[dateKey].map((task) => renderTaskRow(task, dateKey))}
@@ -408,7 +449,7 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
                     >
                       <span style={{ fontSize: 10, color: "#706e6b" }}>{collapsed ? "▸" : "▾"}</span>
                       <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#2e844a", display: "inline-block" }} />
-                      {formatDateHeader(dateKey)}
+                      {formatDateHeader(dateKey, timeZone)}
                       <span style={{ color: "#706e6b", fontWeight: 400, marginLeft: 4 }}>· {completedGrouped[dateKey].length}</span>
                     </div>
                     {!collapsed && completedGrouped[dateKey].map((task) => renderTaskRow(task, dateKey))}
@@ -431,7 +472,7 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
   function renderTaskRow(task: Task, dateKey: string) {
     const isExpanded = expandedId === task.id;
     const isEditing = editingId === task.id;
-    const isOverdue = task.status !== "done" && (task.due_at ? Date.parse(task.due_at) < Date.now() : dateKey !== "No Due Date" && dateKey < todayISO());
+    const isOverdue = task.status !== "done" && (task.due_at ? Date.parse(task.due_at) < Date.now() : dateKey !== "No Due Date" && dateKey < todayISO(timeZone));
     return (
       <div id={`task-${task.id}`} key={task.id} style={taskRow(isExpanded)}>
         <div
@@ -460,7 +501,7 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
             <div style={{ display: "flex", gap: 10, marginTop: 3, fontSize: 11, color: "#706e6b", alignItems: "center" }}>
               {task.due_date && (
                 <span style={{ color: isOverdue ? "#c23934" : "#706e6b", fontWeight: isOverdue ? 600 : 400 }}>
-                  📅 {task.due_at ? new Date(task.due_at).toLocaleString() : formatDueLabel(task.due_date)}
+                  📅 {task.due_at ? formatMoment(task.due_at, timeZone) : formatDueLabel(task.due_date, timeZone)}
                 </span>
               )}
               <span style={{ color: STATUS_COLORS[task.status], fontWeight: 600 }}>
@@ -479,35 +520,35 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
                   Subject
                   <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} style={inputStyle} />
                 </label>
-                <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
-                  <label style={{ ...fieldLabel, flex: 1 }}>
+                <div style={fieldRow}>
+                  <label style={fieldLabel}>
                     Type
-                    <select value={editType} onChange={(e) => setEditType(e.target.value as TaskType)} style={inputStyle}>
+                    <select value={editType} onChange={(e) => setEditType(e.target.value as TaskType)} style={fieldInput}>
                       {TYPE_OPTIONS.map((t) => (
                         <option key={t} value={t}>{TYPE_ICONS[t]} {TYPE_LABELS[t]}</option>
                       ))}
                     </select>
                   </label>
-                  <label style={{ ...fieldLabel, flex: 1 }}>
+                  <label style={fieldLabel}>
                     Due Date
-                    <input type="date" value={editDueDate} onChange={(e) => setEditDueDate(e.target.value)} style={inputStyle} />
+                    <input type="date" value={editDueDate} onChange={(e) => setEditDueDate(e.target.value)} style={fieldInput} />
                   </label>
-                  <label style={{ ...fieldLabel, flex: 1 }}>
-                    Due time (your timezone)
-                    <select value={editDueTime} disabled={!editDueDate} onChange={(e) => setEditDueTime(e.target.value)} style={inputStyle}>
+                  <label style={fieldLabel} title={timeZone}>
+                    Due time ({zone})
+                    <select value={editDueTime} disabled={!editDueDate} onChange={(e) => setEditDueTime(e.target.value)} style={fieldInput}>
                       <TaskTimeOptions value={editDueTime} />
                     </select>
                   </label>
-                  <label style={{ ...fieldLabel, flex: 1 }}>
+                  <label style={fieldLabel}>
                     Status
-                    <select value={editStatus} onChange={(e) => setEditStatus(e.target.value as Task["status"])} style={inputStyle}>
+                    <select value={editStatus} onChange={(e) => setEditStatus(e.target.value as Task["status"])} style={fieldInput}>
                       <option value="open">Open</option>
                       <option value="in_progress">In Progress</option>
                       <option value="done">Completed</option>
                     </select>
                   </label>
                 </div>
-                <label style={{ ...fieldLabel, display: "block", marginTop: 8 }}>
+                <label style={{ ...fieldLabel, marginTop: 10 }}>
                   Notes
                   <textarea
                     value={editNotes}
@@ -530,11 +571,11 @@ export default function TasksPanel({ leadId, token, selectedTaskId }: Props) {
                   <dt style={dtStyle}>Status</dt>
                   <dd style={ddStyle}>{STATUS_LABELS[task.status]}</dd>
                   <dt style={dtStyle}>Due Date</dt>
-                  <dd style={ddStyle}>{task.due_at ? new Date(task.due_at).toLocaleString() : task.due_date ? formatDueLabel(task.due_date) : "—"}</dd>
+                  <dd style={ddStyle}>{task.due_at ? formatMoment(task.due_at, timeZone) : task.due_date ? formatDueLabel(task.due_date, timeZone) : "—"}</dd>
                   {task.completion_reason ? <><dt style={dtStyle}>Completion reason</dt><dd style={ddStyle}>{task.completion_reason}</dd></> : null}
-                  {task.scheduled_start ? <><dt style={dtStyle}>Scheduled start</dt><dd style={ddStyle}>{new Date(task.scheduled_start).toLocaleString()}</dd></> : null}
+                  {task.scheduled_start ? <><dt style={dtStyle}>Scheduled start</dt><dd style={ddStyle}>{formatMoment(task.scheduled_start, timeZone)}</dd></> : null}
                   <dt style={dtStyle}>Created</dt>
-                  <dd style={ddStyle}>{new Date(task.created_at).toLocaleString()}</dd>
+                  <dd style={ddStyle}>{formatMoment(task.created_at, timeZone)}</dd>
                 </dl>
                 {task.notes && (
                   <div style={{ marginTop: 10 }}>
@@ -601,10 +642,28 @@ const inputStyle: React.CSSProperties = {
 };
 
 const fieldLabel: React.CSSProperties = {
-  display: "block",
+  display: "grid",
+  gap: 4,
+  alignContent: "start",
+  minWidth: 0,
   fontSize: 11,
   color: "#706e6b",
   fontWeight: 600,
+};
+
+// The task's fields side by side, as many as fit, each at least 130px wide.
+const fieldRow: React.CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
+  gap: 8,
+  marginTop: 10,
+};
+
+// A field's input or select, all the same height.
+const fieldInput: React.CSSProperties = {
+  ...inputStyle,
+  height: 34,
+  background: "#fff",
 };
 
 const btnPrimary: React.CSSProperties = {

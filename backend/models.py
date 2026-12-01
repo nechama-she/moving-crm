@@ -1139,6 +1139,16 @@ class Task(Base):
 
 
 # ---------------------------------------------------------------------------
+# Lead priorities: the numbers a lead's priority can be, each with what it means (Settings > Priorities)
+# ---------------------------------------------------------------------------
+class LeadPriority(Base):
+    __tablename__ = "lead_priorities"
+
+    number = Column(Integer, primary_key=True, autoincrement=False)
+    label = Column(String(255), nullable=False)
+
+
+# ---------------------------------------------------------------------------
 # App Settings (simple key/value runtime settings)
 # ---------------------------------------------------------------------------
 class AppSetting(Base):

@@ -60,16 +60,16 @@ export function PipelineFunnel({ month, monthLabel, company, rep }: { month: str
   useEffect(() => {
     const controller = new AbortController();
     setCounts(null); setFailed(false);
-    // One small request per status: the server's monthly summary follows the list's filters.
-    Promise.all(["", ...STATUSES].map(async status => {
+    // One small request: the server's monthly summary, for this month, company and rep, counts the leads per status.
+    (async () => {
       const params = new URLSearchParams({ limit: "1", overview_month: month });
-      if (status) params.set("status", status);
       if (company) params.set("company_id", company);
       if (rep) params.set("assigned_to", rep);
       const response = await fetch(`${API_BASE}/api/leads?${params}`, { headers: authHeaders(token), signal: controller.signal });
       if (!response.ok) throw new Error(String(response.status));
-      return [status || "all", Number((await response.json()).summary?.new_month) || 0] as const;
-    })).then(entries => setCounts(Object.fromEntries(entries))).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+      const summary = (await response.json()).summary;
+      return { ...(summary?.by_status || {}), all: Number(summary?.new_month) || 0 } as Record<string, number>;
+    })().then(setCounts).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [token, month, company, rep]);
 

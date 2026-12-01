@@ -62,13 +62,11 @@ export function displayPhone(value: string): string {
   return local.length === 10 ? `(${local.slice(0, 3)}) ${local.slice(3, 6)}-${local.slice(6)}` : value;
 }
 
-// Lead priority meanings, shared by the lead page and the follow-up filters.
-export const PRIORITY_LABELS: Record<string, string> = {
-  "0": "New lead - not yet contacted",
-  "1": "Estimate sent - likely to book",
-  "2": "Estimate sent - unlikely to book",
-  "3": "Contacted - estimate not yet sent",
-  "4": "Online estimate - no calls",
-  "5": "Home for sale - awaiting contract",
-  "6": "Unqualified lead",
-};
+// Lead priority meanings, shared by the lead page and the follow-up filters. Filled from Settings > Priorities when
+// the app opens (setPriorityLabels).
+export const PRIORITY_LABELS: Record<string, string> = {};
+
+export function setPriorityLabels(priorities: Array<{ number: number; label: string }>) {
+  for (const key of Object.keys(PRIORITY_LABELS)) delete PRIORITY_LABELS[key];
+  for (const priority of priorities) PRIORITY_LABELS[String(priority.number)] = priority.label;
+}
