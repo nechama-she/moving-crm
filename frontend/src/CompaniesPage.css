@@ -1,0 +1,72 @@
+/* Companies settings: a card per company, and the form in a panel beside the list (full screen on phones).
+   Colors come from the Aurora theme (light and dark), with the classic look's colors as fallbacks. */
+.companies-page { box-sizing: border-box; height: calc(100vh - 52px); overflow: auto; padding: 20px 24px; color: var(--aur-ink, #181818); }
+.aurora .companies-page { height: auto; overflow: visible; }
+.companies-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 16px; margin-bottom: 16px; }
+.companies-head h1 { margin: 0; font-size: 22px; font-weight: 700; color: var(--aur-ink, #032d60); }
+.companies-head p { margin: 4px 0 0; max-width: 620px; font-size: 13px; color: var(--aur-muted, #706e6b); }
+.companies-tools { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 320px; justify-content: flex-end; }
+.companies-tools input { flex: 1 1 200px; max-width: 320px; }
+
+.companies-page input:not([type=checkbox]):not([type=color]), .companies-page select {
+  box-sizing: border-box; width: 100%; min-width: 0; height: 38px; padding: 0 11px; font: inherit; font-size: 14px;
+  color: var(--aur-ink, #181818); background: var(--aur-surface, #fff); border: 1px solid var(--aur-line-strong, #c9c7c5); border-radius: 8px;
+}
+.companies-page input:focus-visible, .companies-page select:focus-visible { outline: 2px solid var(--aur-accent, #0176d3); outline-offset: 1px; }
+
+.companies-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 0 14px; font: inherit; font-size: 13px; font-weight: 600; border-radius: 8px; cursor: pointer; border: 1px solid var(--aur-line-strong, #c9c7c5); background: var(--aur-surface, #fff); color: var(--aur-ink, #3e3e3c); white-space: nowrap; }
+.companies-btn:disabled { opacity: .6; cursor: default; }
+.companies-btn.is-primary { border-color: var(--aur-accent, #0176d3); background: var(--aur-accent, #0176d3); color: #fff; }
+.companies-btn.is-danger { border-color: var(--aur-red-line, #f3c5c6); color: var(--aur-red-fg, #ba0517); }
+.companies-btn.is-small { min-height: 32px; padding: 0 12px; font-size: 12px; }
+
+.companies-message { margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; font-size: 13px; }
+.companies-message.is-error { background: var(--aur-red-bg, #fdecea); color: var(--aur-red-fg, #ba0517); }
+.companies-message.is-info { background: var(--aur-green-bg, #e3f6ee); color: var(--aur-green-fg, #2e844a); }
+.companies-empty { padding: 24px; text-align: center; color: var(--aur-muted, #706e6b); }
+
+.companies-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 14px; }
+.company-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px; background: var(--aur-surface, #fff); border: 1px solid var(--aur-line, #dddbda); border-radius: 14px; box-shadow: var(--aur-shadow, 0 1px 2px rgba(0,0,0,.06)); }
+.company-card.is-editing { border-color: var(--aur-accent, #0176d3); box-shadow: 0 0 0 1px var(--aur-accent, #0176d3); }
+.company-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.company-avatar { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; overflow: hidden; color: #fff; font-weight: 700; font-size: 15px; }
+.company-avatar img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
+.company-card-title { min-width: 0; flex: 1; }
+.company-card-title h2 { margin: 0; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+.company-card-title span { display: block; margin-top: 2px; font-size: 12px; color: var(--aur-muted, #706e6b); overflow-wrap: anywhere; }
+.company-default { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--aur-muted, #3e3e3c); cursor: pointer; }
+.company-default input { width: 16px; height: 16px; margin: 0; }
+.company-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: 13px; }
+.company-facts dt { color: var(--aur-muted, #706e6b); font-weight: 600; font-size: 12px; }
+.company-facts dd { margin: 0; overflow-wrap: anywhere; }
+.company-facts .is-empty { color: var(--aur-faint, #9aa1ad); }
+.company-facts .is-id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; user-select: all; }
+.company-card-section { padding-top: 10px; border-top: 1px solid var(--aur-line-soft, #f1f0ef); }
+.company-card-section h3 { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--aur-faint, #706e6b); }
+.company-card-actions { display: flex; gap: 8px; margin-top: auto; }
+
+/* The form: a panel on the right, over a dimmed page */
+.companies-scrim { position: fixed; inset: 0; z-index: 1500; background: rgba(14, 21, 48, .4); }
+.companies-sheet { position: fixed; z-index: 1510; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; width: min(760px, 100%); background: var(--aur-bg, #f7f8fa); box-shadow: -12px 0 40px rgba(14, 21, 48, .18); }
+.companies-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; background: var(--aur-surface, #fff); border-bottom: 1px solid var(--aur-line, #dddbda); }
+.companies-sheet-head h2 { margin: 0; font-size: 18px; font-weight: 700; }
+.companies-sheet-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px; display: grid; gap: 14px; align-content: start; }
+.companies-sheet-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 12px 20px max(12px, env(safe-area-inset-bottom)); background: var(--aur-surface, #fff); border-top: 1px solid var(--aur-line, #dddbda); }
+.companies-sheet-foot .companies-message { flex: 1 1 100%; margin: 0; }
+.companies-fieldset { margin: 0; padding: 16px; min-width: 0; background: var(--aur-surface, #fff); border: 1px solid var(--aur-line, #dddbda); border-radius: 12px; }
+.companies-fieldset legend { padding: 0 4px; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--aur-muted, #3e3e3c); }
+.companies-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; }
+.companies-field { display: grid; gap: 5px; align-content: start; min-width: 0; font-size: 12px; font-weight: 600; color: var(--aur-ink, #3e3e3c); }
+.companies-field.is-wide { grid-column: 1 / -1; }
+.companies-field small { font-weight: 400; color: var(--aur-muted, #706e6b); line-height: 1.4; }
+.companies-color { display: flex; gap: 8px; }
+.companies-color input[type=color] { flex: none; width: 44px; height: 38px; padding: 2px; border: 1px solid var(--aur-line-strong, #c9c7c5); border-radius: 8px; background: var(--aur-surface, #fff); box-sizing: border-box; }
+
+@media (max-width: 700px) {
+  .companies-page { padding: 16px; }
+  .companies-tools { justify-content: stretch; }
+  .companies-tools input { max-width: none; }
+  .companies-sheet-head, .companies-sheet-body { padding-left: 14px; padding-right: 14px; }
+  .companies-fieldset { padding: 12px; }
+}
+@media (pointer: coarse) { .companies-page input:not([type=checkbox]):not([type=color]), .companies-page select { font-size: 16px; min-height: 44px; } .companies-btn { min-height: 44px; } }

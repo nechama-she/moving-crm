@@ -53,11 +53,12 @@ def test_picker_searches_message_text_and_excludes_other_platforms_companies_and
 def connection_functions():
     from datetime import datetime, timezone
     from fastapi import HTTPException
+    from sqlalchemy import or_
     from sqlalchemy.dialects.postgresql import insert
     from communication_associations import normalized_key
     namespace = dict(Company=Company, Lead=Lead, CommunicationAssociation=CommunicationAssociation,
                      datetime=datetime, timezone=timezone, HTTPException=HTTPException,
-                     insert=insert, normalized_key=normalized_key,
+                     insert=insert, normalized_key=normalized_key, or_=or_,
                      _destination_scope=lambda db, channel, page: ({'company'}, set(), 'Test'))
     tree = ast.parse((BACKEND / 'routes/communication_associations.py').read_text())
     for node in tree.body:
@@ -90,7 +91,15 @@ def test_connect_persists_link_rejects_reassignment_and_disconnects():
         body = SimpleNamespace(channel='messenger', client_identifier='client', company_identifier='page',
                                lead_id='target', only_if_unconnected=True)
         admin = SimpleNamespace(id='admin')
-        assert functions['connect'](body, admin, db)['ok']
+        welcomed = []
+        leads_module = SimpleNamespace(send_welcome_meta_on_connect=lambda lead, user_id, db: welcomed.append((lead.id, user_id)))
+        with patch.dict(sys.modules, {'routes.leads': leads_module}):
+            assert functions['connect'](body, admin, db)['ok']
+            assert welcomed == [('target', 'client')]  # A newly connected chat gets the welcome message.
+            body.only_if_unconnected = False
+            assert functions['connect'](body, admin, db)['ok']
+            assert welcomed == [('target', 'client')]  # Connected before: not sent again.
+            body.only_if_unconnected = True
         db.refresh(state)
         assert state.lead_id == 'target'
         body.lead_id = 'other'
@@ -132,4 +141,23 @@ def test_connect_rejects_wrong_company_and_legacy_link():
             functions['connect'](body, SimpleNamespace(id='admin'), db)
         assert error.value.status_code == 409
         assert db.query(CommunicationAssociation).count() == 0
+    engine.dispose()
+
+
+def test_a_chat_that_is_already_a_leads_facebook_id_gets_no_welcome():
+    """A lead from an ad, or created from the chat, has the chat as its Facebook id: connecting it sends nothing."""
+    functions = connection_functions()
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add_all([Company(id='company', name='Test', facebook_page_id='page'),
+                    Lead(id='target', full_name='Target', company_id='company', facebook_user_id='client')])
+        db.commit()
+        body = SimpleNamespace(channel='messenger', client_identifier='client', company_identifier='page',
+                               lead_id='target', only_if_unconnected=False)
+        welcomed = []
+        leads_module = SimpleNamespace(send_welcome_meta_on_connect=lambda lead, user_id, db: welcomed.append(user_id))
+        with patch.dict(sys.modules, {'routes.leads': leads_module}):
+            assert functions['connect'](body, SimpleNamespace(id='admin'), db)['ok']
+        assert welcomed == []
     engine.dispose()

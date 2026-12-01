@@ -109,6 +109,8 @@ def candidates(
 
 @router.put("")
 def connect(body: ConnectRequest, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Connect the chat to the lead. A Messenger or Instagram chat not connected before (to no lead, and no lead's
+    Facebook id) gets the welcome message."""
     key = normalized_key(body.channel, body.client_identifier, body.company_identifier)
     if not all(key):
         raise HTTPException(status_code=400, detail="Complete communication identifiers are required")
@@ -119,6 +121,13 @@ def connect(body: ConnectRequest, admin: User = Depends(require_admin), db: Sess
     lead = lead_query.first()
     if not lead:
         raise HTTPException(status_code=400, detail="The selected lead does not match the communication destination")
+    # Connected before: to a lead by a connection, or as a lead's Facebook id (a lead from an ad, or created from it).
+    newly_connected = key[0] in {"messenger", "instagram"} and not db.query(or_(
+        db.query(CommunicationAssociation.lead_id).filter(
+            CommunicationAssociation.channel == key[0], CommunicationAssociation.client_identifier == key[1],
+            CommunicationAssociation.company_identifier == key[2]).exists(),
+        db.query(Lead.id).filter(Lead.facebook_user_id == key[1], Lead.company_id.in_(company_ids)).exists(),
+    )).scalar()
     if body.only_if_unconnected:
         legacy = db.query(Lead).filter(Lead.facebook_user_id == key[1], Lead.company_id.in_(company_ids)).first()
         if legacy:
@@ -150,6 +159,9 @@ def connect(body: ConnectRequest, admin: User = Depends(require_admin), db: Sess
     else:
         db.query(MessageState).filter(MessageState.channel == key[0], MessageState.client_identifier == key[1], MessageState.company_identifier == key[2]).update({MessageState.lead_id: lead.id}, synchronize_session=False)
     db.commit()
+    if newly_connected:
+        from routes.leads import send_welcome_meta_on_connect
+        send_welcome_meta_on_connect(lead, key[1], db)
     return {"ok": True, "lead": {"id": lead.id, "name": lead.full_name, "company": lead.company.name if lead.company else "", "rep": lead.assignee.name if lead.assignee else ""}}
 
 

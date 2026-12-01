@@ -1571,6 +1571,10 @@ def get_leads(
             | Lead.number.ilike(q)
             | (Lead.number == re.sub(r'-\d+$', '', search.strip()))
             | Lead.contacts.any(LeadContact.value.ilike(q) | phone_search_condition(LeadContact.value, search))
+            # Any id, pasted whole: the lead's, its Facebook id, or one of its jobs' (each indexed).
+            | (Lead.id == search.strip())
+            | (Lead.facebook_user_id == search.strip())
+            | Lead.id.in_(db.query(LeadJob.lead_id).filter(LeadJob.id == search.strip()))
         )
 
     from lead_overview import overview
@@ -5131,14 +5135,77 @@ def _html_to_text(html_body: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.strip() for line in text.splitlines())).strip()
 
 
-def _send_welcome_email(lead: Lead, company: Company, db: Session) -> None:
+def _welcome_meta_event(lead: Lead, company: Company, db: Session, template: str,
+                        user_id: str | None = None) -> OutreachEvent | None:
+    """The welcome message on Messenger or Instagram to a new lead that came from there (has a Facebook user id), or
+    to the chat user_id just connected to the lead, from the company's page: the company's template, else the system
+    default; none when either is empty, the company has no page, or a placeholder has no value. WELCOME_META_DRY_RUN
+    sends nothing. Returns the outreach event that records it (the Outreach page's Welcome Meta tab), sent or not,
+    with the message it sends or would send."""
+    user_id = user_id or lead.facebook_user_id
+    if not user_id:
+        return None
+    dry_run = os.getenv("WELCOME_META_DRY_RUN", "true").strip().lower() == "true"
+    message, reason = "", "ok"
+    if not company.facebook_page_id:
+        reason = "no_facebook_page"
+    elif not template:
+        reason = "no_template"
+    else:
+        message, missing = complete_message(
+            template,
+            first_name=lead.full_name.split()[0] if lead.full_name.strip() else "",
+            company_name=company.name,
+            smartmoving_id=lead.smartmoving_id or "",
+            company_phone=company.phone or "",
+            **_customer_link_value(template, lead, db),
+        )
+        if message is None:
+            message, reason = "", f"no value for {', '.join(missing)}"[:100]
+    if reason == "ok" and not dry_run:
+        from routes.meta.messenger import send_meta_message
+        try:
+            send_meta_message(user_id, message, company.facebook_page_id)
+            logger.info("Welcome Meta message for lead %s sent to %s", lead.id, user_id)
+        except Exception:
+            # A new lead is saved whatever happens to its message.
+            logger.exception("Welcome Meta message for lead %s could not be sent", lead.id)
+            reason = "send_failed"
+    logger.info("Welcome Meta message for lead %s: %s%s", lead.id, reason, " (dry run)" if dry_run else "")
+    return OutreachEvent(
+        lead_id=lead.id,
+        company_id=company.id,
+        smartmoving_id=lead.smartmoving_id or "",
+        note_id="",
+        outreach_type="welcome_meta",
+        job_id=lead.smartmoving_id or "",
+        qualified=bool(message),
+        qualification_reason=reason,
+        message=message,
+        messenger=True,
+        aircall=False,
+        dry_run=dry_run,
+    )
+
+
+def send_welcome_meta_on_connect(lead: Lead, user_id: str, db: Session) -> None:
+    """The welcome message to a Messenger or Instagram chat just connected to the lead, as to a new lead from there.
+    Recorded as a welcome."""
+    from routes.templates import META, company_templates
+    company = lead.company
+    template = company_templates(db, company.id, META)["welcome_meta"] if company.facebook_page_id else ""
+    event = _welcome_meta_event(lead, company, db, template, user_id=user_id)
+    if event:
+        db.add(event)
+        db.commit()
+
+
+def _send_welcome_email(lead: Lead, company: Company, db: Session, templates: dict[str, str]) -> None:
     """The welcome email to a new lead (sent where the welcome SMS is): the company's template, else the system
     default; none when either is empty or a placeholder has no value. WELCOME_EMAIL_DRY_RUN sends nothing;
     WELCOME_EMAIL_REDIRECT_TO sends every one to that address instead of the customer (dev)."""
     import html as html_module
     from customer_email_auth import send_company_email
-    from routes.templates import EMAIL, company_templates
-    templates = company_templates(db, company.id, EMAIL)
     subject_template, body_template = templates["welcome_email_subject"], templates["welcome_email_body"]
     if not subject_template or not body_template:
         logger.info("Welcome email not sent for lead %s: no welcome email template", lead.id)
@@ -5663,9 +5730,13 @@ def _create_lead(body, x_api_secret, db, *, created_in_smartmoving_here=False):
     sms_result = None
     message = ""
     new_lead_sms_dry_run = os.getenv("NEW_LEAD_SMS_DRY_RUN", "true").strip().lower() == "true"
+    # The welcome SMS's, email's and Messenger/Instagram message's templates, read together, only when one is sent.
+    from routes.templates import EMAIL, META, SMS, company_templates
+    welcome_templates = company_templates(db, company.id, SMS, EMAIL, META) if not suppress_new_lead_automation and (
+        lead.phone or (lead.email or "").strip() or (lead.facebook_user_id and company.facebook_page_id)) else {}
     if not suppress_new_lead_automation and lead.phone:
         first_name = lead.full_name.split()[0] if lead.full_name.strip() else ""
-        template = get_company_template(db, company.id, "welcome_sms")
+        template = welcome_templates["welcome_sms"]
         message, missing = complete_message(
             template,
             first_name=first_name,
@@ -5705,7 +5776,9 @@ def _create_lead(body, x_api_secret, db, *, created_in_smartmoving_here=False):
 
     # The welcome email, to every new lead the welcome SMS goes to that has an email address.
     if not suppress_new_lead_automation and (lead.email or "").strip():
-        _send_welcome_email(lead, company, db)
+        _send_welcome_email(lead, company, db, welcome_templates)
+    welcome_meta_event = None if suppress_new_lead_automation else _welcome_meta_event(
+        lead, company, db, welcome_templates.get("welcome_meta", ""))
 
     # Build assignment note with SmartMoving sync details
     if assignment_reason == "matching_assigned_lead_same_company":
@@ -5760,6 +5833,8 @@ def _create_lead(body, x_api_secret, db, *, created_in_smartmoving_here=False):
                 dry_run=new_lead_sms_dry_run,
             )
             db.add(outreach_event)
+        if welcome_meta_event:
+            db.add(welcome_meta_event)
         db.commit()
     except Exception as exc:
         db.rollback()

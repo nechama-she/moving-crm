@@ -4,7 +4,8 @@
 //   /move/demo-services   inventory added, an extra-services question open (step 2)
 //   /move/demo-sign       price ready, waiting for the signature (step 3)
 //   /move/demo-signed     everything done
-//   /move/demo-sign-rep   the same, as the rep's link
+//   /move/demo-sign-rep   the same, as the rep's link. Its window's "Customer's chat" tab shows what was chatted on
+//                         /move/demo-sign in this browser tab (the demo keeps chats per tab).
 // Any code verifies.
 
 type Stage = "inventory" | "services" | "sign" | "signed";
@@ -105,6 +106,7 @@ const DEMO_PDF = (() => {
 // A fake BoxBot for POST /api/customer-chat/<access id>, with BoxBot's answer shape: a greeting on the first
 // open (the conversation after that), quick replies, video walkthrough slots, and open_signing on "sign".
 // Test words: "test busy" (429 without detail), "test timeout" (504), "test session" (401), "test reverify".
+// The history event (the rep view's "Customer's chat") gives the customer's conversation, read only.
 type Turn = { role: "user" | "assistant"; text: string; ts: number };
 const chatKey = (accessId: string, audience: string) => `demo_chat_${accessId}_${audience}`;
 function chatHistory(key: string): Turn[] { try { return JSON.parse(sessionStorage.getItem(key) || "[]"); } catch { return []; } }
@@ -127,6 +129,14 @@ async function fakeBoxBot(accessId: string, stage: Stage, request: { message?: s
   const key = chatKey(accessId, request.audience === "rep" ? "rep" : "customer");
   const history = chatHistory(key);
   const step = stage === "inventory" ? "inventory" : stage === "services" ? "questions" : stage === "sign" ? "estimate" : "signed";
+  // The customer's conversation, read as the customer. A rep's link reads the conversation of the same move's
+  // customer link (its id without "-rep"), as BoxBot does for the real links.
+  if (request.event?.type === "history") {
+    if (request.audience !== "customer") return { status: 400, body: { detail: "The history is read as the customer." } };
+    return { body: { reply: null, history: chatHistory(chatKey(accessId.replace(/-rep$/, ""), "customer")), step, quick_replies: [], cards: [], read_only: true } };
+  }
+  // The rep never writes in the customer's conversation.
+  if (request.message !== undefined && request.audience === "customer" && accessId.endsWith("-rep")) return { status: 403, body: { detail: "The customer's chat is read only." } };
   const next = {
     inventory: ["Help me list my items", "Can I send photos?", "Book a video walkthrough"],
     services: ["Why do you need this?", "No elevator at pickup", "What's left to do?"],

@@ -125,6 +125,7 @@ function ProtectedRoutes() {
           <Route path="/settings/moving-terms" element={user?.role === "admin" ? <MovingTermsPage /> : <Navigate to="/settings" replace />} />
           <Route path="/settings/templates" element={<CompanyTemplatesPage />} />
           <Route path="/settings/email-templates" element={<CompanyTemplatesPage kind="email" />} />
+          <Route path="/settings/meta-templates" element={<CompanyTemplatesPage kind="meta" />} />
           <Route path="/settings/message-templates" element={<MessageTemplatesPage />} />
           <Route path="/pending-duplications" element={<PendingDuplicationsPage />} />
           <Route path="/settings/pending-duplications" element={<Navigate to="/pending-duplications" replace />} />

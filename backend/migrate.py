@@ -21,10 +21,11 @@ def add_column(connection, table, column, kind):
 
 
 def migrate() -> None:
-    # The automated welcome email's template, per company (new, empty columns). Remove after a deploy ran it.
+    # The automated Messenger/Instagram messages' templates, per company (new, empty columns). Remove after a deploy
+    # ran it.
     with engine.begin() as connection:
-        add_column(connection, 'company_message_templates', 'welcome_email_subject', "TEXT NOT NULL DEFAULT ''")
-        add_column(connection, 'company_message_templates', 'welcome_email_body', "TEXT NOT NULL DEFAULT ''")
+        for column in ('welcome_meta', 'rep_assignment_meta', 'day2_followup_meta', 'day3_followup_meta'):
+            add_column(connection, 'company_message_templates', column, "TEXT NOT NULL DEFAULT ''")
 
 
 if __name__ == "__main__":

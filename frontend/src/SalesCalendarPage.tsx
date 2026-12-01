@@ -7,6 +7,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
+import { ExcelButton, type ExcelFile, type ExcelSheet } from "./excelDownload";
 
 type SalesCalendarJob = {
   id: string;
@@ -249,6 +250,10 @@ function formatMoney(value: number): string {
     currency: "USD",
     maximumFractionDigits: 2,
   }).format(value || 0);
+}
+
+function cents(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 function formatPercent(value: number): string {
@@ -1007,6 +1012,63 @@ export default function SalesCalendarPage() {
     return map;
   }, [filteredJobs]);
 
+  // The jobs the calendar shows, day by day, with the same filters, as on their cards.
+  function calendarFile(): ExcelFile {
+    const days = shortRange
+      ? shortRange.map((key) => [key, jobsByDate.get(key) || []] as const)
+      : Array.from({ length: daysInMonth }, (_, index) => [dayKey(new Date(year, month, index + 1)), jobsByDay.get(index + 1) || []] as const);
+    // The amount and payments are the lead's: on its first job's row only, so a lead with two jobs is counted once.
+    const counted = new Set<string>();
+    const totals = { amount: 0, payments: 0 };
+    const rows = days.flatMap(([day, dayJobs]) => dayJobs.map((job) => {
+      const first = !counted.has(job.lead_id || job.id);
+      counted.add(job.lead_id || job.id);
+      const amount = leadDisplayAmount(job);
+      const payments = (job.payments || []).reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+      if (first) { totals.amount += amount || 0; totals.payments += payments; }
+      return [
+        day, job.full_name || "Unnamed", job.assigned_to_name || "Unassigned", job.company_name || "Unknown company",
+        job.pickup_zip, job.delivery_zip, job.status || "booked",
+        first ? amount : null, first ? cents(payments) : null, first ? cents((amount || 0) - payments) : null,
+        leadRepCommissionStatus(job)?.label || "",
+      ];
+    }));
+    // The summary cards and the company breakdown, as the page shows them, and the filters they are for.
+    const summaryRow = (name: string, item: typeof salesMoneySummary) => [
+      name, item.leadCount, cents(item.estimatedTotal), cents(item.paymentsTotal), item.paymentsPercent / 100,
+      cents(item.remainingTotal), item.remainingPercent / 100, cents(item.repCommissionPaid), cents(item.repCommissionTotal),
+      cents(item.repCommissionRemaining), cents(item.thirdPartyPayoutPaid), cents(item.thirdPartyPayoutTotal),
+      cents(item.thirdPartyPayoutRemaining), cents(item.companyIncome),
+    ];
+    const chosen = (all: number, names: string[]) => names.length === all ? "All" : names.join(", ") || "None";
+    const summary: ExcelSheet = {
+      title: "Summary",
+      columns: [
+        { header: "Company" }, { header: "Leads", kind: "number", width: 8 }, { header: "Estimated total", kind: "money", width: 16 },
+        { header: "Payments", kind: "money", width: 14 }, { header: "Payments %", kind: "percent", width: 12 },
+        { header: "Remaining", kind: "money", width: 14 }, { header: "Remaining %", kind: "percent", width: 12 },
+        { header: "Rep paid", kind: "money", width: 14 }, { header: "Rep commission", kind: "money", width: 16 },
+        { header: "Rep remaining", kind: "money", width: 15 }, { header: "Third-party paid", kind: "money", width: 16 },
+        { header: "Third-party payout", kind: "money", width: 18 }, { header: "Third-party unpaid", kind: "money", width: 18 },
+        { header: "Company income", kind: "money", width: 16 },
+      ],
+      rows: salesMoneySummary.companies.map((company) => summaryRow(company.companyName, { ...company, companies: [] })),
+      totals: summaryRow("Total", salesMoneySummary),
+      notes: [
+        dateRange ? `Dates: ${dateRange.from} to ${dateRange.to}` : `Month: ${monthLabel}`,
+        `Assignees: ${chosen(assigneeOptions.length, assigneeOptions.filter((option) => selectedAssigneeKeys.includes(option.key)).map((option) => option.name))}`,
+        `Companies: ${chosen(companyOptions.length, companyOptions.filter((company) => selectedCompanyIds.includes(company.companyId)).map((company) => company.companyName))}`,
+        "Company income: payments - 3.5% - rep commissions - third-party payouts.",
+      ],
+    };
+    return { fileName: `sales-calendar-${shortRange ? `${shortRange[0]}-to-${shortRange[shortRange.length - 1]}` : monthKey(viewMonth)}.xlsx`, sheets: [summary, { title: "Jobs", columns: [
+      { header: "Move date", kind: "date", width: 12 }, { header: "Client" }, { header: "Assigned to" }, { header: "Company" },
+      { header: "Pickup" }, { header: "Delivery" }, { header: "Status" }, { header: "Amount", kind: "money", width: 14 },
+      { header: "Payments", kind: "money", width: 14 }, { header: "Remaining", kind: "money", width: 14 }, { header: "Rep commission" },
+    ], rows, totals: ["Total", `${counted.size} lead${counted.size === 1 ? "" : "s"}`, "", "", "", "", "",
+      cents(totals.amount), cents(totals.payments), cents(totals.amount - totals.payments), ""] }] };
+  }
+
   return (
     <div style={{ padding: "20px 24px", overflow: "auto", height: "calc(100vh - 52px)", boxSizing: "border-box" }}>
       <h1 style={{ fontSize: 20, color: "#032d60", fontWeight: 700, marginBottom: 4 }}>Sales Calendar</h1>
@@ -1318,11 +1380,12 @@ export default function SalesCalendarPage() {
       ) : null}
 
       <section className={shortRange ? "aur-range-mode" : undefined} style={{ border: "1px solid #dddbda", borderRadius: 4, background: "#fff", boxShadow: "0 1px 2px rgba(0,0,0,.06)", marginBottom: 14 }}>
-        <div style={{ padding: "10px 14px", borderBottom: "1px solid #dddbda", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div>
+        <div style={{ padding: "10px 14px", borderBottom: "1px solid #dddbda", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <div style={{ marginRight: "auto" }}>
             <h2 style={{ margin: 0, fontSize: 15, color: "#032d60" }}>Sales Jobs</h2>
             <p style={{ margin: "2px 0 0", fontSize: 12, color: "#64748b" }}>Filtered by first booked move date</p>
           </div>
+          <ExcelButton file={calendarFile} disabled={loading} />
           {shortRange ? <strong className="aur-range-title">{rangeLabel(shortRange)}</strong> : (
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button className="slds-button" type="button" onClick={() => setViewMonth((d) => new Date(d.getFullYear(), d.getMonth() - 1, 1))} style={calendarNavBtn}>◀</button>

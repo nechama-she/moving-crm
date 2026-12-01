@@ -91,6 +91,33 @@ html.aur-dark .calendar-range-hint,
 html.aur-dark .calendar-range-error { color: var(--aur-muted); }
 html.aur-dark .calendar-range-error { color: var(--aur-red-fg); }
 
+/* CompaniesPage.css */
+html.aur-dark .companies-page { color: var(--aur-ink, var(--aur-ink)); }
+html.aur-dark .companies-head h1 { color: var(--aur-ink, var(--aur-ink)); }
+html.aur-dark .companies-head p { color: var(--aur-muted, var(--aur-muted)); }
+html.aur-dark .companies-page input:not([type=checkbox]):not([type=color]),
+html.aur-dark .companies-page select { color: var(--aur-ink, var(--aur-ink)); background-color: var(--aur-surface); border: 1px solid var(--aur-line-strong, var(--aur-line-strong)); }
+html.aur-dark .companies-btn { border: 1px solid var(--aur-line-strong, var(--aur-line-strong)); background-color: var(--aur-surface); color: var(--aur-ink, var(--aur-ink-2)); }
+html.aur-dark .companies-btn.is-danger { border-color: var(--aur-red-line, var(--aur-red-line)); color: var(--aur-red-fg, var(--aur-red-fg)); }
+html.aur-dark .companies-message.is-error { background-color: var(--aur-red-bg); color: var(--aur-red-fg, var(--aur-red-fg)); }
+html.aur-dark .companies-message.is-info { background-color: var(--aur-green-bg); color: var(--aur-green-fg, var(--aur-green-fg)); }
+html.aur-dark .companies-empty { color: var(--aur-muted, var(--aur-muted)); }
+html.aur-dark .company-card { background-color: var(--aur-surface); border: 1px solid var(--aur-line, var(--aur-line-strong)); }
+html.aur-dark .company-avatar img { background-color: var(--aur-surface); }
+html.aur-dark .company-card-title span { color: var(--aur-muted, var(--aur-muted)); }
+html.aur-dark .company-default { color: var(--aur-muted, var(--aur-ink-2)); }
+html.aur-dark .company-facts dt { color: var(--aur-muted, var(--aur-muted)); }
+html.aur-dark .company-card-section { border-top: 1px solid var(--aur-line-soft, var(--aur-line)); }
+html.aur-dark .company-card-section h3 { color: var(--aur-faint, var(--aur-muted)); }
+html.aur-dark .companies-sheet { background-color: var(--aur-subtle); }
+html.aur-dark .companies-sheet-head { background-color: var(--aur-surface); border-bottom: 1px solid var(--aur-line, var(--aur-line-strong)); }
+html.aur-dark .companies-sheet-foot { background-color: var(--aur-surface); border-top: 1px solid var(--aur-line, var(--aur-line-strong)); }
+html.aur-dark .companies-fieldset { background-color: var(--aur-surface); border: 1px solid var(--aur-line, var(--aur-line-strong)); }
+html.aur-dark .companies-fieldset legend { color: var(--aur-muted, var(--aur-ink-2)); }
+html.aur-dark .companies-field { color: var(--aur-ink, var(--aur-ink-2)); }
+html.aur-dark .companies-field small { color: var(--aur-muted, var(--aur-muted)); }
+html.aur-dark .companies-color input[type=color] { border: 1px solid var(--aur-line-strong, var(--aur-line-strong)); background-color: var(--aur-surface); }
+
 /* CompanyDocumentsPage.css */
 html.aur-dark .company-documents { color: var(--aur-ink); }
 html.aur-dark .company-documents input:not([type=checkbox]),
@@ -988,6 +1015,9 @@ html.aur-dark .ma-suggest button { background-color: var(--aur-surface); }
 html.aur-dark .ma-compose { background-color: var(--aur-surface); }
 html.aur-dark .ma-compose textarea { background-color: var(--aur-surface); }
 html.aur-dark .ma-foot { background-color: var(--aur-surface); }
+html.aur-dark .ma-thumb { background-color: var(--aur-surface); }
+html.aur-dark .ma-root .ma-tab:focus-visible { outline: 2px solid var(--aur-line); }
+html.aur-dark .ma-watchbar { background-color: var(--aur-surface); }
 
 /* Inline styles */
 html.aur-dark :is(

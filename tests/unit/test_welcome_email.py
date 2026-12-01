@@ -45,7 +45,8 @@ def sent(monkeypatch):
 def send(db):
     from models import Company, Lead
     from routes.leads import _send_welcome_email
-    _send_welcome_email(db.get(Lead, 'lead'), db.get(Company, 'c'), db)
+    from routes.templates import EMAIL, company_templates
+    _send_welcome_email(db.get(Lead, 'lead'), db.get(Company, 'c'), db, company_templates(db, 'c', EMAIL))
 
 
 def test_the_welcome_email_is_filled_and_sent_to_the_customer(db, sent):

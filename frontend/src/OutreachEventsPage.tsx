@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { API_BASE } from "./apiConfig";
 import { useAuth, authHeaders } from "./AuthContext";
 
-type OutreachType = "due" | "day_2" | "day_3" | "new_lead" | "rep_assignment";
+type OutreachType = "due" | "day_2" | "day_3" | "new_lead" | "rep_assignment" | "welcome_meta";
 
 interface FilterCompany {
   id: string;
@@ -42,6 +42,7 @@ const tabs: Array<{ value: OutreachType; label: string }> = [
   { value: "day_3", label: "Day 3" },
   { value: "new_lead", label: "New Leads" },
   { value: "rep_assignment", label: "Rep Assignment" },
+  { value: "welcome_meta", label: "Welcome Meta" },
 ];
 
 function yesNo(value: boolean): string {
@@ -54,6 +55,7 @@ function formatType(value: string): string {
   if (value === "new_lead") return "New Lead";
   if (value === "rep_assignment") return "Rep Assignment";
   if (value === "due") return "Due";
+  if (value === "welcome_meta") return "Welcome Meta";
   return value;
 }
 
@@ -216,7 +218,7 @@ export default function OutreachEventsPage() {
 
       {!loading && !error && items.length > 0 ? (
         <div style={{ overflow: "auto", border: "1px solid #e5e7eb", borderRadius: 10, background: "#fff", flex: 1, minHeight: 0 }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1200 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ background: "#f8fafc" }}>
                 <th
@@ -348,6 +350,8 @@ const tdStyle: React.CSSProperties = {
   verticalAlign: "top",
   fontSize: 14,
   color: "#111827",
+  // Long job ids break, so the table fits the screen instead of scrolling sideways.
+  overflowWrap: "anywhere",
 };
 
 const filterInput: React.CSSProperties = {

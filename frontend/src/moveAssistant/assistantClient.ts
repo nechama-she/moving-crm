@@ -9,7 +9,11 @@
 //
 // POST {url}/{access_id}, with the page's own x-public-link and x-public-session headers.
 //   body    { message, audience }  or  { event: { type: 'open' }, audience }   ('rep' on the rep view)
-//   answer  { reply, quick_replies, history (open only), cards, action, reverify }
+//           or { event: { type: 'history' }, audience: 'customer' }: the rep view reads the customer's conversation,
+//           always as audience 'customer', whatever the window's own audience. BoxBot decides from the link whether
+//           the caller may read it; a customer's link only ever gets the customer's own conversation.
+//   answer  { reply, quick_replies, history (open and history), cards, action, reverify, read_only (history) }
+//           history rows: { role: 'user' | 'assistant', text, ts } (ts in epoch seconds)
 //           (BoxBot also sends `step`; the page shows its own steps, so it is not read.)
 //   401     the page's session is not valid: the page asks for its code again
 //   429/503/504, or no answer in 65 seconds: the "busy" text (the server's `detail` when it sends one)
@@ -43,7 +47,13 @@ type Call = {
   audience: Audience;
   headers: Record<string, string>;
   signal: AbortSignal;
-} & ({ message: string } | { open: true });
+} & ({ message: string } | { open: true } | { history: true });
+
+function bodyOf(call: Call) {
+  if ('history' in call) return { event: { type: 'history' }, audience: 'customer' };
+  if ('open' in call) return { event: { type: 'open' }, audience: call.audience };
+  return { message: call.message, audience: call.audience };
+}
 
 export async function callAssistant(call: Call): Promise<AssistantReply> {
   const timeout = new AbortController();
@@ -55,7 +65,7 @@ export async function callAssistant(call: Call): Promise<AssistantReply> {
     response = await fetch(`${call.config.url}/${encodeURIComponent(call.accessId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-public-link': call.headers['x-public-link'] || '', 'x-public-session': call.headers['x-public-session'] || '' },
-      body: JSON.stringify('open' in call ? { event: { type: 'open' }, audience: call.audience } : { message: call.message, audience: call.audience }),
+      body: JSON.stringify(bodyOf(call)),
       cache: 'no-store',
       signal: timeout.signal,
     });
@@ -80,7 +90,8 @@ function readReply(value: Record<string, unknown>): AssistantReply {
   const strings = (list: unknown) => Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string' && !!item.trim()) : [];
   const history = Array.isArray(value.history) ? value.history.flatMap((row, index): AssistantMessage[] => {
     if (!row || typeof row.text !== 'string' || !row.text) return [];
-    return [{ id: `history-${index}`, role: row.role === 'user' ? 'customer' : 'assistant', text: row.text }];
+    const ts = typeof row.ts === 'number' && Number.isFinite(row.ts) && row.ts > 0 ? row.ts : undefined;
+    return [{ id: `history-${index}`, role: row.role === 'user' ? 'customer' : 'assistant', text: row.text, ...(ts ? { ts } : {}) }];
   }) : undefined;
   return {
     reply: typeof value.reply === 'string' && value.reply ? value.reply : null,
@@ -89,6 +100,7 @@ function readReply(value: Record<string, unknown>): AssistantReply {
     cards: Array.isArray(value.cards) ? value.cards.flatMap(readSlots) : [],
     action: readAction(value.action),
     reverify: value.reverify === true,
+    readOnly: value.read_only === true,
   };
 }
 

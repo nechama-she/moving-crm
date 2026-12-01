@@ -19,7 +19,7 @@ const COLLAPSE_KEY = "crm-aurora-collapsed";
 // (900px and less) the menu slides out instead, as before.
 const NARROW = "(min-width: 901px) and (max-width: 1440px)";
 // Pages whose tables become one card per row on phones (aurora.css), instead of scrolling sideways.
-const CARD_TABLE_PAGES = new Set(["sales-work-queue"]);
+const CARD_TABLE_PAGES = new Set(["sales-work-queue", "outreach"]);
 // Pages that fill the screen and scroll inside it on phones (the inbox's list and thread); every other page scrolls itself.
 const FIXED_PAGES = new Set(["chats"]);
 
