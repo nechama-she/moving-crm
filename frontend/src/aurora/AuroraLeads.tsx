@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { API_BASE } from "../apiConfig";
 import { authHeaders, useAuth } from "../AuthContext";
@@ -138,6 +138,22 @@ export default function AuroraLeads() {
     fetch(`${API_BASE}/api/companies/mine`, { headers: authHeaders(token) }).then(r => r.json()).then(d => setCompanies(Array.isArray(d) ? d : [])).catch(() => {});
     fetch(`${API_BASE}/api/users/mine-reps`, { headers: authHeaders(token) }).then(r => r.json()).then(d => setReps(Array.isArray(d) ? d : [])).catch(() => {});
   }, [token]);
+
+  // The list is a table while every column fits its box, else cards (is-cards): measured as a table on each resize of
+  // the box (window, side menu, lead panel) and each change of the leads (a longer name needs more room).
+  const tableWrap = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const wrap = tableWrap.current;
+    if (!wrap) return;
+    const fit = () => {
+      wrap.classList.remove("is-cards");
+      wrap.classList.toggle("is-cards", wrap.scrollWidth > wrap.clientWidth + 1);
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, [leads, loading]);
 
   const load = useCallback(async (offset: number) => {
     const first = offset === 0;
@@ -304,7 +320,7 @@ export default function AuroraLeads() {
           </div>
 
           {loading && !leads.length ? <div className="aur-empty">Loading leads…</div> : !leads.length ? <div className="aur-empty">No leads match these filters.</div> : (
-            <div className="aur-table-wrap">
+            <div className="aur-table-wrap" ref={tableWrap}>
               <table className="aur-table">
                 <thead>
                   <tr>

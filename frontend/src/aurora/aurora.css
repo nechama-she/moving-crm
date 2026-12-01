@@ -852,34 +852,29 @@ html.aur-dark .aur-funnel-fill { background: linear-gradient(180deg, #6C95FF, #2
 .aur-leads .aur-page-head { align-items: flex-start; }
 .aur-leads .aur-page-head .aur-month { margin-top: 18px; }
 
-/* Leads list on laptops and tablets (and beside the open lead panel): the table fits the width; a long route or company
-   name wraps onto another line instead of making the table scroll sideways */
-@media (min-width: 701px) {
-  .aur-leads .aur-table { min-width: 0; }
-  .aur-leads .aur-route { white-space: normal; flex-wrap: wrap; row-gap: 2px; }
-  .aur-leads .aur-table td:nth-child(3) { min-width: 140px; }
-  .aur-leads .aur-person-text small { white-space: normal; }
-}
+/* Leads list: a table while every column fits the list's box, else one card per lead (name and stage, route and
+   quote, move date, created and owner). AuroraLeads measures it (is-cards), so it never scrolls sideways. In the table,
+   a long route or company name wraps onto another line. */
+.aur-leads .aur-table { min-width: 0; }
+.aur-leads .aur-route { white-space: normal; flex-wrap: wrap; row-gap: 2px; }
+.aur-leads .aur-person-text small { white-space: normal; }
+.aur-leads .aur-table-wrap.is-cards .aur-table thead { display: none; }
+.aur-leads .aur-table-wrap.is-cards :is(.aur-table, tbody) { display: block; }
+.aur-leads .aur-table-wrap.is-cards .aur-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "who who stage" "route route quote" "move created owner"; align-items: center; gap: 8px 10px; padding: 12px 14px; border-bottom: 1px solid var(--aur-line-soft); }
+.aur-leads .aur-table-wrap.is-cards .aur-table tbody tr.is-selected { background: var(--aur-accent-wash); box-shadow: inset 3px 0 0 var(--aur-accent); }
+.aur-leads .aur-table-wrap.is-cards .aur-table td { display: block; min-width: 0; padding: 0; border: 0; background: transparent !important; box-shadow: none !important; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(1) { grid-area: who; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(2) { grid-area: stage; justify-self: end; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(3) { grid-area: route; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(4) { grid-area: move; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(4) > * { display: inline; margin-right: 6px; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(5) { grid-area: quote; justify-self: end; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(6) { grid-area: owner; justify-self: end; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(7) { grid-area: created; justify-self: end; font-size: 12px; }
+.aur-leads .aur-table-wrap.is-cards .aur-person { min-width: 0; }
 
-/* Leads list on phones: one card per lead (name and stage, route and quote, move date, created and owner)
-   instead of a table that scrolls sideways */
+/* Leads filters on phones; the work queue's side padding */
 @media (max-width: 700px) {
-  .aur-leads .aur-table { min-width: 0; }
-  .aur-leads .aur-table thead { display: none; }
-  .aur-leads .aur-table, .aur-leads .aur-table tbody { display: block; }
-  .aur-leads .aur-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "who who stage" "route route quote" "move created owner"; align-items: center; gap: 8px 10px; padding: 12px 14px; border-bottom: 1px solid var(--aur-line-soft); }
-  .aur-leads .aur-table tbody tr.is-selected { background: var(--aur-accent-wash); box-shadow: inset 3px 0 0 var(--aur-accent); }
-  .aur-leads .aur-table td { display: block; min-width: 0; padding: 0; border: 0; background: transparent !important; box-shadow: none !important; }
-  .aur-leads .aur-table td:nth-child(1) { grid-area: who; }
-  .aur-leads .aur-table td:nth-child(2) { grid-area: stage; justify-self: end; }
-  .aur-leads .aur-table td:nth-child(3) { grid-area: route; }
-  .aur-leads .aur-table td:nth-child(4) { grid-area: move; }
-  .aur-leads .aur-table td:nth-child(4) > * { display: inline; margin-right: 6px; }
-  .aur-leads .aur-table td:nth-child(5) { grid-area: quote; justify-self: end; }
-  .aur-leads .aur-table td:nth-child(6) { grid-area: owner; justify-self: end; }
-  .aur-leads .aur-table td:nth-child(7) { grid-area: created; justify-self: end; font-size: 12px; }
-  .aur-leads .aur-person { min-width: 0; }
-  .aur-leads .aur-route { white-space: normal; flex-wrap: wrap; }
   .aur-leads .aur-filters .aur-searchbox { flex: 1 1 100%; }
   .aur-leads .aur-filters .aur-select { flex: 1 1 140px; max-width: none; }
   /* Work queue: less side padding, so the cards get the width */
