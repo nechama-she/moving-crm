@@ -55,6 +55,24 @@ answer = await callAssistant({...base, message: 'x'});
 assert.deepEqual(plain(answer.action), {type: 'open_bol_signing'});
 assert.equal(answer.reverify, true);
 
+assert.equal(answer.readOnly, false);
+
+// The rep view reads the customer's chat: always as the customer (never the window's own audience), the page's two
+// headers only, each message with its time when BoxBot sends one.
+reply = {status: 200, body: {reply: null, read_only: true, quick_replies: [], cards: [],
+  history: [{role: 'user', text: 'Can I move my date?', ts: 1764500000.5}, {role: 'assistant', text: 'Sure.', ts: 'soon'}, {role: 'user', text: 'x', ts: -1}]}};
+answer = await callAssistant({...base, audience: 'rep', history: true});
+assert.deepEqual(JSON.parse(calls.at(-1).init.body), {event: {type: 'history'}, audience: 'customer'});
+assert.deepEqual(plain(calls.at(-1).init.headers), {'Content-Type': 'application/json', 'x-public-link': 'link', 'x-public-session': 'session'});
+assert.equal(answer.readOnly, true);
+assert.equal(answer.reply, null);
+assert.deepEqual(plain(answer.history.map(row => [row.role, row.text, row.ts ?? null])),
+  [['customer', 'Can I move my date?', 1764500000.5], ['assistant', 'Sure.', null], ['customer', 'x', null]]);
+// BoxBot refuses a customer message from a rep's link (403): the window's own text, never the server's.
+reply = {status: 403, body: {detail: "The customer's chat is read only."}};
+const refused = await callAssistant({...base, history: true}).then(() => null, error => error);
+assert.equal(refused.kind, 'failed'); assert.equal(refused.message, "I couldn't answer that just now. Please try again.");
+
 // Failures: 401 asks the page to verify again; busy shows the server's text or the window's own.
 const failure = async (status, body) => { reply = {status, body}; return callAssistant({...base, message: 'x'}).then(() => null, error => error); };
 let error = await failure(401, {detail: 'Session expired'});
