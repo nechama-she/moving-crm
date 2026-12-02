@@ -931,35 +931,6 @@ def _smartmoving_provider_key() -> str:
     return _clean_optional_text(get_ssm_cached("/meta-webhook/SMARTMOVING_PROVIDER_KEY"))
 
 
-def _lookup_sender_id(lead: Lead) -> str | None:
-    """Try to find a matching sender_id from DynamoDB sender_info table."""
-    from boto3.dynamodb.conditions import Attr
-    from db import sender_info_table
-
-    filters = []
-    if lead.phone:
-        filters.append(Attr("phone").eq(lead.phone))
-    if lead.email:
-        filters.append(Attr("email").eq(lead.email))
-    if lead.full_name:
-        filters.append(Attr("name").eq(lead.full_name))
-
-    if not filters:
-        return None
-
-    try:
-        combined = filters[0]
-        for f in filters[1:]:
-            combined = combined & f
-        resp = sender_info_table.scan(FilterExpression=combined)
-        items = resp.get("Items", [])
-        if items:
-            return items[0].get("sender_id")
-    except Exception as e:
-        logger.warning("sender_info lookup failed for lead %s: %s", lead.id, e)
-    return None
-
-
 def _ensure_not_dispatch_write(user: User) -> None:
     if user.role in ("dispatch", "foreman"):
         raise HTTPException(status_code=403, detail=f"{user.role.title()} users are read-only")
@@ -1716,15 +1687,6 @@ def delete_lead_by_smartmoving(
 @router.get("/leads/{lead_id}")
 def get_lead(lead_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     lead = _get_visible_lead_or_404(lead_id, user, db, with_contacts=True)
-
-    # If facebook_user_id is missing, try to find it from sender_info
-    if user.role != "foreman" and not lead.facebook_user_id:
-        sender_id = _lookup_sender_id(lead)
-        if sender_id:
-            lead.facebook_user_id = sender_id
-            db.commit()
-            logger.info("Matched sender_id %s for lead %s", sender_id, lead.id)
-
     result = lead.to_dict()
     result['contacts'] = [row.to_dict() for row in lead.contacts]
     result['has_customer_page'] = db.query(PublicMoveAccess.id).filter(PublicMoveAccess.lead_id == lead.id).first() is not None

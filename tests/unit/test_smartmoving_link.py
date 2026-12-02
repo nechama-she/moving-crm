@@ -22,7 +22,6 @@ def db(monkeypatch):
     from sqlalchemy.orm import Session
     import routes.leads as leads
     from models import Base, Lead, LeadJob
-    monkeypatch.setattr(leads, '_lookup_sender_id', lambda lead: None)
     monkeypatch.setattr(leads, '_get_user_company_ids', lambda user, db: [])
     engine = create_engine('sqlite://')
     Base.metadata.create_all(engine)
