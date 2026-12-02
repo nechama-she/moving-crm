@@ -1541,7 +1541,8 @@ def get_leads(
     elif user.role == "foreman":
         # Same rule as the lead page: foremen only see leads with a job assigned to them.
         query = query.filter(
-            db.query(LeadJob.id).filter(LeadJob.lead_id == Lead.id, LeadJob.foreman_id == user.id).exists()
+            # Correlated to the lead only, as in _company_or_calendar_leads.
+            db.query(LeadJob.id).filter(LeadJob.lead_id == Lead.id, LeadJob.foreman_id == user.id).correlate(Lead).exists()
         )
     # admin sees all leads for their companies
 
@@ -1574,7 +1575,8 @@ def get_leads(
             # Any id, pasted whole: the lead's, its Facebook id, or one of its jobs' (each indexed).
             | (Lead.id == search.strip())
             | (Lead.facebook_user_id == search.strip())
-            | Lead.id.in_(db.query(LeadJob.lead_id).filter(LeadJob.id == search.strip()))
+            # Standalone (correlate(None)): the visibility filter of dispatch and foremen also reads lead_jobs.
+            | Lead.id.in_(db.query(LeadJob.lead_id).filter(LeadJob.id == search.strip()).correlate(None))
         )
 
     from lead_overview import overview
@@ -2270,8 +2272,10 @@ def _company_or_calendar_leads(user: User, company_ids: list[str]):
     if user.role not in ("dispatch", "foreman"):
         return Lead.company_id.in_(company_ids)
     from sqlalchemy import exists
+    # Correlated to the lead only: a query that also joins lead_jobs (the list's booked-value summary) keeps this its own.
     on_calendar = Lead.status.in_(DISPATCH_STATUSES) & exists().where(
-        LeadJob.lead_id == Lead.id, func.coalesce(LeadJob.dispatch_company_id, LeadJob.company_id).in_(company_ids))
+        LeadJob.lead_id == Lead.id, func.coalesce(LeadJob.dispatch_company_id, LeadJob.company_id).in_(company_ids)
+    ).correlate(Lead)
     return or_(Lead.company_id.in_(company_ids), on_calendar)
 
 
