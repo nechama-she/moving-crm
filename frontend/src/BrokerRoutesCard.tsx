@@ -1,6 +1,6 @@
-import PickupAreasCard, { type PickupArea } from './PickupAreasCard';
+import { states, type PickupArea } from './PickupAreasCard';
 
-// A broker's areas, in the company form: per area the move type, the pickup states/ZIP codes, and the movers that get
+// A broker's areas, in the company form: per area the move type, the pickup states, and the movers that get
 // the broker's leads there.
 export type BrokerRoute = { id: string; move_type: string; areas: PickupArea[]; mover_ids: string[] };
 
@@ -21,8 +21,15 @@ export default function BrokerRoutesCard({ routes, movers, disabled, onChange }:
         </label>
         <button className="companies-btn is-small is-danger" type="button" disabled={disabled} onClick={() => onChange(routes.filter((_, i) => i !== index))}>Remove area</button>
       </div>
-      <PickupAreasCard areas={route.areas} editing={!disabled} onChange={areas => update(index, { areas })}
-        help="Pickup states. Leave ZIP codes blank to cover the whole state." />
+      <div className="broker-route-states" role="group" aria-label="Pickup states">
+        <span>Pickup states</span>
+        {states.map(state => {
+          const on = route.areas.some(area => area.state === state);
+          return <button key={state} type="button" aria-pressed={on} disabled={disabled} className={on ? 'is-on' : undefined}
+            onClick={() => update(index, { areas: on ? route.areas.filter(area => area.state !== state)
+              : [...route.areas, { state, zip_codes: [] }].sort((x, y) => x.state.localeCompare(y.state)) })}>{state}</button>;
+        })}
+      </div>
       <fieldset className="broker-route-movers" disabled={disabled}>
         <legend>Movers</legend>
         {movers.map(mover => <label key={mover.id}>
@@ -35,6 +42,6 @@ export default function BrokerRoutesCard({ routes, movers, disabled, onChange }:
     </div>)}
     {!routes.length && <p className="broker-routes-empty">No areas yet.</p>}
     <button className="companies-btn is-small" type="button" disabled={disabled}
-      onClick={() => onChange([...routes, { id: '', move_type: 'All', areas: [{ state: '', zip_codes: [] }], mover_ids: [] }])}>Add area</button>
+      onClick={() => onChange([...routes, { id: '', move_type: 'All', areas: [], mover_ids: [] }])}>Add area</button>
   </div>;
 }
