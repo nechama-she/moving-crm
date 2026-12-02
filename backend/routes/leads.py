@@ -1021,7 +1021,8 @@ def get_dispatch_calendar(
         effective_date = _effective_job_date(job)
         if not effective_date:
             continue
-        if month_start <= effective_date < next_month:
+        # A move shows on its date and the day after: the day before the range is loaded for its second day.
+        if month_start - timedelta(days=1) <= effective_date < next_month:
             filtered.append((job, lead, company_name or "", company_color, effective_date))
 
     filtered.sort(key=lambda item: (item[4], item[0].created_at or datetime.min))
@@ -1053,6 +1054,7 @@ def get_dispatch_calendar(
                 "payments": payments.get(lead.id, []),
                 "thirdPartyPayout": lead.third_party_payout(),
                 "status": lead.status or "",
+                "previous_day": effective_date < month_start,
             }
             for job, lead, company_name, company_color, effective_date in filtered
         ]

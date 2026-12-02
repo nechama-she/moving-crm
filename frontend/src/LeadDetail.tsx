@@ -2862,12 +2862,19 @@ export default function LeadDetail() {
                 const primaryJob = leadJobs.find((job) => job.job_order === 1);
                 const [year, month, day] = String(primaryJob?.move_date || "").split("-").map(Number);
                 const moveDate = year && month && day ? new Date(year, month - 1, day).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+                // The pickup window: the move date and the day after, as the dispatch calendar shows it.
+                const short = (offset: number) => new Date(year, month - 1, day + offset).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+                const pickupWindow = moveDate ? `${short(0)} - ${short(1)}` : "";
                 const total = primaryJob?.charges.length ? primaryJob.charges.reduce((sum, charge) => sum + charge.total_cost, 0) : null;
                 return <>
                   <div className="lead-header-field">
                     <div className="lead-header-label">Move date</div>
                     <span className="lead-header-text">{moveDate || <span className="lead-header-empty">Not set</span>}</span>
                   </div>
+                  {pickupWindow ? <div className="lead-header-field">
+                    <div className="lead-header-label">Pickup window</div>
+                    <span className="lead-header-text">{pickupWindow}</span>
+                  </div> : null}
                   <div className="lead-header-field">
                     <div className="lead-header-label">Total</div>
                     <span className="lead-header-text">{total == null ? <span className="lead-header-empty">Not priced</span> : `$${total.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</span>

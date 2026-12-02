@@ -65,6 +65,8 @@ type LeadJob = {
   price?: number | null;
   estimatedTotal?: EstimatedTotal | null;
   payments?: LeadPayment[];
+  // A move on the day before the month (or range): loaded only to show its second day (the 1st).
+  previous_day?: boolean;
 };
 
 type DispatchJobSearchResult = LeadJob & {
@@ -334,6 +336,8 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
   const [calendarJobs, setCalendarJobs] = useState<LeadJob[]>([]);
+  // Moves on the day before the month: shown on the calendar's first day only, left out of the counts and totals.
+  const [previousDayJobs, setPreviousDayJobs] = useState<LeadJob[]>([]);
   const [dateRange, setDateRange] = useState<{ from: string; to: string } | null>(null);
   const [calendarLoading, setCalendarLoading] = useState(false);
   const [calendarError, setCalendarError] = useState("");
@@ -377,6 +381,12 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
     const selected = new Set(selectedDispatchCompanyIds);
     return calendarJobs.filter((job) => selected.has(String((job as unknown as { company_id?: string }).company_id || "")));
   }, [calendarJobs, selectedDispatchCompanyIds, dispatchCompanies.length]);
+
+  // The calendar's jobs: the month's, and the previous day's moves for their second day.
+  const calendarGridJobs = useMemo(() => {
+    const selected = new Set(selectedDispatchCompanyIds);
+    return [...filteredCalendarJobs, ...previousDayJobs.filter((job) => selected.has(String((job as unknown as { company_id?: string }).company_id || "")))];
+  }, [filteredCalendarJobs, previousDayJobs, selectedDispatchCompanyIds]);
 
   const monthlyJobsByCompanyId = useMemo(() => {
     const counts = new Map<string, number>();
@@ -716,8 +726,8 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
       if (!res.ok) throw new Error(`Dispatch calendar HTTP ${res.status}`);
       const data = (await res.json()) as { items?: Array<Record<string, unknown>> };
       const items = Array.isArray(data.items) ? data.items : [];
-      setCalendarJobs(
-        items.map((item) => ({
+      const loaded: LeadJob[] = items.map((item) => ({
+          previous_day: item.previous_day === true,
           id: String(item.id || ""),
           lead_id: String(item.lead_id || ""),
           company_id: String(item.company_id || ""),
@@ -736,11 +746,13 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
           price: item.price == null ? null : Number(item.price),
           estimatedTotal: parseEstimatedTotal(item.estimatedTotal),
           payments: parsePayments(item.payments),
-        }))
-      );
+        }));
+      setCalendarJobs(loaded.filter((job) => !job.previous_day));
+      setPreviousDayJobs(loaded.filter((job) => job.previous_day));
     } catch (err: unknown) {
       setCalendarError(err instanceof Error ? err.message : "Failed to load dispatch jobs");
       setCalendarJobs([]);
+      setPreviousDayJobs([]);
     } finally {
       setCalendarLoading(false);
     }
@@ -1325,7 +1337,7 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
                 ? (dispatchCompanies.find((c) => c.id === selectedDispatchCompanyIds[0])?.name || "Company")
                 : `${selectedDispatchCompanyIds.length} Companies`}
             daySettingCompanies={isForeman ? [] : dispatchCompanies.filter((c) => selectedDispatchCompanyIds.includes(c.id))}
-            jobs={filteredCalendarJobs}
+            jobs={calendarGridJobs}
             daySettings={daySettings}
             viewDate={dispatchMonth}
             shortRange={getUiMode() === "aurora" ? rangeDays(dateRange) : null}
@@ -1627,23 +1639,28 @@ function CompanyCalendar({
   );
 
   // New look: Today / Next 7 days show only those days instead of the whole month.
+  // Each job shows on two days: its move date and the day after.
+  const jobDays = (job: LeadJob): Date[] => {
+    const parsed = parseCalendarDate(job.move_date);
+    return parsed ? [parsed, new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate() + 1)] : [];
+  };
   const jobsByDate = new Map<string, LeadJob[]>();
   for (const job of jobs) {
-    const parsed = parseCalendarDate(job.move_date);
-    if (!parsed) continue;
-    const key = dayKey(parsed);
-    jobsByDate.set(key, [...(jobsByDate.get(key) || []), job]);
+    for (const date of jobDays(job)) {
+      const key = dayKey(date);
+      jobsByDate.set(key, [...(jobsByDate.get(key) || []), job]);
+    }
   }
 
   const jobsByDay = new Map<number, LeadJob[]>();
   for (const job of jobs) {
-    const parsed = parseCalendarDate(job.move_date);
-    if (!parsed) continue;
-    if (parsed.getFullYear() !== year || parsed.getMonth() !== month) continue;
-    const day = parsed.getDate();
-    const bucket = jobsByDay.get(day) || [];
-    bucket.push(job);
-    jobsByDay.set(day, bucket);
+    for (const date of jobDays(job)) {
+      if (date.getFullYear() !== year || date.getMonth() !== month) continue;
+      const day = date.getDate();
+      const bucket = jobsByDay.get(day) || [];
+      bucket.push(job);
+      jobsByDay.set(day, bucket);
+    }
   }
 
   // The jobs the calendar shows, day by day, with the same filters, as on their cards.
@@ -1654,7 +1671,9 @@ function CompanyCalendar({
     // The estimate and payments are the lead's: on its first job's row only, so a lead with two jobs is counted once.
     const counted = new Set<string>();
     const totals = { price: 0, estimated: 0, payments: 0 };
-    const rows = days.flatMap(([day, dayJobs]) => dayJobs.map((job) => {
+    // The file lists each job once, on its move date (the calendar also shows it the day after).
+    const onMoveDate = (day: string, job: LeadJob) => { const parsed = parseCalendarDate(job.move_date); return !!parsed && dayKey(parsed) === day; };
+    const rows = days.flatMap(([day, dayJobs]) => dayJobs.filter((job) => onMoveDate(day, job)).map((job) => {
       const first = !counted.has(job.lead_id || job.id);
       counted.add(job.lead_id || job.id);
       const estimated = Number(job.estimatedTotal?.finalTotal || 0);
