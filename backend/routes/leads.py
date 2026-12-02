@@ -2257,9 +2257,11 @@ JOB_STOPS_SETTING_PREFIX = "lead_job_stops:"
 
 
 def new_lead_count(user: User, db: Session) -> int:
-    """The leads in stage New that the Leads list shows this admin: the number on the side menu's Leads."""
+    """The leads in stage New, unassigned or assigned to this admin, among the ones the Leads list shows them: the
+    number on the side menu's Leads."""
     visibility = or_(_company_or_calendar_leads(user, _get_user_company_ids(user, db)), Lead.company_id.is_(None))
-    return db.query(func.count(Lead.id)).filter(visibility, Lead.status == "new").scalar()
+    return db.query(func.count(Lead.id)).filter(
+        visibility, Lead.status == "new", or_(Lead.assigned_to.is_(None), Lead.assigned_to == user.id)).scalar()
 
 
 def _company_or_calendar_leads(user: User, company_ids: list[str]):
