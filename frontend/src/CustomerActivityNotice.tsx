@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router-dom";
 import { authHeaders } from "./AuthContext";
 import { refreshMenuCounts } from "./menuCounts";
@@ -6,18 +6,20 @@ import { RealtimeEvent, useRealtimeUpdates } from "./useRealtimeUpdates";
 import { activityActor, activityLabel, type ActivityRow } from "./customerActivity";
 import { appointment } from "./meetingTime";
 import { CUSTOMER_PAGE_EVENT, customerPageQueueTab, customerPageStateLabel, type CustomerPageRow } from "./customerPageStates";
+import Icon, { type IconName } from "./aurora/Icon";
+import { initials } from "./aurora/initials";
 
-type Notice = { key: string; client: string; line: string; jobNumber: string; to: string };
+type Notice = { key: string; client: string; line: string; jobNumber: string; to: string; icon: IconName };
 
 const activityNotice = (row: ActivityRow): Notice => ({
-  key: `activity:${row.id}`, client: row.client, jobNumber: row.job_number,
+  key: `activity:${row.id}`, client: row.client, jobNumber: row.job_number, icon: "document",
   line: `${activityLabel(row)}${activityActor(row) ? ` · ${activityActor(row)}` : ""}`,
   to: `/sales-work-queue?activity=${encodeURIComponent(row.id)}`,
 });
 
 // One notice per lead: its next step replaces the one before.
 const customerPageNotice = (row: CustomerPageRow): Notice => ({
-  key: `customer-page:${row.lead_id}`, client: row.client, jobNumber: row.job_number,
+  key: `customer-page:${row.lead_id}`, client: row.client, jobNumber: row.job_number, icon: "monitor",
   line: `Customer page · ${customerPageStateLabel(row)}`,
   to: `/sales-work-queue?queue=${customerPageQueueTab(row)}&customer_page=${encodeURIComponent(row.lead_id)}`,
 });
@@ -25,24 +27,27 @@ const customerPageNotice = (row: CustomerPageRow): Notice => ({
 // A customer asked for a meeting, or moved it, with the time asked for: opens the Meetings Calendar.
 type MeetingRow = { id: string; client: string; job_number: string; availability: string; rescheduled: boolean };
 const meetingNotice = (row: MeetingRow): Notice => ({
-  key: `meeting:${row.id}`, client: row.client, jobNumber: row.job_number,
+  key: `meeting:${row.id}`, client: row.client, jobNumber: row.job_number, icon: "meetings",
   line: `${row.rescheduled ? "Meeting rescheduled" : "Meeting requested"} · ${appointment(row)}`,
   to: "/walkthrough-requests",
 });
 
-// A new lead, as "New lead - Josie Green - Gorilla Haulers": opens the lead.
+// A new lead: "Josie Green", "New lead · Gorilla Haulers"; opens the lead.
 type NewLead = { lead_id: string; full_name?: string; company_name?: string };
 const newLeadNotice = (row: NewLead): Notice => ({
-  key: `lead:${row.lead_id}`, client: ["New lead", row.full_name || "Unnamed lead", row.company_name].filter(Boolean).join(" - "),
-  line: "", jobNumber: "", to: `/leads/${encodeURIComponent(row.lead_id)}`,
+  key: `lead:${row.lead_id}`, client: row.full_name || "Unnamed lead", icon: "leads",
+  line: ["New lead", row.company_name].filter(Boolean).join(" · "), jobNumber: "", to: `/leads/${encodeURIComponent(row.lead_id)}`,
 });
 
 /** For admins, on every page: each new Customer Activity event, each new or moved Customer Page / Customer Chat
- *  row, each meeting request and each new lead, as a notice until closed. Clicking it opens where it is handled. */
+ *  row, each meeting request and each new lead, as a notice until closed. They wait under the side menu's bell (its
+ *  number counts them); clicking one opens where it is handled. */
 export default function CustomerActivityNotice({ token }: { token: string }) {
   const [notices, setNotices] = useState<Notice[]>([]);
+  // Where the list opens: beside the bell.
+  const [place, setPlace] = useState<CSSProperties | null>(null);
   const navigate = useNavigate();
-  const show = (notice: Notice) => setNotices((current) => [notice, ...current.filter((item) => item.key !== notice.key)].slice(0, 4));
+  const show = (notice: Notice) => setNotices((current) => [notice, ...current.filter((item) => item.key !== notice.key)]);
   const take = (event: RealtimeEvent) => {
     const activity = event.type === "customer_activity" ? event.activity as ActivityRow | null | undefined : null;
     if (activity?.id) show(activityNotice(activity));
@@ -61,17 +66,42 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
     else take(event);
   });
   const close = (key: string) => setNotices((current) => current.filter((item) => item.key !== key));
-  if (!notices.length) return null;
-  return <div className="activity-notices" role="status" aria-live="polite">
-    {notices.map((notice) => <div key={notice.key} className="activity-notice">
-      <button type="button" className="activity-notice-open" onClick={() => { close(notice.key); navigate(notice.to); }}>
-        <strong>{notice.client || "Unnamed lead"}</strong>
-        {notice.line ? <span>{notice.line}</span> : null}
-        {notice.jobNumber ? <small>Job {notice.jobNumber}</small> : null}
-      </button>
-      <button type="button" className="activity-notice-close" aria-label="Close notice" onClick={() => close(notice.key)}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-      </button>
-    </div>)}
-  </div>;
+  const toggle = (button: HTMLElement) => {
+    if (place) return setPlace(null);
+    const rect = button.getBoundingClientRect();
+    const width = Math.min(380, window.innerWidth - 16);
+    setPlace({ width, left: Math.max(8, Math.min(rect.right + 8, window.innerWidth - width - 8)), top: Math.max(8, Math.min(rect.top, window.innerHeight - 488)) });
+  };
+
+  return <>
+    <button type="button" className={`aur-nav-link aur-bell${place ? " is-active" : ""}`} aria-expanded={!!place} title="Notifications"
+      onClick={(event) => toggle(event.currentTarget)}>
+      <Icon name="bell" /><span>Notifications</span>
+      {notices.length ? <b className="aur-nav-count" aria-label={`${notices.length} notifications`}>{notices.length}</b> : null}
+    </button>
+    {place ? <>
+      <button type="button" className="notice-menu-scrim" aria-label="Close notifications" onClick={() => setPlace(null)} />
+      <div className="notice-menu" style={place} role="dialog" aria-label="Notifications" onKeyDown={(event) => { if (event.key === "Escape") setPlace(null); }}>
+        <div className="notice-menu-head">
+          <strong>Notifications</strong>
+          {notices.length ? <b className="notice-menu-count">{notices.length}</b> : null}
+          {notices.length ? <button type="button" className="notice-menu-clear" onClick={() => setNotices([])}>Clear all</button> : null}
+        </div>
+        {!notices.length ? <p className="notice-menu-empty">No notifications.</p> : null}
+        <div className="notice-menu-list">
+          {notices.map((notice) => <div key={notice.key} className="notice-menu-row">
+            <button type="button" className="notice-menu-open" onClick={() => { close(notice.key); setPlace(null); navigate(notice.to); }}>
+              <span className="notice-menu-avatar" aria-hidden="true">{initials(notice.client || "?")}</span>
+              <span className="notice-menu-text">
+                <strong>{notice.client || "Unnamed lead"}</strong>
+                {notice.line ? <span><Icon name={notice.icon} size={15} />{notice.line}</span> : null}
+                {notice.jobNumber ? <small>Job {notice.jobNumber}</small> : null}
+              </span>
+            </button>
+            <button type="button" className="notice-menu-close" aria-label="Remove notification" onClick={() => close(notice.key)}><Icon name="close" size={14} /></button>
+          </div>)}
+        </div>
+      </div>
+    </> : null}
+  </>;
 }

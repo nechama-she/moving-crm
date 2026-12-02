@@ -148,7 +148,7 @@ function ProtectedRoutes() {
   // Admins see each new Customer Activity event as a notice, on every page.
   const activityNotice = user?.role === "admin" && token ? <CustomerActivityNotice token={token} /> : null;
   const impersonationBanner = isImpersonating ? <div className="impersonation-banner"><span>Viewing CRM as <strong>{user?.name}</strong> ({user?.role}).</span><button className="slds-button" type="button" onClick={() => { stopImpersonating(); window.location.assign("/settings/impersonate"); }}>Return to {previousUser?.name || "Previous User"}</button></div> : null;
-  if (aurora) return <AuroraShell banner={impersonationBanner}>{routes}{activityNotice}</AuroraShell>;
+  if (aurora) return <AuroraShell banner={impersonationBanner} bell={activityNotice}>{routes}</AuroraShell>;
   return (
     <div className="crm-shell" style={{ display: "flex", flexDirection: "column", height: "100vh" }}>
       {impersonationBanner}
