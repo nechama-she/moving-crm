@@ -147,6 +147,7 @@
 .aur-tab { height: 40px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--aur-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
 .aur-tab:hover { color: var(--aur-ink); }
 .aur-tab.is-active { color: var(--aur-ink); border-bottom-color: var(--aur-accent); }
+.aur-tab-count { margin-left: 6px; vertical-align: 1px; }
 .aur-tab-more select { height: 32px; border: 0; background: transparent; color: var(--aur-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
 .aur-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; }
 .aur-searchbox { flex: 1 1 260px; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border: 1px solid var(--aur-line); border-radius: 10px; color: var(--aur-muted); background: var(--aur-surface); }

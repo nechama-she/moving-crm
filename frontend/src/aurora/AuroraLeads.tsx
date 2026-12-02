@@ -10,6 +10,7 @@ import { useCountUp } from "./motion";
 import { greeting } from "./greeting";
 import { Attention, PipelineFunnel } from "./LeadsOverview";
 import NewLeadSheet from "./NewLeadSheet";
+import { useMenuCounts } from "../menuCounts";
 
 type Totals = { new_today: number; new_month: number; quotes: number; quote_value: number; booked_value: number };
 // `previous` (same period one month earlier; new_today = same weekday last week) and `trend` (daily
@@ -155,6 +156,9 @@ export default function AuroraLeads() {
     return () => observer.disconnect();
   }, [leads, loading]);
 
+  // The New tab shows the side menu's count of New leads (unassigned or the admin's own).
+  const { new_leads: newLeads } = useMenuCounts();
+
   const load = useCallback(async (offset: number) => {
     const first = offset === 0;
     active.current?.abort();
@@ -285,7 +289,7 @@ export default function AuroraLeads() {
         <section className="aur-card aur-directory" aria-label="Lead directory">
           <div className="aur-tabs" role="tablist" aria-label="Views">
             {VIEWS.map(v => (
-              <button key={v.label} type="button" role="tab" aria-selected={status === v.status} className={`aur-tab${status === v.status ? " is-active" : ""}`} onClick={() => setStatus(v.status)}>{v.label}</button>
+              <button key={v.label} type="button" role="tab" aria-selected={status === v.status} className={`aur-tab${status === v.status ? " is-active" : ""}`} onClick={() => setStatus(v.status)}>{v.label}{v.status === "new" && newLeads > 0 ? <b className="aur-nav-count aur-tab-count" aria-label={`${newLeads} new`}>{newLeads}</b> : null}</button>
             ))}
             <label className="aur-tab-more">
               <span className="aur-sr">More statuses</span>
