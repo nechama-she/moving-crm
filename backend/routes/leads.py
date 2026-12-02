@@ -5231,6 +5231,10 @@ def _send_rep_assignment_sms(lead: Lead, db: Session) -> None:
     company = db.query(Company).filter(Company.id == lead.company_id).first()
     if not rep or not company:
         return
+    # Only a sales rep's clients get it, as from SmartMoving (meta-webhook): an admin taking a lead sends nothing.
+    if rep.role != "sales_rep":
+        logger.info("Rep-assignment SMS skipped for lead %s: %s is not a sales rep", lead.id, rep.id)
+        return
 
     template = get_company_template(db, company.id, "rep_assignment_sms")
     first_name = lead.full_name.split()[0] if (lead.full_name or "").strip() else ""
