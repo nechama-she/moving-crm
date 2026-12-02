@@ -207,6 +207,8 @@ class Company(Base):
     granot_mover_ref = Column(String(100))
     timezone = Column(String(50), default="America/New_York")
     is_default_company = Column(Boolean, nullable=False, default=False, server_default="false")
+    # "mover" moves the jobs; "broker" only quotes: its leads go to the movers set in broker_routes.
+    company_type = Column(String(10), nullable=False, default="mover", server_default="mover")
     created_at = Column(DateTime(timezone=True), default=_now)
 
     users = relationship("UserCompany", back_populates="company")
@@ -234,8 +236,40 @@ class Company(Base):
             "granot_mover_ref": self.granot_mover_ref or "",
             "timezone": self.timezone or "America/New_York",
             "is_default_company": bool(self.is_default_company),
+            "company_type": self.company_type or "mover",
             "created_at": self.created_at.isoformat() if self.created_at else "",
         }
+
+
+class BrokerRoute(Base):
+    """A broker's area: for moves of move_type picking up in its areas, the broker's lead goes to its movers."""
+    __tablename__ = "broker_routes"
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    broker_company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    # Local, Long Distance or All.
+    move_type = Column(String(20), nullable=False, default="All")
+    sort_order = Column(Integer, nullable=False, default=0)
+
+    areas = relationship("BrokerRouteArea", cascade="all, delete-orphan", lazy="selectin",
+                         order_by="[BrokerRouteArea.state, BrokerRouteArea.zip_code]")
+    movers = relationship("BrokerRouteMover", cascade="all, delete-orphan", lazy="selectin")
+
+
+class BrokerRouteArea(Base):
+    """One pickup state per row; a blank ZIP code covers the whole state (as pricing book pickup areas)."""
+    __tablename__ = "broker_route_areas"
+
+    route_id = Column(String(36), ForeignKey("broker_routes.id", ondelete="CASCADE"), primary_key=True)
+    state = Column(String(2), primary_key=True)
+    zip_code = Column(String(5), primary_key=True, default="", server_default="")
+
+
+class BrokerRouteMover(Base):
+    __tablename__ = "broker_route_movers"
+
+    route_id = Column(String(36), ForeignKey("broker_routes.id", ondelete="CASCADE"), primary_key=True)
+    mover_company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
 class LeadDuplicationRule(Base):

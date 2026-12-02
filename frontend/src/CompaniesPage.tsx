@@ -1,4 +1,5 @@
 import CompanyLogoEditor from './CompanyLogoEditor';
+import BrokerRoutesCard, { type BrokerRoute } from './BrokerRoutesCard';
 import "./CompaniesPage.css";
 import { useEffect, useMemo, useState } from "react";
 import { API_BASE } from "./apiConfig";
@@ -25,6 +26,7 @@ type Company = {
   granot_mover_ref?: string;
   timezone?: string;
   is_default_company?: boolean;
+  company_type?: string;
 };
 
 type CompanyForm = {
@@ -46,6 +48,7 @@ type CompanyForm = {
   granot_api_id: string;
   granot_mover_ref: string;
   timezone: string;
+  company_type: string;
 };
 
 const emptyForm: CompanyForm = {
@@ -67,6 +70,7 @@ const emptyForm: CompanyForm = {
   granot_api_id: "",
   granot_mover_ref: "",
   timezone: "America/New_York",
+  company_type: "mover",
 };
 
 export default function CompaniesPage() {
@@ -85,6 +89,9 @@ export default function CompaniesPage() {
   const [search, setSearch] = useState("");
   // The form opens in a panel beside the list, for a new company or the one being edited.
   const [sheetOpen, setSheetOpen] = useState(false);
+  // The broker's areas, loaded when a broker opens in the form, and saved with it.
+  const [routes, setRoutes] = useState<BrokerRoute[]>([]);
+  const [routesLoading, setRoutesLoading] = useState(false);
 
   const editing = !!editingId;
   const previewColor = form.color || generateCompanyColor(form.name || "Company");
@@ -119,6 +126,20 @@ export default function CompaniesPage() {
   function resetForm() {
     setEditingId(null);
     setForm(emptyForm);
+    setRoutes([]);
+  }
+
+  async function loadRoutes(companyId: string) {
+    setRoutesLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/companies/${companyId}/broker-routes`, { headers: authHeaders(token) });
+      if (!res.ok) throw new Error(`Could not load the broker's areas (HTTP ${res.status})`);
+      setRoutes(await res.json() as BrokerRoute[]);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not load the broker's areas");
+    } finally {
+      setRoutesLoading(false);
+    }
   }
 
   function startEdit(company: Company) {
@@ -142,9 +163,12 @@ export default function CompaniesPage() {
       granot_api_id: company.granot_api_id || "",
       granot_mover_ref: company.granot_mover_ref || "",
       timezone: company.timezone || "America/New_York",
+      company_type: company.company_type || "mover",
     });
+    setRoutes([]);
     setError("");
     setInfo("");
+    if (company.company_type === "broker") void loadRoutes(company.id);
   }
 
   async function saveCompany() {
@@ -177,6 +201,7 @@ export default function CompaniesPage() {
         granot_api_id: form.granot_api_id.trim(),
         granot_mover_ref: form.granot_mover_ref.trim(),
         timezone: form.timezone.trim() || "America/New_York",
+        company_type: form.company_type,
       };
 
       const url = editingId ? `${API_BASE}/api/companies/${editingId}` : `${API_BASE}/api/companies`;
@@ -190,6 +215,22 @@ export default function CompaniesPage() {
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
         throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      if (form.company_type === "broker") {
+        const saved = await res.json() as Company;
+        // The company is saved first: a new broker gets its id, and a mover becoming a broker its type.
+        setEditingId(saved.id);
+        const routesRes = await fetch(`${API_BASE}/api/companies/${saved.id}/broker-routes`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", ...authHeaders(token) },
+          body: JSON.stringify({ routes: routes.map(route => ({ ...route, areas: route.areas.map(area => ({ state: area.state, zip_codes: area.zip_codes.map(zip => zip.trim()).filter(Boolean) })) })) }),
+        });
+        if (!routesRes.ok) {
+          const err = await routesRes.json().catch(() => ({}));
+          await loadCompanies();
+          throw new Error(typeof err.detail === "string" ? err.detail : "Company saved, but its areas were not: each area needs a state and at least one mover.");
+        }
+        setRoutes(await routesRes.json() as BrokerRoute[]);
       }
 
       setInfo(editing ? "Company updated." : "Company created.");
@@ -328,7 +369,7 @@ export default function CompaniesPage() {
                 </span>
                 <div className="company-card-title">
                   <h2>{company.name || "-"}</h2>
-                  <span>{company.dispatches_for_company_id ? `Subcontractor for ${companyName(company.dispatches_for_company_id) || "another company"}` : "Own contracts"}</span>
+                  <span>{company.company_type === "broker" ? "Broker" : company.dispatches_for_company_id ? `Subcontractor for ${companyName(company.dispatches_for_company_id) || "another company"}` : "Own contracts"}</span>
                 </div>
               </div>
               <label className="company-default" title="SMS sender for customer verification when no company is assigned">
@@ -393,6 +434,14 @@ export default function CompaniesPage() {
                   </span>
                 </label>
                 <label className="companies-field">
+                  Type
+                  <select value={form.company_type} onChange={(e) => updateField("company_type", e.target.value)}>
+                    <option value="mover">Mover</option>
+                    <option value="broker">Broker</option>
+                  </select>
+                  <small>A broker only quotes: its leads go to the movers set for each area.</small>
+                </label>
+                <label className="companies-field">
                   Phone
                   <input type="tel" value={form.phone} onChange={(e) => updateField("phone", e.target.value)} />
                 </label>
@@ -407,6 +456,14 @@ export default function CompaniesPage() {
                 </label>
               </div>
             </fieldset>
+
+            {form.company_type === "broker" ? <fieldset className="companies-fieldset">
+              <legend>Movers by area</legend>
+              {routesLoading ? <p className="broker-routes-empty">Loading...</p>
+                : <BrokerRoutesCard routes={routes} disabled={saving}
+                  movers={companies.filter((c) => c.id !== editingId && c.company_type !== "broker").map((c) => ({ id: c.id, name: c.name }))}
+                  onChange={setRoutes} />}
+            </fieldset> : null}
 
             <fieldset className="companies-fieldset">
               <legend>Paperwork</legend>

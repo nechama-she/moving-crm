@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 from auth import require_admin, get_current_user
 from company_colors import normalize_company_color, resolve_company_color
 from database import get_db
-from models import Company, User, UserCompany, Lead, LeadJob
+from models import BrokerRoute, BrokerRouteArea, BrokerRouteMover, Company, User, UserCompany, Lead, LeadJob
+from pickup_areas import PickupArea
 from company_dispatch import validate_dispatches_for
 
 logger = logging.getLogger("moving-crm")
@@ -81,6 +82,7 @@ class CompanyCreate(CompanyLogo):
     granot_api_id: str = ""
     granot_mover_ref: str = ""
     timezone: str = "America/New_York"
+    company_type: str = Field(default="mover", pattern=r"^(mover|broker)$")
 
 
 class CompanyDocumentInput(BaseModel):
@@ -225,6 +227,7 @@ def create_company(body: CompanyCreate, user: User = Depends(require_admin), db:
         granot_api_id=(body.granot_api_id or "").strip() or None,
         granot_mover_ref=(body.granot_mover_ref or "").strip() or None,
         timezone=(body.timezone or "").strip() or "America/New_York",
+        company_type=body.company_type,
     )
     db.add(company)
     db.flush()
@@ -249,6 +252,7 @@ class CompanyUpdate(CompanyLogo):
     granot_api_id: str = ""
     granot_mover_ref: str = ""
     timezone: str = "America/New_York"
+    company_type: str = Field(default="mover", pattern=r"^(mover|broker)$")
 
 
 @router.put("/{company_id}")
@@ -294,6 +298,12 @@ def update_company(company_id: str, body: CompanyUpdate, user: User = Depends(re
     company.granot_api_id = (body.granot_api_id or "").strip() or None
     company.granot_mover_ref = (body.granot_mover_ref or "").strip() or None
     company.timezone = (body.timezone or "").strip() or "America/New_York"
+    if "company_type" in body.model_fields_set and body.company_type != (company.company_type or "mover"):
+        if body.company_type == "broker" and db.query(BrokerRouteMover).filter(BrokerRouteMover.mover_company_id == company.id).first():
+            raise HTTPException(status_code=409, detail="A broker sends leads to this company: remove it from the broker's movers first")
+        if body.company_type == "mover" and db.query(BrokerRoute).filter(BrokerRoute.broker_company_id == company.id).first():
+            raise HTTPException(status_code=409, detail="Remove this broker's areas first")
+        company.company_type = body.company_type
     db.commit()
     db.refresh(company)
     return company.to_dict()
@@ -334,11 +344,93 @@ def delete_company(company_id: str, user: User = Depends(require_admin), db: Ses
     if linked_leads:
         raise HTTPException(status_code=409, detail="Cannot delete company with existing leads")
 
+    if db.query(BrokerRouteMover).filter(BrokerRouteMover.mover_company_id == company_id).first():
+        raise HTTPException(status_code=409, detail="Cannot delete a company a broker sends leads to")
     if db.query(Company).filter(Company.dispatches_for_company_id == company_id).first():
         raise HTTPException(status_code=409, detail="Cannot delete company used by a subcontractor")
     if db.query(LeadJob).filter((LeadJob.company_id == company_id) | (LeadJob.dispatch_company_id == company_id)).first():
         raise HTTPException(status_code=409, detail="Cannot delete company with existing jobs or subcontractor assignments")
 
+    for route in db.query(BrokerRoute).filter(BrokerRoute.broker_company_id == company_id):
+        db.delete(route)
     db.delete(company)
     db.commit()
     return {"ok": True}
+
+
+# A broker's areas: for each, the move type and the pickup states/ZIP codes, and the movers its leads there go to.
+class BrokerRouteInput(BaseModel):
+    id: str = Field(default="", max_length=36)
+    move_type: str = Field(pattern=r"^(Local|Long Distance|All)$")
+    areas: list[PickupArea] = Field(min_length=1, max_length=60)
+    mover_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class BrokerRoutesInput(BaseModel):
+    routes: list[BrokerRouteInput] = Field(max_length=500)
+
+
+def _route_dict(route: BrokerRoute) -> dict:
+    areas: dict[str, list[str] | None] = {}
+    for row in route.areas:
+        zips = areas.setdefault(row.state, [])
+        if zips is not None:
+            areas[row.state] = None if not row.zip_code else zips + [row.zip_code]
+    return {
+        "id": route.id,
+        "move_type": route.move_type,
+        "areas": [{"state": state, "zip_codes": sorted(zips or [])} for state, zips in sorted(areas.items())],
+        "mover_ids": sorted(row.mover_company_id for row in route.movers),
+    }
+
+
+def _broker(db: Session, company_id: str) -> Company:
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    if company.company_type != "broker":
+        raise HTTPException(status_code=409, detail="This company is not a broker")
+    return company
+
+
+def _routes(db: Session, company_id: str) -> list[BrokerRoute]:
+    return db.query(BrokerRoute).filter(BrokerRoute.broker_company_id == company_id).order_by(BrokerRoute.sort_order).all()
+
+
+@router.get("/{company_id}/broker-routes")
+def broker_routes(company_id: str, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _broker(db, company_id)
+    return [_route_dict(route) for route in _routes(db, company_id)]
+
+
+@router.put("/{company_id}/broker-routes")
+def save_broker_routes(company_id: str, body: BrokerRoutesInput, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Saves the broker's list: removed areas are deleted, the others change only where they differ."""
+    _broker(db, company_id)
+    wanted_movers = {mover_id for route in body.routes for mover_id in route.mover_ids}
+    movers = {mover_id for (mover_id,) in db.query(Company.id).filter(Company.id.in_(wanted_movers), Company.company_type == "mover")}
+    if wanted_movers - movers:
+        raise HTTPException(status_code=400, detail="Choose movers from the mover companies")
+    existing = {route.id: route for route in _routes(db, company_id)}
+    if any(route.id and route.id not in existing for route in body.routes):
+        raise HTTPException(status_code=409, detail="The areas changed meanwhile: reload and try again")
+    kept = {route.id for route in body.routes if route.id}
+    for route_id, route in existing.items():
+        if route_id not in kept:
+            db.delete(route)
+    for order, item in enumerate(body.routes):
+        route = existing.get(item.id) or BrokerRoute(broker_company_id=company_id)
+        if not item.id:
+            db.add(route)
+        route.move_type = item.move_type
+        route.sort_order = order
+        areas = {(area.state, zip_code) for area in item.areas for zip_code in (area.zip_codes or [""])}
+        route.areas[:] = [row for row in route.areas if (row.state, row.zip_code or "") in areas]
+        have = {(row.state, row.zip_code or "") for row in route.areas}
+        route.areas.extend(BrokerRouteArea(state=state, zip_code=zip_code) for state, zip_code in sorted(areas - have))
+        mover_ids = set(item.mover_ids)
+        route.movers[:] = [row for row in route.movers if row.mover_company_id in mover_ids]
+        have_movers = {row.mover_company_id for row in route.movers}
+        route.movers.extend(BrokerRouteMover(mover_company_id=mover_id) for mover_id in sorted(mover_ids - have_movers))
+    db.commit()
+    return [_route_dict(route) for route in _routes(db, company_id)]

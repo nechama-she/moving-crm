@@ -56,6 +56,13 @@ def migrate() -> None:
                            "https://d2m0y6bhjo68uz.cloudfront.net"):
                 connection.execute(text("INSERT INTO customer_page_embed_sites (origin) VALUES (:origin) ON CONFLICT DO NOTHING"),
                                    {"origin": origin})
+    # Mover or broker on each company (every existing company is a mover), and the broker areas tables. Remove after a
+    # deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'companies', 'company_type', "VARCHAR(10) NOT NULL DEFAULT 'mover'")
+        from models import BrokerRoute, BrokerRouteArea, BrokerRouteMover
+        for model in (BrokerRoute, BrokerRouteArea, BrokerRouteMover):
+            model.__table__.create(connection, checkfirst=True)
 
 
 if __name__ == "__main__":
