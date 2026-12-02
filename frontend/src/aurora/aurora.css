@@ -69,7 +69,7 @@
 /* A count of things waiting on the user, such as Requested meetings */
 .aur-nav-count { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; box-sizing: border-box; display: inline-grid; place-items: center; border-radius: 999px; background: #d92d20; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
 .aur-shell.is-collapsed .aur-nav-link { position: relative; }
-.aur-shell.is-collapsed .aur-nav-count { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; }
+.aur-shell.is-collapsed .aur-nav-link .aur-nav-count { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; }
 .aur-sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--aur-line); }
 .aur-look-switch { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 1px dashed var(--aur-line-strong); border-radius: 10px; background: transparent; color: var(--aur-ink-2); font-size: 12px; font-weight: 600; cursor: pointer; }
 .aur-look-switch:hover { border-color: var(--aur-accent); color: var(--aur-accent-ink); }
@@ -147,6 +147,7 @@
 .aur-tab { height: 40px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--aur-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
 .aur-tab:hover { color: var(--aur-ink); }
 .aur-tab.is-active { color: var(--aur-ink); border-bottom-color: var(--aur-accent); }
+.aur-tab-count { margin-left: 6px; vertical-align: 1px; }
 .aur-tab-more select { height: 32px; border: 0; background: transparent; color: var(--aur-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
 .aur-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; }
 .aur-searchbox { flex: 1 1 260px; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border: 1px solid var(--aur-line); border-radius: 10px; color: var(--aur-muted); background: var(--aur-surface); }
@@ -257,7 +258,7 @@
   .aur-scrim { display: block; position: fixed; inset: 0; z-index: 1400; border: 0; background: rgba(14, 21, 48, 0.4); }
   .aur-collapse { display: none; }
   .aur-shell.is-collapsed :is(.aur-brand-text, .aur-search span, .aur-search kbd, .aur-nav-link span, .aur-nav-heading, .aur-look-switch span, .aur-user-text, .aur-text-btn span) { display: revert; }
-  .aur-shell.is-collapsed .aur-nav-count { position: static; min-width: 20px; height: 20px; padding: 0 6px; font-size: 11px; }
+  .aur-shell.is-collapsed .aur-nav-link .aur-nav-count { position: static; min-width: 20px; height: 20px; padding: 0 6px; font-size: 11px; }
   .aur-page { padding: 16px; }
   .aur-leads-body.has-panel { grid-template-columns: minmax(0, 1fr); }
   .aur-table-wrap { max-height: none; }
@@ -852,25 +853,29 @@ html.aur-dark .aur-funnel-fill { background: linear-gradient(180deg, #6C95FF, #2
 .aur-leads .aur-page-head { align-items: flex-start; }
 .aur-leads .aur-page-head .aur-month { margin-top: 18px; }
 
-/* Leads list on phones: one card per lead (name and stage, route and quote, move date, created and owner)
-   instead of a table that scrolls sideways */
+/* Leads list: a table while every column fits the list's box, else one card per lead (name and stage, route and
+   quote, move date, created and owner). AuroraLeads measures it (is-cards), so it never scrolls sideways. In the table,
+   a long route or company name wraps onto another line. */
+.aur-leads .aur-table { min-width: 0; }
+.aur-leads .aur-route { white-space: normal; flex-wrap: wrap; row-gap: 2px; }
+.aur-leads .aur-person-text small { white-space: normal; }
+.aur-leads .aur-table-wrap.is-cards .aur-table thead { display: none; }
+.aur-leads .aur-table-wrap.is-cards :is(.aur-table, tbody) { display: block; }
+.aur-leads .aur-table-wrap.is-cards .aur-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "who who stage" "route route quote" "move created owner"; align-items: center; gap: 8px 10px; padding: 12px 14px; border-bottom: 1px solid var(--aur-line-soft); }
+.aur-leads .aur-table-wrap.is-cards .aur-table tbody tr.is-selected { background: var(--aur-accent-wash); box-shadow: inset 3px 0 0 var(--aur-accent); }
+.aur-leads .aur-table-wrap.is-cards .aur-table td { display: block; min-width: 0; padding: 0; border: 0; background: transparent !important; box-shadow: none !important; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(1) { grid-area: who; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(2) { grid-area: stage; justify-self: end; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(3) { grid-area: route; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(4) { grid-area: move; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(4) > * { display: inline; margin-right: 6px; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(5) { grid-area: quote; justify-self: end; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(6) { grid-area: owner; justify-self: end; }
+.aur-leads .aur-table-wrap.is-cards .aur-table td:nth-child(7) { grid-area: created; justify-self: end; font-size: 12px; }
+.aur-leads .aur-table-wrap.is-cards .aur-person { min-width: 0; }
+
+/* Leads filters on phones; the work queue's side padding */
 @media (max-width: 700px) {
-  .aur-leads .aur-table { min-width: 0; }
-  .aur-leads .aur-table thead { display: none; }
-  .aur-leads .aur-table, .aur-leads .aur-table tbody { display: block; }
-  .aur-leads .aur-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "who who stage" "route route quote" "move created owner"; align-items: center; gap: 8px 10px; padding: 12px 14px; border-bottom: 1px solid var(--aur-line-soft); }
-  .aur-leads .aur-table tbody tr.is-selected { background: var(--aur-accent-wash); box-shadow: inset 3px 0 0 var(--aur-accent); }
-  .aur-leads .aur-table td { display: block; min-width: 0; padding: 0; border: 0; background: transparent !important; box-shadow: none !important; }
-  .aur-leads .aur-table td:nth-child(1) { grid-area: who; }
-  .aur-leads .aur-table td:nth-child(2) { grid-area: stage; justify-self: end; }
-  .aur-leads .aur-table td:nth-child(3) { grid-area: route; }
-  .aur-leads .aur-table td:nth-child(4) { grid-area: move; }
-  .aur-leads .aur-table td:nth-child(4) > * { display: inline; margin-right: 6px; }
-  .aur-leads .aur-table td:nth-child(5) { grid-area: quote; justify-self: end; }
-  .aur-leads .aur-table td:nth-child(6) { grid-area: owner; justify-self: end; }
-  .aur-leads .aur-table td:nth-child(7) { grid-area: created; justify-self: end; font-size: 12px; }
-  .aur-leads .aur-person { min-width: 0; }
-  .aur-leads .aur-route { white-space: normal; flex-wrap: wrap; }
   .aur-leads .aur-filters .aur-searchbox { flex: 1 1 100%; }
   .aur-leads .aur-filters .aur-select { flex: 1 1 140px; max-width: none; }
   /* Work queue: less side padding, so the cards get the width */

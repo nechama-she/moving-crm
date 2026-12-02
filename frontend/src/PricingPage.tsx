@@ -19,19 +19,23 @@ import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
 import { calculateDiscounts, type Discount as CustomDiscount } from './pricingDiscounts';
 
+// The new book form's company choice for a default book.
+const DEFAULT_BOOK = "default";
+
 type PlanSummary = {
   id: string; company_id: string; company_name: string; name: string; pickup_regions: string; pickup_areas?: PickupArea[];
   fuel_percent: number | null; admin_fee: number | null; out_of_area_miles: number | null; out_of_area_fee: number | null; price_valid_days: number; rate_count: number; rule_count: number;
   service_count: number; updated_at: string;
-  // The default book: new books start with its values, and others can copy them.
-  master?: boolean;
+  // A default book (such as "Default North East"): new books can start as a copy of it. No company, prices no job.
+  is_default?: boolean;
   // An earlier version, kept by the jobs priced or signed with it: when it was replaced, and by which book.
   retired_at?: string; replaced_by_id?: string;
 };
-// The cards "Copy from default" can copy (pricing_books.PARTS); all but the transportation rates are checked to start
-// with. Pickup areas are each book's own and are never copied.
+// The cards "Copy from another book" can copy (pricing_books.PARTS); all but the transportation rates and the pickup
+// areas are checked to start with.
 const COPY_CARDS: { part: string; label: string; picked: boolean }[] = [
   { part: "details", label: "Price validity, fuel and admin fee", picked: true },
+  { part: "pickup", label: "Pickup areas", picked: false },
   { part: "local", label: "Local pricing", picked: true },
   { part: "rates", label: "Transportation rates", picked: false },
   { part: "extraStops", label: "Additional stop pricing", picked: true },
@@ -205,14 +209,15 @@ export default function PricingPage() {
   const calculationId = useRef(0);
   const priceSaveRunning = useRef(false);
   const [error, setError] = useState("");
-  // A new pricing book: its company and area name, open while being added.
-  const [newBook, setNewBook] = useState<{ company_id: string; name: string } | null>(null);
+  // A new pricing book, open while being added: its company (DEFAULT_BOOK for a default book), its name, and the book it
+  // starts as a full copy of.
+  const [newBook, setNewBook] = useState<{ company_id: string; name: string; source_id: string } | null>(null);
   const [bookCompanies, setBookCompanies] = useState<{ id: string; name: string }[]>([]);
   const [bookBusy, setBookBusy] = useState(false);
   // A book of no company, like the default book, shows only its name.
   const bookLabel = (row: PlanSummary) => row.company_id ? `${row.company_name} — ${row.name}` : row.name;
   async function startNewBook() {
-    setNewBook({ company_id: "", name: "" });
+    setNewBook({ company_id: "", name: "", source_id: plans.find(value => value.is_default)?.id || plans[0]?.id || "" });
     await loadCompanies();
   }
   async function loadCompanies() {
@@ -229,31 +234,34 @@ export default function PricingPage() {
     setBookBusy(true); setError("");
     try {
       const response = await fetch(`${API_BASE}/api/pricing`, {
-        method: "POST", headers: { ...authHeaders(token), "Content-Type": "application/json" }, body: JSON.stringify(newBook) });
+        method: "POST", headers: { ...authHeaders(token), "Content-Type": "application/json" }, body: JSON.stringify({
+          company_id: newBook.company_id === DEFAULT_BOOK ? "" : newBook.company_id, is_default: newBook.company_id === DEFAULT_BOOK,
+          name: newBook.name, source_id: newBook.source_id }) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(formatApiError(body, "Failed to add the pricing book"));
       const row = body as PlanSummary;
-      setPlans(current => [...current, row].sort((a, b) => Number(!!b.master) - Number(!!a.master) || a.company_name.localeCompare(b.company_name)));
+      setPlans(current => [...current, row].sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default) || a.company_name.localeCompare(b.company_name)));
       setSelectedId(row.id);
       setNewBook(null);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Failed to add the pricing book"); }
     finally { setBookBusy(false); }
   }
-  // Copying from the default book into a book: the page shows the default book, with the cards to copy checked.
+  // Copying from another book (a default or any company's) into a book: the page shows the book to copy from, with the
+  // cards to copy checked.
   const [copyChoice, setCopyChoice] = useState<{ planId: string; parts: string[] } | null>(null);
-  async function copyMaster(row: PlanSummary, parts: string[]) {
+  async function copyFrom(row: PlanSummary, source: PlanSummary, parts: string[]) {
     const labels = COPY_CARDS.filter(card => parts.includes(card.part)).map(card => card.label).join(", ");
-    if (!window.confirm(`Replace these cards of ${bookLabel(row)} with the default book's: ${labels}? Its other cards, name, company and pickup areas stay. This cannot be undone.`)) return;
+    if (!window.confirm(`Replace these cards of ${bookLabel(row)} with ${bookLabel(source)}'s: ${labels}? Its other cards, name and company stay. This cannot be undone.`)) return;
     setBookBusy(true); setError("");
     try {
-      const response = await fetch(`${API_BASE}/api/pricing/${encodeURIComponent(row.id)}/copy-master`, {
-        method: "POST", headers: { ...authHeaders(token), "Content-Type": "application/json" }, body: JSON.stringify({ parts }) });
+      const response = await fetch(`${API_BASE}/api/pricing/${encodeURIComponent(row.id)}/copy-from`, {
+        method: "POST", headers: { ...authHeaders(token), "Content-Type": "application/json" }, body: JSON.stringify({ source_id: source.id, parts }) });
       const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(formatApiError(body, "Failed to copy the default book"));
+      if (!response.ok) throw new Error(formatApiError(body, "Failed to copy the cards"));
       setPlans(current => current.map(value => value.id === row.id ? body as PlanSummary : value));
       setCopyChoice(null);
       setSelectedId((body as PlanSummary).id || row.id);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Failed to copy the default book"); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Failed to copy the cards"); }
     finally { setBookBusy(false); }
   }
   // A save into a book that jobs keep (signed, or within its valid days) is saved as a new version, which the response
@@ -278,10 +286,10 @@ export default function PricingPage() {
     finally { setBookBusy(false); }
   }
   const selectedBook = plans.find(value => value.id === selectedId);
-  const copying = copyChoice && selectedBook?.master ? copyChoice : null;
+  // While copying, the selected book is the one copied from; choosing the book copied into leaves the copy.
+  const copying = copyChoice && selectedBook && selectedBook.id !== copyChoice.planId ? copyChoice : null;
   const copyTarget = copying ? plans.find(value => value.id === copying.planId) : undefined;
-  // Choosing another book leaves the copy.
-  useEffect(() => { if (copyChoice && !selectedBook?.master) setCopyChoice(null); }, [copyChoice, selectedBook]);
+  useEffect(() => { if (copyChoice && (!selectedBook || selectedBook.id === copyChoice.planId)) setCopyChoice(null); }, [copyChoice, selectedBook]);
   function pickFor(part: string) {
     if (!copying) return undefined;
     return { checked: copying.parts.includes(part), onChange: (on: boolean) => setCopyChoice({ ...copying, parts: on ? [...copying.parts, part] : copying.parts.filter(value => value !== part) }) };
@@ -882,7 +890,12 @@ export default function PricingPage() {
         </div>
         {user?.role === "admin" && !retired && !jobContext && selectedBook && !copying ? (
           <div className="pricing-book-actions">
-            {plans.some(value => value.master) && !selectedBook.master && <button type="button" className="slds-button secondary" disabled={bookBusy} onClick={() => { setCopyChoice({ planId: selectedBook.id, parts: COPY_CARDS.filter(card => card.picked).map(card => card.part) }); setSelectedId(plans.find(value => value.master)?.id || selectedBook.id); }}>Copy from default</button>}
+            {plans.length > 1 && <button type="button" className="slds-button secondary" disabled={bookBusy} onClick={() => {
+              const source = plans.find(value => value.is_default && value.id !== selectedBook.id) || plans.find(value => value.id !== selectedBook.id);
+              if (!source) return;
+              setCopyChoice({ planId: selectedBook.id, parts: COPY_CARDS.filter(card => card.picked).map(card => card.part) });
+              setSelectedId(source.id);
+            }}>Copy from another book</button>}
             <button type="button" className="slds-button secondary pricing-delete-book" disabled={bookBusy} onClick={() => void deleteBook(selectedBook)}>Delete</button>
           </div>
         ) : null}
@@ -906,14 +919,21 @@ export default function PricingPage() {
               <label>Company
                 <select value={newBook.company_id} disabled={bookBusy} onChange={event => setNewBook({ ...newBook, company_id: event.target.value })}>
                   <option value="">Select a company</option>
+                  <option value={DEFAULT_BOOK}>Default book (no company)</option>
                   {bookCompanies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
                 </select>
               </label>
-              <label>Area name
-                <input value={newBook.name} maxLength={255} disabled={bookBusy} placeholder="e.g. MD, VA, DC" onChange={event => setNewBook({ ...newBook, name: event.target.value })} />
+              <label>{newBook.company_id === DEFAULT_BOOK ? "Name" : "Area name"}
+                <input value={newBook.name} maxLength={255} disabled={bookBusy} placeholder={newBook.company_id === DEFAULT_BOOK ? "e.g. Default North East" : "e.g. MD, VA, DC"} onChange={event => setNewBook({ ...newBook, name: event.target.value })} />
+              </label>
+              <label>Start as a copy of
+                <select value={newBook.source_id} disabled={bookBusy} onChange={event => setNewBook({ ...newBook, source_id: event.target.value })}>
+                  <option value="">Select a pricing book</option>
+                  {plans.map(row => <option key={row.id} value={row.id}>{bookLabel(row)}</option>)}
+                </select>
               </label>
               <div className="pricing-actions">
-                <button type="submit" className="slds-button primary" disabled={bookBusy || !newBook.company_id || !newBook.name.trim()}>{bookBusy ? "Adding…" : "Add pricing book"}</button>
+                <button type="submit" className="slds-button primary" disabled={bookBusy || !newBook.company_id || !newBook.name.trim() || !newBook.source_id}>{bookBusy ? "Adding…" : "Add pricing book"}</button>
                 <button type="button" className="slds-button secondary" disabled={bookBusy} onClick={() => setNewBook(null)}>Cancel</button>
               </div>
             </form>
@@ -924,11 +944,16 @@ export default function PricingPage() {
           {copying && copyTarget ? (
             <section className="pricing-card pricing-copy-banner">
               <div>
-                <strong>{`Copy from the default book into ${bookLabel(copyTarget)}`}</strong>
-                <span>Check the cards to copy, on both Local and Long Distance. The other cards and the pickup areas of the book stay as they are.</span>
+                <strong>{`Copy into ${bookLabel(copyTarget)}`}</strong>
+                <label>Copy from
+                  <select value={selectedId} disabled={bookBusy} onChange={event => setSelectedId(event.target.value)}>
+                    {plans.filter(row => row.id !== copyTarget.id).map(row => <option key={row.id} value={row.id}>{bookLabel(row)}</option>)}
+                  </select>
+                </label>
+                <span>Check the cards to copy, on both Local and Long Distance. The other cards of the book stay as they are.</span>
               </div>
               <div className="pricing-actions">
-                <button type="button" className="slds-button primary" disabled={bookBusy || !copying.parts.length} onClick={() => void copyMaster(copyTarget, copying.parts)}>{bookBusy ? "Copying…" : `Copy ${copying.parts.length} ${copying.parts.length === 1 ? "card" : "cards"}`}</button>
+                <button type="button" className="slds-button primary" disabled={bookBusy || !copying.parts.length} onClick={() => selectedBook && void copyFrom(copyTarget, selectedBook, copying.parts)}>{bookBusy ? "Copying…" : `Copy ${copying.parts.length} ${copying.parts.length === 1 ? "card" : "cards"}`}</button>
                 <button type="button" className="slds-button secondary" disabled={bookBusy} onClick={() => { setCopyChoice(null); setSelectedId(copyTarget.id); }}>Cancel</button>
               </div>
             </section>
@@ -973,8 +998,7 @@ export default function PricingPage() {
                     </select>
                   ) : <span className="eyebrow">{active.company_id ? active.company_name : "No company"}</span>}
                   {editing ? <input className="pricing-title-input" value={active.name} onChange={(e) => patchDraft({ name: e.target.value })} /> : <h2>{active.name}</h2>}
-                  {/* The default book has no pickup areas: it prices no job, and books copy its values without them. */}
-                  {!selectedBook?.master && <p>{active.pickup_regions || "Pickup coverage is described in the rules below."}</p>}
+                  <p>{active.pickup_regions || "Pickup coverage is described in the rules below."}</p>
                 </div>
                 {user?.role === "admin" && !retired && active && pricingMode === "long-distance" ? (
           <div className="pricing-actions">
@@ -999,9 +1023,9 @@ export default function PricingPage() {
                 </div>
               </section>
 
-              {!selectedBook?.master && <PricingSection title="Pickup areas" count={active.pickup_areas?.length || 0} open={openSections.pickup} toggle={() => setOpenSections(s => ({ ...s, pickup: !s.pickup }))} onDoubleClick={() => startServiceEdit('pickup')} actions={serviceEditActions('pickup')}>
+              <PricingSection title="Pickup areas" pick={pickFor("pickup")} count={active.pickup_areas?.length || 0} open={openSections.pickup} toggle={() => setOpenSections(s => ({ ...s, pickup: !s.pickup }))} onDoubleClick={() => startServiceEdit('pickup')} actions={serviceEditActions('pickup')}>
                 <PickupAreasCard areas={active.pickup_areas || []} editing={editingSection('pickup')} onChange={pickup_areas => patchDraft({ pickup_areas })} />
-              </PricingSection>}
+              </PricingSection>
 
               {/* Shown only when pricing a job opened from a lead. */}
               <section className="pricing-card pricing-calculator" hidden>
@@ -1382,7 +1406,7 @@ function DiscountRow({
 }
 
 type CopyPickState = { checked: boolean; onChange: (on: boolean) => void };
-// While copying from the default book: whether to copy this card.
+// While copying from another book: whether to copy this card.
 function CopyPick({ label, pick }: { label: string; pick?: CopyPickState }) {
   return pick ? <label className="pricing-copy-pick"><input type="checkbox" checked={pick.checked} onChange={event => pick.onChange(event.target.checked)} />{`Copy ${label}`}</label> : null;
 }

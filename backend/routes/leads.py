@@ -931,35 +931,6 @@ def _smartmoving_provider_key() -> str:
     return _clean_optional_text(get_ssm_cached("/meta-webhook/SMARTMOVING_PROVIDER_KEY"))
 
 
-def _lookup_sender_id(lead: Lead) -> str | None:
-    """Try to find a matching sender_id from DynamoDB sender_info table."""
-    from boto3.dynamodb.conditions import Attr
-    from db import sender_info_table
-
-    filters = []
-    if lead.phone:
-        filters.append(Attr("phone").eq(lead.phone))
-    if lead.email:
-        filters.append(Attr("email").eq(lead.email))
-    if lead.full_name:
-        filters.append(Attr("name").eq(lead.full_name))
-
-    if not filters:
-        return None
-
-    try:
-        combined = filters[0]
-        for f in filters[1:]:
-            combined = combined & f
-        resp = sender_info_table.scan(FilterExpression=combined)
-        items = resp.get("Items", [])
-        if items:
-            return items[0].get("sender_id")
-    except Exception as e:
-        logger.warning("sender_info lookup failed for lead %s: %s", lead.id, e)
-    return None
-
-
 def _ensure_not_dispatch_write(user: User) -> None:
     if user.role in ("dispatch", "foreman"):
         raise HTTPException(status_code=403, detail=f"{user.role.title()} users are read-only")
@@ -1541,7 +1512,8 @@ def get_leads(
     elif user.role == "foreman":
         # Same rule as the lead page: foremen only see leads with a job assigned to them.
         query = query.filter(
-            db.query(LeadJob.id).filter(LeadJob.lead_id == Lead.id, LeadJob.foreman_id == user.id).exists()
+            # Correlated to the lead only, as in _company_or_calendar_leads.
+            db.query(LeadJob.id).filter(LeadJob.lead_id == Lead.id, LeadJob.foreman_id == user.id).correlate(Lead).exists()
         )
     # admin sees all leads for their companies
 
@@ -1574,7 +1546,8 @@ def get_leads(
             # Any id, pasted whole: the lead's, its Facebook id, or one of its jobs' (each indexed).
             | (Lead.id == search.strip())
             | (Lead.facebook_user_id == search.strip())
-            | Lead.id.in_(db.query(LeadJob.lead_id).filter(LeadJob.id == search.strip()))
+            # Standalone (correlate(None)): the visibility filter of dispatch and foremen also reads lead_jobs.
+            | Lead.id.in_(db.query(LeadJob.lead_id).filter(LeadJob.id == search.strip()).correlate(None))
         )
 
     from lead_overview import overview
@@ -1714,15 +1687,6 @@ def delete_lead_by_smartmoving(
 @router.get("/leads/{lead_id}")
 def get_lead(lead_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     lead = _get_visible_lead_or_404(lead_id, user, db, with_contacts=True)
-
-    # If facebook_user_id is missing, try to find it from sender_info
-    if user.role != "foreman" and not lead.facebook_user_id:
-        sender_id = _lookup_sender_id(lead)
-        if sender_id:
-            lead.facebook_user_id = sender_id
-            db.commit()
-            logger.info("Matched sender_id %s for lead %s", sender_id, lead.id)
-
     result = lead.to_dict()
     result['contacts'] = [row.to_dict() for row in lead.contacts]
     result['has_customer_page'] = db.query(PublicMoveAccess.id).filter(PublicMoveAccess.lead_id == lead.id).first() is not None
@@ -2257,9 +2221,11 @@ JOB_STOPS_SETTING_PREFIX = "lead_job_stops:"
 
 
 def new_lead_count(user: User, db: Session) -> int:
-    """The leads in stage New that the Leads list shows this admin: the number on the side menu's Leads."""
+    """The leads in stage New, unassigned or assigned to this admin, among the ones the Leads list shows them: the
+    number on the side menu's Leads."""
     visibility = or_(_company_or_calendar_leads(user, _get_user_company_ids(user, db)), Lead.company_id.is_(None))
-    return db.query(func.count(Lead.id)).filter(visibility, Lead.status == "new").scalar()
+    return db.query(func.count(Lead.id)).filter(
+        visibility, Lead.status == "new", or_(Lead.assigned_to.is_(None), Lead.assigned_to == user.id)).scalar()
 
 
 def _company_or_calendar_leads(user: User, company_ids: list[str]):
@@ -2268,8 +2234,10 @@ def _company_or_calendar_leads(user: User, company_ids: list[str]):
     if user.role not in ("dispatch", "foreman"):
         return Lead.company_id.in_(company_ids)
     from sqlalchemy import exists
+    # Correlated to the lead only: a query that also joins lead_jobs (the list's booked-value summary) keeps this its own.
     on_calendar = Lead.status.in_(DISPATCH_STATUSES) & exists().where(
-        LeadJob.lead_id == Lead.id, func.coalesce(LeadJob.dispatch_company_id, LeadJob.company_id).in_(company_ids))
+        LeadJob.lead_id == Lead.id, func.coalesce(LeadJob.dispatch_company_id, LeadJob.company_id).in_(company_ids)
+    ).correlate(Lead)
     return or_(Lead.company_id.in_(company_ids), on_calendar)
 
 
@@ -5263,6 +5231,10 @@ def _send_rep_assignment_sms(lead: Lead, db: Session) -> None:
     company = db.query(Company).filter(Company.id == lead.company_id).first()
     if not rep or not company:
         return
+    # Only a sales rep's clients get it, as from SmartMoving (meta-webhook): an admin taking a lead sends nothing.
+    if rep.role != "sales_rep":
+        logger.info("Rep-assignment SMS skipped for lead %s: %s is not a sales rep", lead.id, rep.id)
+        return
 
     template = get_company_template(db, company.id, "rep_assignment_sms")
     first_name = lead.full_name.split()[0] if (lead.full_name or "").strip() else ""
@@ -5438,6 +5410,21 @@ def create_lead(
     db: Session = Depends(get_db),
 ):
     return _create_lead(body, x_api_secret, db)
+
+
+@router.post("/leads/with-customer-page")
+def create_lead_with_customer_page(
+    body: NewLead,
+    x_api_secret: str = Header(...),
+    db: Session = Depends(get_db),
+):
+    """Creates the lead exactly as POST /leads does, and also returns its customer page link (customer_page_url): the
+    one it has, else made now, as the Estimate button makes it; empty while the page can't open."""
+    result = _create_lead(body, x_api_secret, db)
+    from template_fields import customer_page_link
+    link = customer_page_link(db, db.get(Lead, result["lead_id"]))
+    db.commit()
+    return {**result, "customer_page_url": link}
 
 
 def _hydrate_new_lead_from_smartmoving(body: NewLead) -> NewLead:

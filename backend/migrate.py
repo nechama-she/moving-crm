@@ -36,6 +36,15 @@ def migrate() -> None:
             "(2, 'Estimate sent - unlikely to book'), (3, 'Contacted - estimate not yet sent'), "
             "(4, 'Online estimate - no calls'), (5, 'Home for sale - awaiting contract'), (6, 'Unqualified lead') "
             "ON CONFLICT (number) DO NOTHING"))
+    # Default pricing books: a yes/no on each book, yes for the one default book there was. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'pricing_plans', 'is_default', "BOOLEAN NOT NULL DEFAULT FALSE")
+        connection.execute(text("UPDATE pricing_plans SET is_default = TRUE WHERE source_key = 'master'"))
+    # Once, to start fresh: every lead in stage New becomes Contacted. Remove right after a deploy ran it, or the next
+    # deploy turns that day's new leads into Contacted too.
+    with engine.begin() as connection:
+        moved = connection.execute(text("UPDATE leads SET status = 'contacted' WHERE status = 'new'")).rowcount
+        logger.info("Leads moved from New to Contacted: %s", moved)
 
 
 if __name__ == "__main__":

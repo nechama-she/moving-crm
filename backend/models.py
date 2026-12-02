@@ -1263,6 +1263,8 @@ class PricingPlan(Base):
     item_materials = Column(Text, nullable=True)
     item_selectors = Column(Text, nullable=True)
     active = Column(Boolean, nullable=False, default=True)
+    # A default book (such as "Default North East"): new books start as a copy of one; no company, never prices a job.
+    is_default = Column(Boolean, nullable=False, default=False, server_default='false')
     # An earlier version of a book: saving a book that jobs still keep (signed, or within its valid days) leaves those
     # jobs this version, unchanged, and saves the edit as a new version that replaces it for everything else.
     retired_at = Column(DateTime)

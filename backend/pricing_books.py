@@ -1,13 +1,13 @@
-"""The master pricing book, and copying a book's values into another.
+"""Copying a pricing book's values into another, a whole book or some of its cards.
 
-The master holds the default values new books start with. It belongs to no company and is inactive, so it never prices
-a job; it is edited on the Pricing page like any other book.
+Default books (is_default, such as "Default North East") hold the values new books start from. They belong to no company
+and are inactive, so they never price a job; they are edited on the Pricing page like any other book, pickup areas
+included.
 """
 from uuid import uuid4
 
 from sqlalchemy import and_, not_, text
 
-MASTER_KEY = 'master'
 PACKING_RATES = ('full', 'partial', 'unpacking')
 
 
@@ -43,8 +43,6 @@ PARTS = {
     'services': {'tables': ('pricing_services', 'pricing_rules'), 'rows': lambda table: not_(_discounts(table)) if 'category' in table.c else None},
     'local': {'local': True},
 }
-# A new book starts with all of them but the pickup areas, which are its own.
-NEW_BOOK_PARTS = tuple(part for part in PARTS if part != 'pickup')
 
 
 def book_tables():
@@ -74,7 +72,7 @@ def _ensure_packing(connection, packing, target_id):
         connection.execute(packing.insert(), {'plan_id': target_id})
 
 
-def copy_book(connection, source_id, target_id, parts=NEW_BOOK_PARTS):
+def copy_book(connection, source_id, target_id, parts=tuple(PARTS)):
     """Replaces the target book's cards named in parts with a copy of the source's; its other cards stay."""
     unknown = set(parts) - set(PARTS)
     if unknown:
@@ -184,6 +182,3 @@ def _new_version(db, plan):
     db.expire(version)
     return version
 
-
-def master_id(connection):
-    return connection.execute(text("SELECT id FROM pricing_plans WHERE source_key = :key"), {'key': MASTER_KEY}).scalar()

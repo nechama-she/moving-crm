@@ -42,12 +42,12 @@ def test_add_then_delete_a_pricing_book_with_its_rates():
     engine.dispose()
 
 
-def test_master_book_is_a_copy_of_east_and_new_books_start_from_it():
+def test_books_start_as_a_full_copy_of_any_book_and_copy_cards_from_any_book():
     from sqlalchemy import text
     from models import Base, Company, PricingPlan, PricingRate, PricingRule, PricingElevator, PricingElevatorTier, PricingPickupArea, AppSetting
     from routes import pricing
     from models import PricingPacking, PricingMaterial
-    from pricing_books import PARTS, NEW_BOOK_PARTS, copy_book
+    from pricing_books import PARTS, copy_book
     engine = create_engine('sqlite://')
     event.listen(engine, 'connect', lambda connection, _: connection.execute('PRAGMA foreign_keys=ON'))
     Base.metadata.create_all(engine)
@@ -73,7 +73,7 @@ def test_master_book_is_a_copy_of_east_and_new_books_start_from_it():
         db.commit()
         east = contents(db, 'east')
         # The default book: an exact copy of East, no company, inactive.
-        db.add(PricingPlan(id='master', company_id=None, company_name='Master', name='Default', source_key='master', active=False))
+        db.add(PricingPlan(id='master', company_id=None, company_name='Master', name='Default', source_key='master', active=False, is_default=True))
         db.commit()
         with engine.begin() as connection:
             copy_book(connection, 'east', 'master', tuple(PARTS))
@@ -81,30 +81,38 @@ def test_master_book_is_a_copy_of_east_and_new_books_start_from_it():
         master = db.get(PricingPlan, 'master')
         assert (float(master.fuel_percent), float(master.admin_fee), master.price_valid_days) == (13, 199, 10)
         assert contents(db, master.id) == east
-        # A new book starts with the master's values, without its pickup areas.
-        row = pricing.create_pricing_plan(pricing.NewPricingPlan(company_id='gorilla', name='South'), admin, db)
-        assert contents(db, row['id']) == (east[0], east[1], east[2], [], east[4])
+        # A new company book starts as a full copy of the default it picks, pickup areas included.
+        row = pricing.create_pricing_plan(pricing.NewPricingPlan(company_id='gorilla', name='South', source_id='master'), admin, db)
+        assert contents(db, row['id']) == east
         assert float(db.get(PricingPlan, row['id']).admin_fee) == 199
-        # Copying the master into an existing book replaces only the chosen cards; pickup areas are never copied.
+        assert (row['is_default'], db.get(PricingPlan, row['id']).active) == (False, True)
+        # A new default book from a company's book: no company, never prices a job, listed with the defaults.
+        midwest = pricing.create_pricing_plan(pricing.NewPricingPlan(is_default=True, name='Default Midwest', source_id='east'), admin, db)
+        book = db.get(PricingPlan, midwest['id'])
+        assert (book.company_id, book.is_default, book.active, contents(db, book.id)) == (None, True, False, east)
+        assert {plan['name'] for plan in pricing.list_pricing_plans(None, admin, db)[:2]} == {'Default', 'Default Midwest'}
+        with pytest.raises(HTTPException):
+            pricing.create_pricing_plan(pricing.NewPricingPlan(name='No company', source_id='east'), admin, db)
+        # Copying a book into an existing book replaces only the chosen cards.
         db.add(PricingPlan(id='old', company_id='gorilla', company_name='Gorilla Haulers', name='OLD', source_key='import:old', fuel_percent=5))
         db.flush()
         db.add_all([PricingRate(plan_id='old', destination='NY', band_label='0-500'), PricingPickupArea(plan_id='old', state='VA'),
                     PricingRule(plan_id='old', category='general', title='Crating', description='')])
         db.commit()
-        copy = lambda *parts: pricing.copy_master_into_plan('old', pricing.CopyMaster(parts=list(parts)), admin, db)
+        copy = lambda *parts: pricing.copy_into_plan('old', pricing.CopyFromBook(source_id='master', parts=list(parts)), admin, db)
         assert copy('discounts', 'elevator', 'local')['name'] == 'OLD'
         assert contents(db, 'old') == (['NY'], ['Crating', 'Military'], east[2], ['VA'], east[4])
         assert float(db.get(PricingPlan, 'old').fuel_percent) == 5
-        # As the page offers by default: every card but the transportation rates.
-        copy(*[part for part in NEW_BOOK_PARTS if part != 'rates'])
+        # As the page offers by default: every card but the transportation rates and the pickup areas.
+        copy(*[part for part in PARTS if part not in ('rates', 'pickup')])
         db.expire_all()
         assert contents(db, 'old') == (['NY'], ['Military'], east[2], ['VA'], east[4])
         assert float(db.get(PricingPlan, 'old').fuel_percent) == 13
-        for parts in (['pickup'], [], ['nothing']):
+        for parts in ([], ['nothing']):
             with pytest.raises((HTTPException, ValueError)):
                 copy(*parts)
         with pytest.raises(HTTPException):
-            pricing.copy_master_into_plan(master.id, pricing.CopyMaster(parts=['rates']), admin, db)
+            pricing.copy_into_plan(master.id, pricing.CopyFromBook(source_id=master.id, parts=['rates']), admin, db)
         # Packing rates and materials are separate cards of one table.
         db.add(PricingPacking(plan_id='master', full=2))
         db.flush()
@@ -117,6 +125,10 @@ def test_master_book_is_a_copy_of_east_and_new_books_start_from_it():
         copy('packing')
         db.expire_all()
         assert (float(db.get(PricingPacking, 'old').full), len(db.get(PricingPacking, 'old').materials)) == (2, 1)
+        # Pickup areas are a card like the others: copied only when picked.
+        copy('pickup')
+        db.expire_all()
+        assert contents(db, 'old')[3] == ['MD']
         # A book's name and company are edited with its details; None leaves it with no company.
         details = dict(fuel_percent=13, admin_fee=199, price_valid_days=10)
         db.add(Company(id='movers', name='Movers 95'))
