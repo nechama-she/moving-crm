@@ -159,6 +159,10 @@ function FollowupStatus({ attempt, leadId }: { attempt: FollowupAttempt; leadId:
   </div>;
 }
 
+// A row's rep for the rep filter on every tab: some rows leave it empty when the lead has no rep (or there is no lead),
+// which the filter calls "Unassigned".
+const repOf = (row: { rep?: string }) => row.rep || "Unassigned";
+
 export default function UnansweredMessagesPage() {
   const { token } = useAuth();
   // A Customer Activity notice opens this page with its event (?activity=): that tab, with the event's row marked.
@@ -947,28 +951,28 @@ export default function UnansweredMessagesPage() {
     };
   }, [queueTab, items, missedCalls, firstContactLeads, followupLeads, followupFilterOptions, directoryReps, directoryCompanies, repFilter, companyFilter, customerPageRows]);
   const filteredItems = useMemo(() => items.filter((row) =>
-    (!repFilter || row.rep === repFilter) &&
+    (!repFilter || repOf(row) === repFilter) &&
     (!companyFilter || row.company === companyFilter) &&
     (!platformFilter || row.channel === platformFilter)
   ), [items, repFilter, companyFilter, platformFilter]);
   const filteredMessageCount = counts[tab];
   const filteredMissedCalls = useMemo(() => missedCalls.filter((row) =>
-    (!repFilter || row.rep === repFilter) &&
+    (!repFilter || repOf(row) === repFilter) &&
     (!companyFilter || row.company === companyFilter) &&
     (!platformFilter || platformFilter === "calls")
   ), [missedCalls, repFilter, companyFilter, platformFilter]);
   const filteredCustomerPageRows = useMemo(() => customerPageRows.filter((row) =>
-    (!repFilter || row.rep === repFilter) && (!companyFilter || row.company === companyFilter)
+    (!repFilter || repOf(row) === repFilter) && (!companyFilter || row.company === companyFilter)
   ), [customerPageRows, repFilter, companyFilter]);
   // All rows for the cards, and those matching the filters for the tabs.
   const customerPageCounts = useMemo(() => countByState(customerPageRows), [customerPageRows]);
   const filteredCustomerPageCounts = useMemo(() => countByState(filteredCustomerPageRows), [filteredCustomerPageRows]);
   const filteredFirstContactLeads = useMemo(() => firstContactLeads.filter((row) =>
-    (!repFilter || row.rep === repFilter) &&
+    (!repFilter || repOf(row) === repFilter) &&
     (!companyFilter || row.company === companyFilter)
   ), [firstContactLeads, repFilter, companyFilter]);
   const filteredFollowupLeads = useMemo(() => followupLeads.filter((row) =>
-    (!repFilter || row.rep === repFilter) &&
+    (!repFilter || repOf(row) === repFilter) &&
     (!companyFilter || row.company === companyFilter)
   ), [followupLeads, repFilter, companyFilter]);
 
