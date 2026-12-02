@@ -4,6 +4,7 @@ Every deploy runs this. Each change here runs once: after a deploy has applied i
 pending a deploy does not touch the database.
 """
 import logging
+import os
 
 from sqlalchemy import text
 
@@ -45,6 +46,16 @@ def migrate() -> None:
     with engine.begin() as connection:
         moved = connection.execute(text("UPDATE leads SET status = 'contacted' WHERE status = 'new'")).rowcount
         logger.info("Leads moved from New to Contacted: %s", moved)
+    # The websites allowed to show the customer page in a frame, edited in Settings (customer_page_embed_sites). On dev
+    # it starts with the list the infra settings had, and the website that embeds it. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        from models import CustomerPageEmbedSite
+        CustomerPageEmbedSite.__table__.create(connection, checkfirst=True)
+        if os.getenv("ENVIRONMENT", "dev") == "dev":
+            for origin in ("http://127.0.0.1:4321", "http://localhost:4321", "https://d106rx0ot8ijyc.cloudfront.net",
+                           "https://d2m0y6bhjo68uz.cloudfront.net"):
+                connection.execute(text("INSERT INTO customer_page_embed_sites (origin) VALUES (:origin) ON CONFLICT DO NOTHING"),
+                                   {"origin": origin})
 
 
 if __name__ == "__main__":

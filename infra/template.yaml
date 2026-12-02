@@ -728,6 +728,24 @@ Resources:
             ReferrerPolicy: no-referrer
             Override: true
 
+  # Dev's customer page (/move/*): its frame-ancestors come from the API, which reads the websites in Settings >
+  # Customer page embedding (Override false keeps them); this fixed list only fills in a response without one.
+  CustomerPageEmbedHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Condition: IsDevEnvironment
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub moving-crm-customer-page-embed-${Environment}
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: !Sub "frame-ancestors 'self' ${PublicMoveEmbedOrigins}; object-src 'none'; base-uri 'self'"
+            Override: false
+          ContentTypeOptions:
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: no-referrer
+            Override: true
+
   CloudFrontDistribution:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -794,7 +812,7 @@ Resources:
             TargetOriginId: ApiOrigin
             ViewerProtocolPolicy: redirect-to-https
             AllowedMethods: [GET, HEAD, OPTIONS]
-            ResponseHeadersPolicyId: !Ref CustomerPageResponseHeaders
+            ResponseHeadersPolicyId: !If [IsDevEnvironment, !Ref CustomerPageEmbedHeaders, !Ref CustomerPageResponseHeaders]
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
             OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
           - PathPattern: /api/*

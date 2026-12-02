@@ -48,6 +48,7 @@ export default function SettingsPage() {
       entry("Automated Messenger/Instagram templates", "/settings/meta-templates", "The welcome message on Messenger or Instagram."),
       entry("Message templates", "/settings/message-templates", "Messages to pick from when texting a lead, per company."),
       entry("Ignored numbers", "/settings/ignored-call-numbers", "Exclude numbers from the sales work queue."),
+      entry("Customer page embedding", "/settings/embed-sites", "Websites allowed to show the customer page inside them."),
     ] : [] },
     { title: "My account", items: [
       entry("Change password", "/change-password", "Update your account password."),

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from auth import get_current_user, require_admin
 from database import get_db
-from models import AccessAuditLog, LeadPriority, User
+from models import AccessAuditLog, CustomerPageEmbedSite, LeadPriority, User
 
 router = APIRouter(prefix="/api", tags=["System"])
 
@@ -354,3 +354,39 @@ def get_access_logs_grouped(
         return {"group_by": group_by, "results": []}
         # Default or fallback
         return {"group_by": group_by, "results": []}
+
+
+# Websites allowed to show the customer page in a frame (Settings > Customer page embedding).
+class EmbedSiteBody(BaseModel):
+    # A website's address: https://site.com, or with a port; no path.
+    origin: str = Field(min_length=8, max_length=255)
+
+
+def _clean_origin(value: str) -> str:
+    import re
+    origin = value.strip().rstrip('/').lower()
+    if not re.fullmatch(r'https?://[a-z0-9.-]+(:[0-9]+)?', origin):
+        raise HTTPException(422, 'Enter a website address like https://site.com, without a path.')
+    return origin
+
+
+@router.get("/embed-sites")
+def list_embed_sites(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return [row.origin for row in db.query(CustomerPageEmbedSite).order_by(CustomerPageEmbedSite.origin)]
+
+
+@router.post("/embed-sites")
+def add_embed_site(body: EmbedSiteBody, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    origin = _clean_origin(body.origin)
+    if db.get(CustomerPageEmbedSite, origin):
+        raise HTTPException(409, f"{origin} is already on the list")
+    db.add(CustomerPageEmbedSite(origin=origin))
+    db.commit()
+    return {"origin": origin}
+
+
+@router.delete("/embed-sites")
+def delete_embed_site(origin: str, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    db.query(CustomerPageEmbedSite).filter(CustomerPageEmbedSite.origin == origin.strip().rstrip('/').lower()).delete()
+    db.commit()
+    return {"ok": True}

@@ -1141,6 +1141,15 @@ class Task(Base):
 # ---------------------------------------------------------------------------
 # Lead priorities: the numbers a lead's priority can be, each with what it means (Settings > Priorities)
 # ---------------------------------------------------------------------------
+class CustomerPageEmbedSite(Base):
+    """A website allowed to show the customer page in a frame (Settings > Customer page embedding), such as
+    https://site.com: the customer page's frame-ancestors (public_moves.embed_policy)."""
+    __tablename__ = "customer_page_embed_sites"
+
+    origin = Column(String(255), primary_key=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
 class LeadPriority(Base):
     __tablename__ = "lead_priorities"
 

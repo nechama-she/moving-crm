@@ -136,6 +136,14 @@ def set_move_page_cookie(response, access, token, expires_at, rep=False):
                             path=f'/move/{access.id}', secure=True, httponly=True, samesite='lax')
 
 
+def embed_policy(db) -> str:
+    """The customer page's Content-Security-Policy: framed only by itself and the websites in Settings > Customer page
+    embedding (customer_page_embed_sites). On prod CloudFront replaces it with its own fixed list."""
+    from models import CustomerPageEmbedSite
+    origins = ' '.join(origin for (origin,) in db.query(CustomerPageEmbedSite.origin).order_by(CustomerPageEmbedSite.origin))
+    return f"frame-ancestors 'self'{' ' + origins if origins else ''}; object-src 'none'; base-uri 'self'"
+
+
 @router.get('/move/s/{code}', include_in_schema=False)
 def open_short_link(code: str, db: Session = Depends(get_db)):
     """A short customer page link: on to the page's full link, while it opens."""
@@ -176,7 +184,7 @@ def initial_move_page(access_id: str, request: Request, db: Session = Depends(ge
                              'move': move_section('move', access, db, scoped_request)}
     return HTMLResponse(render(template, bootstrap), headers={
         'Cache-Control': 'no-store, private', 'Referrer-Policy': 'no-referrer',
-        'X-Content-Type-Options': 'nosniff', 'Vary': 'Cookie'})
+        'X-Content-Type-Options': 'nosniff', 'Vary': 'Cookie', 'Content-Security-Policy': embed_policy(db)})
 
 
 @router.post('/api/public-moves/{access_id}/realtime-token')
