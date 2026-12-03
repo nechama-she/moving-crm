@@ -202,6 +202,9 @@ class Company(Base):
     sender_email = Column(String(255))
     # "google": the sender mailbox is on Google Workspace and the CRM sends through its Gmail; empty: through SES.
     mail_provider = Column(String(20), nullable=False, default="", server_default="")
+    # The Google codes the company's Gmail is connected with (Google Cloud > Clients). The secret is never sent back.
+    gmail_client_id = Column(String(255))
+    gmail_client_secret = Column(String(255))
     facebook_page_id = Column(String(100), unique=True, index=True)
     aircall_number_id = Column(String(50))
     aircall_name = Column(String(255))
@@ -232,6 +235,8 @@ class Company(Base):
             "valuation_per_lb": float(self.valuation_per_lb) if self.valuation_per_lb is not None else None,
             "sender_email": self.sender_email or "",
             "mail_provider": self.mail_provider or "",
+            "gmail_client_id": self.gmail_client_id or "",
+            "has_gmail_client_secret": bool(self.gmail_client_secret),
             "facebook_page_id": self.facebook_page_id or "",
             "aircall_number_id": self.aircall_number_id or "",
             "aircall_name": self.aircall_name or "",

@@ -28,6 +28,8 @@ type Company = {
   is_default_company?: boolean;
   company_type?: string;
   mail_provider?: string;
+  gmail_client_id?: string;
+  has_gmail_client_secret?: boolean;
 };
 
 type CompanyForm = {
@@ -51,6 +53,10 @@ type CompanyForm = {
   timezone: string;
   company_type: string;
   mail_provider: string;
+  gmail_client_id: string;
+  // Typed to save a new one; the saved one is never shown.
+  gmail_client_secret: string;
+  has_gmail_client_secret: boolean;
 };
 
 const emptyForm: CompanyForm = {
@@ -74,6 +80,9 @@ const emptyForm: CompanyForm = {
   timezone: "America/New_York",
   company_type: "mover",
   mail_provider: "",
+  gmail_client_id: "",
+  gmail_client_secret: "",
+  has_gmail_client_secret: false,
 };
 
 export default function CompaniesPage() {
@@ -168,6 +177,9 @@ export default function CompaniesPage() {
       timezone: company.timezone || "America/New_York",
       company_type: company.company_type || "mover",
       mail_provider: company.mail_provider || "",
+      gmail_client_id: company.gmail_client_id || "",
+      gmail_client_secret: "",
+      has_gmail_client_secret: !!company.has_gmail_client_secret,
     });
     setRoutes([]);
     setError("");
@@ -207,6 +219,8 @@ export default function CompaniesPage() {
         timezone: form.timezone.trim() || "America/New_York",
         company_type: form.company_type,
         mail_provider: form.mail_provider,
+        gmail_client_id: form.gmail_client_id.trim(),
+        gmail_client_secret: form.gmail_client_secret.trim(),
       };
 
       const url = editingId ? `${API_BASE}/api/companies/${editingId}` : `${API_BASE}/api/companies`;
@@ -511,6 +525,17 @@ export default function CompaniesPage() {
                   </select>
                   <small>Google: the CRM's emails to customers go out from this Gmail and show in its Sent folder.</small>
                 </label>
+                {form.mail_provider === "google" ? <>
+                  <label className="companies-field">
+                    Google Client ID
+                    <input value={form.gmail_client_id} onChange={(e) => updateField("gmail_client_id", e.target.value)} maxLength={255} autoComplete="off" />
+                  </label>
+                  <label className="companies-field">
+                    Google Client secret
+                    <input type="password" value={form.gmail_client_secret} onChange={(e) => updateField("gmail_client_secret", e.target.value)} maxLength={255} autoComplete="new-password"
+                      placeholder={form.has_gmail_client_secret ? "Saved. Type a new one to replace it." : ""} />
+                  </label>
+                </> : null}
               </div>
             </fieldset>
 

@@ -84,6 +84,9 @@ class CompanyCreate(CompanyLogo):
     timezone: str = "America/New_York"
     company_type: str = Field(default="mover", pattern=r"^(mover|broker)$")
     mail_provider: str = Field(default="", pattern=r"^(|google)$")
+    gmail_client_id: str = Field(default="", max_length=255)
+    # Empty: keep the saved secret.
+    gmail_client_secret: str = Field(default="", max_length=255)
 
 
 class CompanyDocumentInput(BaseModel):
@@ -230,6 +233,8 @@ def create_company(body: CompanyCreate, user: User = Depends(require_admin), db:
         timezone=(body.timezone or "").strip() or "America/New_York",
         company_type=body.company_type,
         mail_provider=body.mail_provider,
+        gmail_client_id=body.gmail_client_id.strip() or None,
+        gmail_client_secret=body.gmail_client_secret.strip() or None,
     )
     db.add(company)
     db.flush()
@@ -256,6 +261,9 @@ class CompanyUpdate(CompanyLogo):
     timezone: str = "America/New_York"
     company_type: str = Field(default="mover", pattern=r"^(mover|broker)$")
     mail_provider: str = Field(default="", pattern=r"^(|google)$")
+    gmail_client_id: str = Field(default="", max_length=255)
+    # Empty: keep the saved secret.
+    gmail_client_secret: str = Field(default="", max_length=255)
 
 
 @router.put("/{company_id}")
@@ -309,6 +317,10 @@ def update_company(company_id: str, body: CompanyUpdate, user: User = Depends(re
         company.company_type = body.company_type
     if "mail_provider" in body.model_fields_set:
         company.mail_provider = body.mail_provider
+    if "gmail_client_id" in body.model_fields_set:
+        company.gmail_client_id = body.gmail_client_id.strip() or None
+    if body.gmail_client_secret.strip():
+        company.gmail_client_secret = body.gmail_client_secret.strip()
     db.commit()
     db.refresh(company)
     return company.to_dict()

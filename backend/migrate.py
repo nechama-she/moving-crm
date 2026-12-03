@@ -69,6 +69,10 @@ def migrate() -> None:
     # Who hosts each company's sender mailbox (empty: SES, as before). Remove after a deploy ran it.
     with engine.begin() as connection:
         add_column(connection, 'companies', 'mail_provider', "VARCHAR(20) NOT NULL DEFAULT ''")
+    # The Google codes on each company using Gmail. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'companies', 'gmail_client_id', "VARCHAR(255)")
+        add_column(connection, 'companies', 'gmail_client_secret', "VARCHAR(255)")
 
 
 if __name__ == "__main__":
