@@ -65,7 +65,7 @@ type LeadJob = {
   price?: number | null;
   estimatedTotal?: EstimatedTotal | null;
   payments?: LeadPayment[];
-  // The pickup window's last day (the day after the move date unless one is set).
+  // The pickup window's last day (the move date itself unless a range is set).
   pickup_window_end?: string;
   // A move whose window started before the month (or range): loaded only to show its days in it.
   previous_day?: boolean;
@@ -1648,14 +1648,14 @@ function CompanyCalendar({
   );
 
   // New look: Today / Next 7 days show only those days instead of the whole month.
-  // Each job shows on every day of its pickup window: from the move date to the window's end (the day after, unless
-  // one is set).
+  // Each job shows on every day of its pickup window: from the move date to the window's end (the move date alone,
+  // unless a range is set).
   const jobDays = (job: LeadJob): Date[] => {
     const parsed = parseCalendarDate(job.move_date);
     if (!parsed) return [];
     const end = parseCalendarDate(job.pickup_window_end || "");
     const days = [parsed];
-    const last = end && end > parsed ? end : new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate() + 1);
+    const last = end && end > parsed ? end : parsed;
     while (days.length < 60 && days[days.length - 1] < last) {
       const day = days[days.length - 1];
       days.push(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1));

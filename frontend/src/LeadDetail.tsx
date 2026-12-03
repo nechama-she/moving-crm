@@ -90,7 +90,7 @@ type LeadJobItem = {
   delivery_zip: string;
   stops: string[];
   move_date: string;
-  // The pickup window's last day; empty: the day after the move date.
+  // The pickup window's last day; empty: the move date alone.
   pickup_window_end: string;
   booked_move_date: string;
   price: number | null;
@@ -2888,12 +2888,12 @@ export default function LeadDetail() {
                 const primaryJob = leadJobs.find((job) => job.job_order === 1);
                 const [year, month, day] = String(primaryJob?.move_date || "").split("-").map(Number);
                 const moveDate = year && month && day ? new Date(year, month - 1, day).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
-                // The pickup window: the move date and the day after, as the dispatch calendar shows it.
+                // The pickup window: the move date alone, or the range set (as the dispatch calendar shows it).
                 const short = (offset: number) => new Date(year, month - 1, day + offset).toLocaleDateString("en-US", { month: "short", day: "numeric" });
                 const [endYear, endMonth, endDay] = String(primaryJob?.pickup_window_end || "").split("-").map(Number);
                 const windowEnd = endYear && endMonth && endDay
-                  ? new Date(endYear, endMonth - 1, endDay).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : short(1);
-                const pickupWindow = moveDate ? `${short(0)} - ${windowEnd}` : "";
+                  ? new Date(endYear, endMonth - 1, endDay).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "";
+                const pickupWindow = moveDate ? (windowEnd && windowEnd !== short(0) ? `${short(0)} - ${windowEnd}` : short(0)) : "";
                 const total = primaryJob?.charges.length ? primaryJob.charges.reduce((sum, charge) => sum + charge.total_cost, 0) : null;
                 return <>
                   <div className="lead-header-field">
@@ -3325,7 +3325,7 @@ export default function LeadDetail() {
                           onChange={(dateStr) => setJobDrafts((prev) => ({ ...prev, [job.id]: { ...draft, pickup_window_end: dateStr } }))}
                           disabled={!canEditJobs || !draft.move_date}
                           type="move"
-                          placeholder="Day after move"
+                          placeholder="Move date only"
                         />
                       </div>
                       <div style={{ width: 140 }}>

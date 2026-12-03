@@ -97,7 +97,7 @@ type Details = {
   // Extra phones and emails beside the main ones.
   contacts?: { id: string; kind: 'phone' | 'email'; value: string }[];
   move_date: string;
-  // The pickup window's last day; empty: the day after the pickup date.
+  // The pickup window's last day; empty: the pickup date alone.
   pickup_window_end?: string;
   pickup: string;
   delivery: string;

@@ -2536,7 +2536,7 @@ class CustomerDetailsPatch(BaseModel):
     phone: str | None = Field(default=None, max_length=50)
     email: str | None = Field(default=None, max_length=200)
     move_date: str | None = None
-    # The pickup window's last day (YYYY-MM-DD); empty: the day after the pickup date.
+    # The pickup window's last day (YYYY-MM-DD); empty: the pickup date alone.
     pickup_window_end: str | None = Field(default=None, max_length=20)
     pickup: str | None = Field(default=None, max_length=500)
     delivery: str | None = Field(default=None, max_length=500)

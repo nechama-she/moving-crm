@@ -946,7 +946,7 @@ def _effective_job_date(job: LeadJob) -> date | None:
 
 
 def pickup_window_end(move_date, value) -> date | None:
-    """The pickup window's last day as sent (YYYY-MM-DD, or empty for the default: the day after the move date). It
+    """The pickup window's last day as sent (YYYY-MM-DD, or empty for the default: the move date alone). It
     needs a move date, and cannot be before it."""
     raw = str(value or "").strip()
     if not raw:
@@ -963,8 +963,8 @@ def pickup_window_end(move_date, value) -> date | None:
 
 
 def job_window_end(job: LeadJob, start: date) -> date:
-    """The pickup window's last day: the one set, or the day after the move date."""
-    return job.pickup_window_end or start + timedelta(days=1)
+    """The pickup window's last day: the one set, or the move date itself (a one-day window)."""
+    return max(job.pickup_window_end or start, start)
 
 
 def _effective_sales_job_date(job: LeadJob) -> date | None:
@@ -2529,7 +2529,7 @@ class LeadJobUpdate(BaseModel):
     pickup_addresses: list[str] | None = Field(default=None, alias="pickupAddresses")
     delivery_addresses: list[str] | None = Field(default=None, alias="deliveryAddresses")
     move_date: str | None = None
-    # The pickup window's last day (YYYY-MM-DD); empty: the day after the move date.
+    # The pickup window's last day (YYYY-MM-DD); empty: the move date alone.
     pickup_window_end: str | None = Field(default=None, max_length=20)
     booked_move_date: str | None = None
     price: float | None = None

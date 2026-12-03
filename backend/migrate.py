@@ -63,7 +63,7 @@ def migrate() -> None:
         from models import BrokerRoute, BrokerRouteArea, BrokerRouteMover
         for model in (BrokerRoute, BrokerRouteArea, BrokerRouteMover):
             model.__table__.create(connection, checkfirst=True)
-    # The pickup window's last day on each job (empty: the day after the move date). Remove after a deploy ran it.
+    # The pickup window's last day on each job (empty: the move date alone). Remove after a deploy ran it.
     with engine.begin() as connection:
         add_column(connection, 'lead_jobs', 'pickup_window_end', "DATE")
 

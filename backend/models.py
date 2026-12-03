@@ -717,7 +717,7 @@ class LeadJob(Base):
     pickup_zip = Column(Text)
     delivery_zip = Column(Text)
     move_date = Column(Text)
-    # The last day of the pickup window that starts on move_date; empty: the day after move_date. Any change of
+    # The last day of the pickup window that starts on move_date; empty: move_date alone. Any change of
     # move_date clears it (_clear_pickup_window_end).
     pickup_window_end = Column(Date)
     booked_move_date = Column(Date)
@@ -1947,6 +1947,6 @@ class InventoryEditItem(Base):
 @event.listens_for(LeadJob.move_date, "set", active_history=True)
 def _clear_pickup_window_end(job, value, old, initiator):
     """A move date change (the job tab, the customer page, the chat, SmartMoving) clears the pickup window's end: the
-    window is the new move date and the day after, until an end is set again."""
+    window is the new move date alone, until an end is set again."""
     if old is not NO_VALUE and old is not None and str(old)[:10] != str(value or "")[:10]:
         job.pickup_window_end = None

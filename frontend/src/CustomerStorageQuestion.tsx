@@ -13,7 +13,7 @@ export default function CustomerStorageQuestion({ config, value, missing, onChan
     catch (error) { setPickupError((error as Error).message); }
     finally { setPickupSaving(false); }
   }
-  // The pickup window's last day (empty: the day after the pickup date).
+  // The pickup window's last day (empty: the pickup date alone).
   async function savePickupEnd(end: string) {
     setPickupError(''); setPickupSaving(true);
     try { await onPickupEndChange(end); }
