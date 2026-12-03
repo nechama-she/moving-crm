@@ -945,6 +945,28 @@ def _effective_job_date(job: LeadJob) -> date | None:
     return _parse_booked_move_date(job.move_date)
 
 
+def pickup_window_end(move_date, value) -> date | None:
+    """The pickup window's last day as sent (YYYY-MM-DD, or empty for the default: the day after the move date). It
+    needs a move date, and cannot be before it."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    end = _parse_booked_move_date(raw)
+    start = _parse_booked_move_date(move_date or "")
+    if not end:
+        raise HTTPException(status_code=400, detail="The pickup window's end must be a valid date")
+    if not start:
+        raise HTTPException(status_code=400, detail="Set the move date before the pickup window's end")
+    if end < start:
+        raise HTTPException(status_code=400, detail="The pickup window cannot end before the move date")
+    return end
+
+
+def job_window_end(job: LeadJob, start: date) -> date:
+    """The pickup window's last day: the one set, or the day after the move date."""
+    return job.pickup_window_end or start + timedelta(days=1)
+
+
 def _effective_sales_job_date(job: LeadJob) -> date | None:
     if job.booked_move_date:
         return job.booked_move_date
@@ -1021,8 +1043,8 @@ def get_dispatch_calendar(
         effective_date = _effective_job_date(job)
         if not effective_date:
             continue
-        # A move shows on its date and the day after: the day before the range is loaded for its second day.
-        if month_start - timedelta(days=1) <= effective_date < next_month:
+        # A move shows on every day of its pickup window: one that started earlier is loaded for its days here.
+        if effective_date < next_month and job_window_end(job, effective_date) >= month_start:
             filtered.append((job, lead, company_name or "", company_color, effective_date))
 
     filtered.sort(key=lambda item: (item[4], item[0].created_at or datetime.min))
@@ -1054,6 +1076,7 @@ def get_dispatch_calendar(
                 "payments": payments.get(lead.id, []),
                 "thirdPartyPayout": lead.third_party_payout(),
                 "status": lead.status or "",
+                "pickup_window_end": job_window_end(job, effective_date).isoformat(),
                 "previous_day": effective_date < month_start,
             }
             for job, lead, company_name, company_color, effective_date in filtered
@@ -3023,6 +3046,8 @@ def update_lead_job(
         lead.move_type = derived_move_type
     if "move_date" in payload:
         row.move_date = _normalize_move_date(payload.get("move_date") or "")
+    if "pickup_window_end" in payload:
+        row.pickup_window_end = pickup_window_end(row.move_date, payload.get("pickup_window_end"))
 
     if "booked_move_date" in payload:
         booked_raw = (payload.get("booked_move_date") or "").strip()

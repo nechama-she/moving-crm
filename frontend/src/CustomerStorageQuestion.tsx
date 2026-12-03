@@ -3,13 +3,20 @@ import './CustomerStorageQuestion.css';
 import DeliveryDateCalendar, { storagePeriods } from './DeliveryDateCalendar';
 export type StorageOption = { question: string; pickup_date: string; available_date: string; valid: boolean; free_days: number; period_days: number; rate_per_cuft: number; cubic_feet: number; inventory_cubic_feet: number; minimum_cubic_feet: number; paid_periods: number; billed_days: number; elapsed_days: number | null; total: number };
 const money = (value: number) => value.toLocaleString('en-US',{style:'currency',currency:'USD'});
-export default function CustomerStorageQuestion({ config, value, missing, onChange, onPickupChange, saving }: { config: StorageOption; value: string; missing: boolean; onChange: (date: string) => void; onPickupChange: (date: string) => Promise<void>; saving: boolean }) {
+export default function CustomerStorageQuestion({ config, value, missing, onChange, onPickupChange, pickupEnd, onPickupEndChange, saving }: { config: StorageOption; value: string; missing: boolean; onChange: (date: string) => void; onPickupChange: (date: string) => Promise<void>; pickupEnd: string; onPickupEndChange: (date: string) => Promise<void>; saving: boolean }) {
   const [pickupError, setPickupError] = useState('');
   const [pickupSaving, setPickupSaving] = useState(false);
   async function savePickup(pickup: string) {
     if (!pickup) { setPickupError('Choose a pickup date.'); return; }
     setPickupError(''); setPickupSaving(true);
     try { await onPickupChange(pickup); }
+    catch (error) { setPickupError((error as Error).message); }
+    finally { setPickupSaving(false); }
+  }
+  // The pickup window's last day (empty: the day after the pickup date).
+  async function savePickupEnd(end: string) {
+    setPickupError(''); setPickupSaving(true);
+    try { await onPickupEndChange(end); }
     catch (error) { setPickupError((error as Error).message); }
     finally { setPickupSaving(false); }
   }
@@ -22,6 +29,10 @@ export default function CustomerStorageQuestion({ config, value, missing, onChan
       <input id="storage-pickup-date" type="date" value={config.pickup_date} disabled={saving} aria-invalid={!!pickupError} aria-describedby={pickupError ? 'storage-pickup-error' : undefined}
         onClick={event => { try { event.currentTarget.showPicker?.(); } catch { /* Native date input remains available. */ } }}
         onChange={event => { if (event.target.value !== config.pickup_date) void savePickup(event.target.value); }} />
+      <label htmlFor="storage-pickup-end">Pickup window ends</label>
+      <input id="storage-pickup-end" type="date" value={pickupEnd} min={config.pickup_date || undefined} disabled={saving || !config.pickup_date}
+        onClick={event => { try { event.currentTarget.showPicker?.(); } catch { /* Native date input remains available. */ } }}
+        onChange={event => { if (event.target.value !== pickupEnd) void savePickupEnd(event.target.value); }} />
       {pickupError && <p id="storage-pickup-error" className="cm-field-error" role="alert">{pickupError}</p>}
     </div>
     <fieldset disabled={pickupSaving} className="cm-storage-delivery">

@@ -65,7 +65,9 @@ type LeadJob = {
   price?: number | null;
   estimatedTotal?: EstimatedTotal | null;
   payments?: LeadPayment[];
-  // A move on the day before the month (or range): loaded only to show its second day (the 1st).
+  // The pickup window's last day (the day after the move date unless one is set).
+  pickup_window_end?: string;
+  // A move whose window started before the month (or range): loaded only to show its days in it.
   previous_day?: boolean;
 };
 
@@ -728,6 +730,7 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
       const items = Array.isArray(data.items) ? data.items : [];
       const loaded: LeadJob[] = items.map((item) => ({
           previous_day: item.previous_day === true,
+          pickup_window_end: String(item.pickup_window_end || ""),
           id: String(item.id || ""),
           lead_id: String(item.lead_id || ""),
           company_id: String(item.company_id || ""),
@@ -1641,10 +1644,19 @@ function CompanyCalendar({
   );
 
   // New look: Today / Next 7 days show only those days instead of the whole month.
-  // Each job shows on two days: its move date and the day after.
+  // Each job shows on every day of its pickup window: from the move date to the window's end (the day after, unless
+  // one is set).
   const jobDays = (job: LeadJob): Date[] => {
     const parsed = parseCalendarDate(job.move_date);
-    return parsed ? [parsed, new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate() + 1)] : [];
+    if (!parsed) return [];
+    const end = parseCalendarDate(job.pickup_window_end || "");
+    const days = [parsed];
+    const last = end && end > parsed ? end : new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate() + 1);
+    while (days.length < 60 && days[days.length - 1] < last) {
+      const day = days[days.length - 1];
+      days.push(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1));
+    }
+    return days;
   };
   const jobsByDate = new Map<string, LeadJob[]>();
   for (const job of jobs) {

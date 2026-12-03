@@ -5,6 +5,8 @@ from datetime import datetime
 
 from sqlalchemy import Column, String, Text, DateTime, Date, ForeignKey, ForeignKeyConstraint, Integer, BigInteger, Boolean, UniqueConstraint, LargeBinary, Numeric, Index, exists, text
 from sqlalchemy.orm import column_property, declarative_base, relationship, validates
+from sqlalchemy import event
+from sqlalchemy.orm.base import NO_VALUE
 
 from company_colors import resolve_company_color
 
@@ -715,6 +717,9 @@ class LeadJob(Base):
     pickup_zip = Column(Text)
     delivery_zip = Column(Text)
     move_date = Column(Text)
+    # The last day of the pickup window that starts on move_date; empty: the day after move_date. Any change of
+    # move_date clears it (_clear_pickup_window_end).
+    pickup_window_end = Column(Date)
     booked_move_date = Column(Date)
     smartmoving_job_id = Column(String(100), index=True)
     foreman_id = Column(String(36), ForeignKey("users.id"), nullable=True, index=True)
@@ -788,6 +793,7 @@ class LeadJob(Base):
             "delivery_zip": self.delivery_zip or "",
             "move_date": self.move_date or "",
             "booked_move_date": self.booked_move_date.isoformat() if self.booked_move_date else "",
+            "pickup_window_end": self.pickup_window_end.isoformat() if self.pickup_window_end else "",
             "price": float(self.price) if self.price is not None else None,
             "smartmoving_price": float(self.smartmoving_price) if self.smartmoving_price is not None else None,
             "charges": [row.to_dict() for row in self.charges],
@@ -1936,3 +1942,11 @@ class InventoryEditItem(Base):
     inventory_record_id = Column(String(36))
     set_id = Column(String(36))
     set_name = Column(String(200))
+
+
+@event.listens_for(LeadJob.move_date, "set", active_history=True)
+def _clear_pickup_window_end(job, value, old, initiator):
+    """A move date change (the job tab, the customer page, the chat, SmartMoving) clears the pickup window's end: the
+    window is the new move date and the day after, until an end is set again."""
+    if old is not NO_VALUE and old is not None and str(old)[:10] != str(value or "")[:10]:
+        job.pickup_window_end = None

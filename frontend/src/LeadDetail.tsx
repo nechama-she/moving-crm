@@ -88,6 +88,8 @@ type LeadJobItem = {
   delivery_zip: string;
   stops: string[];
   move_date: string;
+  // The pickup window's last day; empty: the day after the move date.
+  pickup_window_end: string;
   booked_move_date: string;
   price: number | null;
   // SmartMoving's total, as its sync last sent it; shown here only.
@@ -314,6 +316,7 @@ type LeadJobDraft = {
   delivery_zip: string;
   stops: string[];
   move_date: string;
+  pickup_window_end: string;
   booked_move_date: string;
   price: string;
   notes: string;
@@ -489,6 +492,7 @@ export default function LeadDetail() {
     delivery_zip: "",
     stops: [],
     move_date: "",
+    pickup_window_end: "",
     booked_move_date: "",
     price: "",
     notes: "",
@@ -675,6 +679,7 @@ export default function LeadDetail() {
       delivery_zip: item.delivery_zip || "",
       stops: [...item.stops],
       move_date: item.move_date || "",
+      pickup_window_end: item.pickup_window_end || "",
       booked_move_date: item.booked_move_date || "",
       price: item.price == null ? "" : String(item.price),
       notes: item.notes || "",
@@ -736,6 +741,7 @@ export default function LeadDetail() {
         delivery_zip: String(item.delivery_zip || ""),
         stops: parseStops(item.stops),
         move_date: String(item.move_date || ""),
+        pickup_window_end: String(item.pickup_window_end || ""),
         booked_move_date: String(item.booked_move_date || ""),
         price: item.price == null ? null : Number(item.price),
         smartmoving_price: item.smartmoving_price == null ? null : Number(item.smartmoving_price),
@@ -856,6 +862,7 @@ export default function LeadDetail() {
           delivery_zip: draft.delivery_zip,
           stops: draft.stops,
           move_date: draft.move_date,
+          pickup_window_end: draft.pickup_window_end,
           booked_move_date: draft.booked_move_date,
           price: draft.price.trim() === "" ? null : Number(draft.price),
           notes: draft.notes,
@@ -904,6 +911,7 @@ export default function LeadDetail() {
         delivery_zip: "",
         stops: [],
         move_date: "",
+        pickup_window_end: "",
         booked_move_date: "",
         price: "",
         notes: "",
@@ -2864,7 +2872,10 @@ export default function LeadDetail() {
                 const moveDate = year && month && day ? new Date(year, month - 1, day).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
                 // The pickup window: the move date and the day after, as the dispatch calendar shows it.
                 const short = (offset: number) => new Date(year, month - 1, day + offset).toLocaleDateString("en-US", { month: "short", day: "numeric" });
-                const pickupWindow = moveDate ? `${short(0)} - ${short(1)}` : "";
+                const [endYear, endMonth, endDay] = String(primaryJob?.pickup_window_end || "").split("-").map(Number);
+                const windowEnd = endYear && endMonth && endDay
+                  ? new Date(endYear, endMonth - 1, endDay).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : short(1);
+                const pickupWindow = moveDate ? `${short(0)} - ${windowEnd}` : "";
                 const total = primaryJob?.charges.length ? primaryJob.charges.reduce((sum, charge) => sum + charge.total_cost, 0) : null;
                 return <>
                   <div className="lead-header-field">
@@ -3282,9 +3293,21 @@ export default function LeadDetail() {
                         </span>
                         <JobDatePicker
                           value={draft.move_date}
-                          onChange={(dateStr) => setJobDrafts((prev) => ({ ...prev, [job.id]: { ...draft, move_date: dateStr } }))}
+                          onChange={(dateStr) => setJobDrafts((prev) => ({ ...prev, [job.id]: { ...draft, move_date: dateStr, pickup_window_end: dateStr === draft.move_date ? draft.pickup_window_end : "" } }))}
                           disabled={!canEditJobs}
                           type="move"
+                        />
+                      </div>
+                      <div style={{ width: 140 }}>
+                        <span style={{ display: "block", marginBottom: 4, fontSize: 11, fontWeight: 600, color: "#475569" }}>
+                          Pickup Window Ends
+                        </span>
+                        <JobDatePicker
+                          value={draft.pickup_window_end}
+                          onChange={(dateStr) => setJobDrafts((prev) => ({ ...prev, [job.id]: { ...draft, pickup_window_end: dateStr } }))}
+                          disabled={!canEditJobs || !draft.move_date}
+                          type="move"
+                          placeholder="Day after move"
                         />
                       </div>
                       <div style={{ width: 140 }}>
