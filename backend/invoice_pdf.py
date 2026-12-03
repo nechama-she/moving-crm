@@ -7,7 +7,7 @@ from io import BytesIO
 from reportlab.lib import colors
 from reportlab.platypus import PageBreak, Paragraph, Spacer, Table, TableStyle
 
-from estimate_pdf import _kit, _price_table, _services_table, _services_total, _template, money
+from estimate_pdf import _kit, _price_table, _services_table, _services_total, _template, money, pickup_window_text
 
 
 def build_invoice_pdf(data, payments, invoice_number, invoice_date: date):
@@ -35,7 +35,7 @@ def build_invoice_pdf(data, payments, invoice_number, invoice_date: date):
         labeled('BILLED TO', data.get('name')) + labeled('ORIGIN ADDRESS', data.get('pickup'))
         + labeled('DESTINATION ADDRESS', data.get('delivery')) + (labeled('STOPS', stops) if stops else []),
         labeled('INVOICE DATE', invoice_date.strftime('%m/%d/%Y')) + labeled('INVOICE AMOUNT', money(total))
-        + labeled('MOVE DATE', str(data.get('move_date') or 'Not scheduled')),
+        + labeled('PICKUP WINDOW', pickup_window_text(data) or 'Not scheduled'),
     ]], colWidths=[322, 200], hAlign='LEFT')
     details.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('LEFTPADDING', (0, 0), (-1, -1), 0)]))
     story = [header, Spacer(1, 10), details, p('Charges', 'SectionEstimate')]

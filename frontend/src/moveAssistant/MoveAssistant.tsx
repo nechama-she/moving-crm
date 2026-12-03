@@ -146,9 +146,10 @@ export default function MoveAssistant({ config, audience, move, steps, headers, 
   useEffect(() => { if (tab === 'mine' && input.current) fitInput(input.current); }, [tab]);
 
   // The window opens by itself 5 seconds after each page load (a refresh too, even after the customer closed it),
-  // and not over one of the page's screens: it then waits until the screen closes.
+  // and not over one of the page's screens: it then waits until the screen closes. Not on phones (600px and less,
+  // as MoveAssistant.css), where it fills the whole screen: there it opens only from its button.
   useEffect(() => {
-    if (open || hidden || shown.current) return;
+    if (open || hidden || shown.current || window.matchMedia('(max-width: 600px)').matches) return;
     const timer = window.setTimeout(() => setOpen(true), 5000);
     return () => clearTimeout(timer);
   }, [open, hidden]);

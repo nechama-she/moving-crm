@@ -9,6 +9,7 @@ import json
 import re
 from uuid import UUID
 from xml.sax.saxutils import escape
+from datetime import date
 
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -16,6 +17,24 @@ from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether, PageBreak
 
+
+
+def pickup_window_text(data):
+    """The pickup window the documents show: "Dec 1, 2026", or "Dec 1 - Dec 3, 2026" when a range was set (the
+    window's end). The move date as written when it is not a date; empty without one."""
+    raw = str(data.get('move_date') or '').strip()
+    if not raw:
+        return ''
+    try:
+        start = date.fromisoformat(raw[:10])
+        end = date.fromisoformat(str(data.get('pickup_window_end') or '')[:10]) if data.get('pickup_window_end') else start
+    except ValueError:
+        return raw
+    if end <= start:
+        return f"{start:%b} {start.day}, {start.year}"
+    def day(value, year):
+        return f"{value:%b} {value.day}" + (f", {value.year}" if year else '')
+    return f"{day(start, start.year != end.year)} - {day(end, True)}"
 
 def inventory_entries(rows, questions, services=None):
     by_item = defaultdict(list)
@@ -388,7 +407,7 @@ def _summary(data, styles, p, table, link=True, title='MOVING ESTIMATE', signatu
               p('Move details', 'SectionEstimate'),
               row(('PICKUP', data.get('pickup', '')), ('PICKUP STOPS', stops('pickup')),
                   ('DELIVERY', data.get('delivery', '')), ('DELIVERY STOPS', stops('delivery'))),
-              row(('PICKUP DATE', str(data.get('move_date') or 'Not scheduled')),
+              row(('PICKUP WINDOW', pickup_window_text(data) or 'Not scheduled'),
                   ('FIRST AVAILABLE DELIVERY DATE', storage and (storage.get('available_date') or 'Not answered')),
                   ('PARTIAL ESTIMATE' if any(c.get('pending') for c in estimate.get('charges', [])) else 'ESTIMATED TOTAL', money(estimate['price'])))]
     for stop in data.get('stops', []):
@@ -570,7 +589,7 @@ def build_estimate_pdf(data, rows, work_order=None):
         if doc.page > 1:
             canvas.drawString(45, 770, title + ' - CONTINUED')
             canvas.drawRightString(567, 770, str(data.get('name') or '')[:70])
-        canvas.drawString(45, 26, title.capitalize() + ' | ' + str(data.get('move_date') or 'Date pending'))
+        canvas.drawString(45, 26, title.capitalize() + ' | ' + (pickup_window_text(data) or 'Date pending'))
         canvas.drawRightString(567, 26, f'Page {doc.page}')
         canvas.restoreState()
     _template(output, company).build(story, onFirstPage=footer, onLaterPages=footer)

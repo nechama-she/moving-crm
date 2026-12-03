@@ -954,6 +954,7 @@ def _move_details(access, db, *, refresh_report=True, include_pricing=True, pric
         details = dict(pricing_data, name=lead.full_name, phone=lead.phone or '', email=lead.email or '',
             contacts=[{'kind': row.kind, 'value': row.value} for row in lead.contacts] or None,
             order_number=job_number(lead, job), move_date=job.move_date or '', pickup=pickup, delivery=delivery,
+            pickup_window_end=job.pickup_window_end.isoformat() if job.pickup_window_end else None,
             stops=_typed_stops(job, stops),
             company_details=company_data, item_services=inventory_selectors(access, db),
             documents=documents_for(lead, job, db))
