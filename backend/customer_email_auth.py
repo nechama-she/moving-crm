@@ -54,6 +54,11 @@ def send_company_email(email, subject, text, company, html_body=None):
     sender = ((getattr(company, 'sender_email', None) or '') if company else '').strip()
     if not sender:
         raise HTTPException(503, "This company has no sender email set up, so the email can't be sent.")
+    # A company on Google sends through its Gmail, so the email is in its Sent folder.
+    import gmail_mail
+    if gmail_mail.uses_gmail(company):
+        gmail_mail.send(company, email.strip(), subject, text, html_body)
+        return
     company_name = (getattr(company, 'name', None) or '').strip() or 'Your moving team'
     try:
         ses_client().send_email(

@@ -83,6 +83,7 @@ class CompanyCreate(CompanyLogo):
     granot_mover_ref: str = ""
     timezone: str = "America/New_York"
     company_type: str = Field(default="mover", pattern=r"^(mover|broker)$")
+    mail_provider: str = Field(default="", pattern=r"^(|google)$")
 
 
 class CompanyDocumentInput(BaseModel):
@@ -228,6 +229,7 @@ def create_company(body: CompanyCreate, user: User = Depends(require_admin), db:
         granot_mover_ref=(body.granot_mover_ref or "").strip() or None,
         timezone=(body.timezone or "").strip() or "America/New_York",
         company_type=body.company_type,
+        mail_provider=body.mail_provider,
     )
     db.add(company)
     db.flush()
@@ -253,6 +255,7 @@ class CompanyUpdate(CompanyLogo):
     granot_mover_ref: str = ""
     timezone: str = "America/New_York"
     company_type: str = Field(default="mover", pattern=r"^(mover|broker)$")
+    mail_provider: str = Field(default="", pattern=r"^(|google)$")
 
 
 @router.put("/{company_id}")
@@ -304,6 +307,8 @@ def update_company(company_id: str, body: CompanyUpdate, user: User = Depends(re
         if body.company_type == "mover" and db.query(BrokerRoute).filter(BrokerRoute.broker_company_id == company.id).first():
             raise HTTPException(status_code=409, detail="Remove this broker's areas first")
         company.company_type = body.company_type
+    if "mail_provider" in body.model_fields_set:
+        company.mail_provider = body.mail_provider
     db.commit()
     db.refresh(company)
     return company.to_dict()

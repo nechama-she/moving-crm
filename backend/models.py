@@ -200,6 +200,8 @@ class Company(Base):
     valuation_per_lb = Column(Numeric(6, 2))
     # Customer emails (e.g. portal codes) are sent from this address via SES; its domain must be verified in SES.
     sender_email = Column(String(255))
+    # "google": the sender mailbox is on Google Workspace and the CRM sends through its Gmail; empty: through SES.
+    mail_provider = Column(String(20), nullable=False, default="", server_default="")
     facebook_page_id = Column(String(100), unique=True, index=True)
     aircall_number_id = Column(String(50))
     aircall_name = Column(String(255))
@@ -229,6 +231,7 @@ class Company(Base):
             "website": self.website or "",
             "valuation_per_lb": float(self.valuation_per_lb) if self.valuation_per_lb is not None else None,
             "sender_email": self.sender_email or "",
+            "mail_provider": self.mail_provider or "",
             "facebook_page_id": self.facebook_page_id or "",
             "aircall_number_id": self.aircall_number_id or "",
             "aircall_name": self.aircall_name or "",

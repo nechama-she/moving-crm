@@ -66,6 +66,9 @@ def migrate() -> None:
     # The pickup window's last day on each job (empty: the move date alone). Remove after a deploy ran it.
     with engine.begin() as connection:
         add_column(connection, 'lead_jobs', 'pickup_window_end', "DATE")
+    # Who hosts each company's sender mailbox (empty: SES, as before). Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'companies', 'mail_provider', "VARCHAR(20) NOT NULL DEFAULT ''")
 
 
 if __name__ == "__main__":

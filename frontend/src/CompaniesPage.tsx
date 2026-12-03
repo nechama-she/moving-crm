@@ -27,6 +27,7 @@ type Company = {
   timezone?: string;
   is_default_company?: boolean;
   company_type?: string;
+  mail_provider?: string;
 };
 
 type CompanyForm = {
@@ -49,6 +50,7 @@ type CompanyForm = {
   granot_mover_ref: string;
   timezone: string;
   company_type: string;
+  mail_provider: string;
 };
 
 const emptyForm: CompanyForm = {
@@ -71,6 +73,7 @@ const emptyForm: CompanyForm = {
   granot_mover_ref: "",
   timezone: "America/New_York",
   company_type: "mover",
+  mail_provider: "",
 };
 
 export default function CompaniesPage() {
@@ -164,6 +167,7 @@ export default function CompaniesPage() {
       granot_mover_ref: company.granot_mover_ref || "",
       timezone: company.timezone || "America/New_York",
       company_type: company.company_type || "mover",
+      mail_provider: company.mail_provider || "",
     });
     setRoutes([]);
     setError("");
@@ -202,6 +206,7 @@ export default function CompaniesPage() {
         granot_mover_ref: form.granot_mover_ref.trim(),
         timezone: form.timezone.trim() || "America/New_York",
         company_type: form.company_type,
+        mail_provider: form.mail_provider,
       };
 
       const url = editingId ? `${API_BASE}/api/companies/${editingId}` : `${API_BASE}/api/companies`;
@@ -497,6 +502,14 @@ export default function CompaniesPage() {
                   Sender email
                   <input type="email" value={form.sender_email} onChange={(e) => updateField("sender_email", e.target.value)} placeholder="sales@company.com" maxLength={255} />
                   <small>Customer emails (verification codes) are sent from this address. Its domain must be verified in AWS SES first; leave empty to use the generic AWS sender.</small>
+                </label>
+                <label className="companies-field is-wide">
+                  Mailbox
+                  <select value={form.mail_provider} onChange={(e) => updateField("mail_provider", e.target.value)}>
+                    <option value="">Other (send through Amazon SES)</option>
+                    <option value="google">Google (send through Gmail)</option>
+                  </select>
+                  <small>Google: the CRM's emails to customers go out from this Gmail and show in its Sent folder.</small>
                 </label>
               </div>
             </fieldset>
