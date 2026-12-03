@@ -1614,7 +1614,7 @@ function CompanyCalendar({
 
   const dispatchJobChip = (job: LeadJob) => jobBar(job, false, false);
   // A job on the calendar; before/after: it goes on past the week's or month's edge there (square corners).
-  const jobBar = (job: LeadJob, before: boolean, after: boolean) => (
+  const jobBar = (job: LeadJob, before: boolean, after: boolean, compact = false) => (
     <Link
       key={job.id}
       to={`/leads/${job.lead_id || job.id}?job_id=${encodeURIComponent(job.id)}`}
@@ -1628,18 +1628,22 @@ function CompanyCalendar({
         background: job.id === selectedJobId ? "#f8fafc" : getCompanyTone(job).tint,
         border: `1px solid ${job.id === selectedJobId ? "#2563eb" : getCompanyTone(job).border}`,
         borderRadius: `${before ? 0 : 4}px ${after ? 0 : 4}px ${after ? 0 : 4}px ${before ? 0 : 4}px`,
-        padding: "4px 5px",
+        padding: compact ? "2px 5px" : "4px 5px",
         overflow: "hidden",
         boxShadow: job.id === selectedJobId ? "0 0 0 1px rgba(37, 99, 235, 0.2)" : undefined,
       }}
-      title={`${job.full_name} • ${job.pickup_zip || "?"} -> ${job.delivery_zip || "?"} • ${job.status}`}
+      title={compact ? undefined : `${job.full_name} • ${job.pickup_zip || "?"} -> ${job.delivery_zip || "?"} • ${job.status}`}
     >
+      {compact ? <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <span style={{ fontWeight: 600 }}>{job.full_name}</span>{" · "}<span style={{ fontWeight: 700 }}>{job.company_name || "Unknown company"}</span>
+      </div> : <>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 600 }}>{job.full_name}</div>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: getCompanyTone(job).text, fontWeight: 700 }}>{job.company_name || "Unknown company"}</div>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#475569" }}>{job.pickup_zip || "?"}{" -> "}{job.delivery_zip || "?"}</div>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: job.id === selectedJobId ? "#1d4ed8" : getCompanyTone(job).text }}>{formatJobVolumeWeight(job)}</div>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#475569", fontSize: 11 }}>{job.number}</div>
       {job.price != null ? <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#0f766e" }}>${job.price.toFixed(2)}</div> : null}
+      </>}
     </Link>
   );
 
@@ -1678,14 +1682,15 @@ function CompanyCalendar({
   }
 
   // The month grid, week by week: each job is one bar over its days in the week (two days: the move date and the day
-  // after), in lanes like Google Calendar. Three lanes show; the rest are under each day's More.
+  // after), in lanes like Google Calendar. The first three lanes show full cards; the ones below are one line each,
+  // their full card on hover.
   type Bar = { job: LeadJob; start: number; span: number; lane: number; before: boolean; after: boolean };
   const monthWeeks = (() => {
     const weekCount = Math.ceil((firstWeekday + daysInMonth) / 7);
     const weekOf = (day: number) => Math.floor((firstWeekday + day - 1) / 7);
     const weeks = Array.from({ length: weekCount }, (_, week) => ({
       days: Array.from({ length: 7 }, (_, col) => { const day = week * 7 + col - firstWeekday + 1; return day >= 1 && day <= daysInMonth ? day : null; }),
-      bars: [] as Bar[], lanes: 0, hidden: Array.from({ length: 7 }, () => 0),
+      bars: [] as Bar[], lanes: 0,
     }));
     for (const job of jobs) {
       const all = jobDays(job);
@@ -1713,9 +1718,8 @@ function CompanyCalendar({
         taken[lane] = taken[lane] || [];
         for (let col = bar.start; col < bar.start + bar.span; col += 1) taken[lane][col] = true;
         bar.lane = lane;
-        if (lane >= 3) for (let col = bar.start; col < bar.start + bar.span; col += 1) week.hidden[col] += 1;
       }
-      week.lanes = Math.min(taken.length, 3);
+      week.lanes = taken.length;
     }
     return weeks;
   })();
@@ -1967,7 +1971,7 @@ function CompanyCalendar({
 
         {monthWeeks.map((week, weekIndex) => (
           <div key={weekIndex} className="calendar-week-grid" style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
-            gridTemplateRows: `auto repeat(${week.lanes}, auto) auto 1fr`, columnGap: 6, marginBottom: 6 }}>
+            gridTemplateRows: `auto repeat(${week.lanes}, auto) 1fr`, columnGap: 6, marginBottom: 6 }}>
             {week.days.map((day, col) => {
               if (day == null) return <div key={`blank-${col}`} style={{ ...calendarBlankCell, gridColumn: col + 1, gridRow: "1 / -1" }} />;
               const dayJobs = jobsByDay.get(day) || [];
@@ -1990,7 +1994,16 @@ function CompanyCalendar({
               />
               <div style={{ gridColumn: col + 1, gridRow: 1, position: "relative", padding: "6px 6px 0", minWidth: 0 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: "#1e293b" }}>{day}</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: "#1e293b" }}>{day}</div>
+                    {/* A busy day (its jobs past three are one line each): the whole day opens in the day panel, as More did. */}
+                    {dayJobs.length > 3 ? (
+                      <button className="slds-button" type="button" onClick={() => openDayPanel(day)} title="Open the whole day"
+                        style={{ border: "1px solid #cbd5e1", background: "#f8fafc", borderRadius: 999, color: "#0f172a", fontSize: 10, fontWeight: 700, padding: "1px 7px", cursor: "pointer", whiteSpace: "nowrap" }}>
+                        {dayJobs.length} jobs
+                      </button>
+                    ) : null}
+                  </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     <button className="slds-button"
                       type="button"
@@ -2043,24 +2056,15 @@ function CompanyCalendar({
                   </button>
                 ) : null}
               </div>
-              {week.hidden[col] > 0 ? (
-                <div style={{ gridColumn: col + 1, gridRow: week.lanes + 2, position: "relative", padding: "0 6px 6px", minWidth: 0 }}>
-                  <button className="slds-button"
-                    type="button"
-                    onClick={() => openDayPanel(day)}
-                    style={{ width: "100%", border: "1px solid #cbd5e1", background: "#f8fafc", borderRadius: 4, color: "#0f172a", fontSize: 11, fontWeight: 700, padding: "4px 6px", cursor: "pointer", textAlign: "left" }}
-                  >
-                    More +{week.hidden[col]}
-                  </button>
-                </div>
-              ) : null}
               </Fragment>
               );
             })}
-            {week.bars.filter((bar) => bar.lane < 3).map((bar) => (
-              <div key={`${bar.job.id}-${bar.start}`} style={{ gridColumn: `${bar.start + 1} / span ${bar.span}`, gridRow: bar.lane + 2, position: "relative", zIndex: 1, minWidth: 0,
-                padding: `0 ${bar.after ? 0 : 6}px 6px ${bar.before ? 0 : 6}px` }}>
-                {jobBar(bar.job, bar.before, bar.after)}
+            {week.bars.map((bar) => (
+              <div key={`${bar.job.id}-${bar.start}`} className={bar.lane >= 3 ? "dispatch-bar is-compact" : undefined}
+                style={{ gridColumn: `${bar.start + 1} / span ${bar.span}`, gridRow: bar.lane + 2, position: "relative", zIndex: 1, minWidth: 0,
+                  padding: `0 ${bar.after ? 0 : 6}px ${bar.lane >= 3 ? 3 : 6}px ${bar.before ? 0 : 6}px` }}>
+                {jobBar(bar.job, bar.before, bar.after, bar.lane >= 3)}
+                {bar.lane >= 3 ? <div className="dispatch-bar-details">{jobBar(bar.job, false, false)}</div> : null}
               </div>
             ))}
           </div>

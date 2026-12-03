@@ -2529,6 +2529,8 @@ class LeadJobUpdate(BaseModel):
     pickup_addresses: list[str] | None = Field(default=None, alias="pickupAddresses")
     delivery_addresses: list[str] | None = Field(default=None, alias="deliveryAddresses")
     move_date: str | None = None
+    # The pickup window's last day (YYYY-MM-DD); empty: the day after the move date.
+    pickup_window_end: str | None = Field(default=None, max_length=20)
     booked_move_date: str | None = None
     price: float | None = None
     foreman_id: str | None = None
@@ -3803,7 +3805,8 @@ def download_lead_attachments(
     # The customer page's documents in the job files: built or read only when chosen (all, when nothing is chosen).
     from job_documents import job_document, job_document_items
     documents = [(job, item) for job in db.query(LeadJob).filter(LeadJob.lead_id == lead.id).all()
-                 for item in job_document_items(db, job) if not requested or item["id"] in requested]
+                 for item in job_document_items(db, job, history=user.role not in ("dispatch", "foreman"))
+                 if not requested or item["id"] in requested]
     if not rows and not documents:
         raise HTTPException(status_code=404, detail="No files found")
 
@@ -3883,7 +3886,8 @@ def list_job_attachments(
         item["uploaded_by_name"] = uploader.name if uploader else ""
         items.append(item)
     from job_documents import job_document_items
-    return {"items": items + job_document_items(db, job)}
+    # Dispatch and foremen see the current documents only; the signing history is for the office.
+    return {"items": items + job_document_items(db, job, history=user.role not in ("dispatch", "foreman"))}
 
 
 @router.post("/leads/{lead_id}/jobs/{job_id}/attachments")
