@@ -40,7 +40,8 @@ if not os.getenv("JWT_SECRET"):
 # (login / health) or presents a valid service-to-service x-api-secret (lead
 # intake, auto-assign - those endpoints re-validate the secret themselves).
 # This makes "forgetting to add auth to a new route" fail closed, not open.
-PUBLIC_PATHS = {"/api/health", "/api/auth/login", "/api/liveswitch/oauth/callback"}
+# /api/gmail/oauth/callback: Google's return after Connect Gmail; the route checks its signed state.
+PUBLIC_PATHS = {"/api/health", "/api/auth/login", "/api/liveswitch/oauth/callback", "/api/gmail/oauth/callback"}
 
 
 def _api_secret() -> str:

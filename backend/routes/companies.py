@@ -317,10 +317,14 @@ def update_company(company_id: str, body: CompanyUpdate, user: User = Depends(re
         company.company_type = body.company_type
     if "mail_provider" in body.model_fields_set:
         company.mail_provider = body.mail_provider
+    old_client = (company.gmail_client_id, company.gmail_client_secret)
     if "gmail_client_id" in body.model_fields_set:
         company.gmail_client_id = body.gmail_client_id.strip() or None
     if body.gmail_client_secret.strip():
         company.gmail_client_secret = body.gmail_client_secret.strip()
+    # New Google codes: the Gmail connected with the old ones must be connected again.
+    if (company.gmail_client_id, company.gmail_client_secret) != old_client:
+        company.gmail_refresh_token = None
     db.commit()
     db.refresh(company)
     return company.to_dict()
@@ -451,3 +455,13 @@ def save_broker_routes(company_id: str, body: BrokerRoutesInput, _: User = Depen
         route.movers.extend(BrokerRouteMover(mover_company_id=mover_id) for mover_id in sorted(mover_ids - have_movers))
     db.commit()
     return [_route_dict(route) for route in _routes(db, company_id)]
+
+
+@router.get("/{company_id}/gmail/connect")
+def gmail_connect(company_id: str, origin: str, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Connect Gmail: Google's sign-in page for the company's mailbox, to open in the browser."""
+    from gmail_mail import connect_url
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    return {"url": connect_url(company, origin)}

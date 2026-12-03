@@ -205,6 +205,8 @@ class Company(Base):
     # The Google codes the company's Gmail is connected with (Google Cloud > Clients). The secret is never sent back.
     gmail_client_id = Column(String(255))
     gmail_client_secret = Column(String(255))
+    # Google's lasting token from the company's Connect Gmail sign-in; never sent back.
+    gmail_refresh_token = Column(Text)
     facebook_page_id = Column(String(100), unique=True, index=True)
     aircall_number_id = Column(String(50))
     aircall_name = Column(String(255))
@@ -237,6 +239,7 @@ class Company(Base):
             "mail_provider": self.mail_provider or "",
             "gmail_client_id": self.gmail_client_id or "",
             "has_gmail_client_secret": bool(self.gmail_client_secret),
+            "gmail_connected": bool(self.gmail_refresh_token),
             "facebook_page_id": self.facebook_page_id or "",
             "aircall_number_id": self.aircall_number_id or "",
             "aircall_name": self.aircall_name or "",

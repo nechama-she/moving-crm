@@ -30,6 +30,7 @@ type Company = {
   mail_provider?: string;
   gmail_client_id?: string;
   has_gmail_client_secret?: boolean;
+  gmail_connected?: boolean;
 };
 
 type CompanyForm = {
@@ -94,7 +95,12 @@ export default function CompaniesPage() {
   const [saving, setSaving] = useState(false);
   const [savingDefault, setSavingDefault] = useState(false);
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  // Back from Connect Gmail: Google's answer, as the CRM read it.
+  const [info, setInfo] = useState(() => {
+    const result = new URLSearchParams(window.location.search).get("gmail");
+    return result === "connected" ? "Gmail connected." : result === "failed" ? "Gmail did not connect. Check the Google codes and try again."
+      : result === "cancelled" ? "Gmail was not connected." : "";
+  });
 
   const [form, setForm] = useState<CompanyForm>(emptyForm);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -260,6 +266,19 @@ export default function CompaniesPage() {
       setError(err instanceof Error ? err.message : "Failed to save company");
     } finally {
       setSaving(false);
+    }
+  }
+
+  // Connect Gmail: to Google's sign-in for the company's mailbox; Google brings the browser back here.
+  async function connectGmail(companyId: string) {
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/companies/${companyId}/gmail/connect?origin=${encodeURIComponent(window.location.origin)}`, { headers: authHeaders(token) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
+      window.location.assign(data.url);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not connect Gmail");
     }
   }
 
@@ -535,6 +554,19 @@ export default function CompaniesPage() {
                     <input type="password" value={form.gmail_client_secret} onChange={(e) => updateField("gmail_client_secret", e.target.value)} maxLength={255} autoComplete="new-password"
                       placeholder={form.has_gmail_client_secret ? "Saved. Type a new one to replace it." : ""} />
                   </label>
+                  <div className="companies-field is-wide">
+                    {(() => {
+                      const saved = companies.find((c) => c.id === editingId);
+                      const ready = !!saved && saved.mail_provider === "google" && !!saved.gmail_client_id && !!saved.has_gmail_client_secret;
+                      return <>
+                        <span>{saved?.gmail_connected ? "Gmail connected" : "Gmail not connected"}</span>
+                        <button className="companies-btn" type="button" disabled={!ready || saving} onClick={() => void connectGmail(saved!.id)}>
+                          {saved?.gmail_connected ? "Connect Gmail again" : "Connect Gmail"}
+                        </button>
+                        <small>{ready ? "Sign in with the sender email's Google account and click Allow." : "Save the company with the Google codes first."}</small>
+                      </>;
+                    })()}
+                  </div>
                 </> : null}
               </div>
             </fieldset>

@@ -73,6 +73,7 @@ def migrate() -> None:
     with engine.begin() as connection:
         add_column(connection, 'companies', 'gmail_client_id', "VARCHAR(255)")
         add_column(connection, 'companies', 'gmail_client_secret', "VARCHAR(255)")
+        add_column(connection, 'companies', 'gmail_refresh_token', "TEXT")
 
 
 if __name__ == "__main__":

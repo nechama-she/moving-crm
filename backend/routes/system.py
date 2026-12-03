@@ -390,3 +390,24 @@ def delete_embed_site(origin: str, _: User = Depends(require_admin), db: Session
     db.query(CustomerPageEmbedSite).filter(CustomerPageEmbedSite.origin == origin.strip().rstrip('/').lower()).delete()
     db.commit()
     return {"ok": True}
+
+
+@router.get("/gmail/oauth/callback")
+def gmail_oauth_callback(state: str = "", code: str = "", error: str = "", db: Session = Depends(get_db)):
+    """Where Google sends the browser after Connect Gmail (public: the signed state names the company). Back to the
+    Companies page, saying how it went."""
+    import jwt as pyjwt
+    from fastapi.responses import RedirectResponse
+    from auth import _secret_key
+    from gmail_mail import CALLBACK_PATH, finish_connect
+    try:
+        origin = pyjwt.decode(state, _secret_key(), algorithms=["HS256"])["redirect_uri"].removesuffix(CALLBACK_PATH)
+    except pyjwt.PyJWTError:
+        raise HTTPException(400, "The Gmail connection expired. Try again.")
+    if error or not code:
+        return RedirectResponse(origin + "/settings/companies?gmail=cancelled", status_code=303)
+    try:
+        finish_connect(db, code, state)
+    except HTTPException:
+        return RedirectResponse(origin + "/settings/companies?gmail=failed", status_code=303)
+    return RedirectResponse(origin + "/settings/companies?gmail=connected", status_code=303)
