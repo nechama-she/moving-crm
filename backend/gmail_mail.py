@@ -112,6 +112,25 @@ def send(company, to, subject, text, html_body=None, lead=None):
         db.add(email)
         db.flush()
         db.add(EmailLead(email_id=email.id, lead_id=lead.id))
+        update_email_state(db, email)
+
+
+def update_email_state(db, email):
+    """Unanswered Emails, as Unanswered Messages: a customer's email puts its thread there (back from ended too); a
+    reply (from the CRM or Gmail) takes it off. Not committed."""
+    from models import EmailState
+    state = db.get(EmailState, (email.company_id, email.thread_id))
+    occurred = email.sent_at.replace(tzinfo=timezone.utc)
+    if state is not None and state.occurred_at.replace(tzinfo=timezone.utc) > occurred:
+        return  # An older email arriving late changes nothing.
+    if email.direction == "out":
+        if state is not None:
+            db.delete(state)
+        return
+    if state is None:
+        db.add(EmailState(company_id=email.company_id, thread_id=email.thread_id, email_id=email.id, occurred_at=occurred))
+    else:
+        state.email_id, state.occurred_at, state.conversation_ended, state.ended_at = email.id, occurred, False, None
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +247,7 @@ def _save_message(db, company, message_id):
     db.add(email)
     db.flush()
     db.add_all(EmailLead(email_id=email.id, lead_id=lead_id) for lead_id in lead_ids)
+    update_email_state(db, email)
     return True
 
 

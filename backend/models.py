@@ -861,6 +861,19 @@ class Email(Base):
     sent_at = Column(DateTime, nullable=False)  # UTC
 
 
+class EmailState(Base):
+    """The Sales Work Queue's Unanswered Emails, as Unanswered Messages (message_states): one row per email thread
+    whose latest email is the customer's (email_id), until someone replies (the row goes) or ends it (ended)."""
+    __tablename__ = "email_states"
+
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    thread_id = Column(String(255), primary_key=True)
+    email_id = Column(String(36), ForeignKey("emails.id", ondelete="CASCADE"), nullable=False)
+    conversation_ended = Column(Boolean, nullable=False, default=False)
+    ended_at = Column(DateTime(timezone=True))
+    occurred_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
 class EmailLead(Base):
     """A lead an email shows on."""
     __tablename__ = "email_leads"

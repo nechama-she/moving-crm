@@ -22,30 +22,6 @@ def add_column(connection, table, column, kind):
 
 
 def migrate() -> None:
-    # The automated Messenger/Instagram messages' templates, per company (new, empty columns). Remove after a deploy
-    # ran it.
-    with engine.begin() as connection:
-        for column in ('welcome_meta', 'rep_assignment_meta', 'day2_followup_meta', 'day3_followup_meta'):
-            add_column(connection, 'company_message_templates', column, "TEXT NOT NULL DEFAULT ''")
-    # The lead priorities table, with the priorities the lead page lists today. Remove after a deploy ran it.
-    with engine.begin() as connection:
-        from models import LeadPriority
-        LeadPriority.__table__.create(connection, checkfirst=True)
-        connection.execute(text(
-            "INSERT INTO lead_priorities (number, label) VALUES "
-            "(0, 'New lead - not yet contacted'), (1, 'Estimate sent - likely to book'), "
-            "(2, 'Estimate sent - unlikely to book'), (3, 'Contacted - estimate not yet sent'), "
-            "(4, 'Online estimate - no calls'), (5, 'Home for sale - awaiting contract'), (6, 'Unqualified lead') "
-            "ON CONFLICT (number) DO NOTHING"))
-    # Default pricing books: a yes/no on each book, yes for the one default book there was. Remove after a deploy ran it.
-    with engine.begin() as connection:
-        add_column(connection, 'pricing_plans', 'is_default', "BOOLEAN NOT NULL DEFAULT FALSE")
-        connection.execute(text("UPDATE pricing_plans SET is_default = TRUE WHERE source_key = 'master'"))
-    # Once, to start fresh: every lead in stage New becomes Contacted. Remove right after a deploy ran it, or the next
-    # deploy turns that day's new leads into Contacted too.
-    with engine.begin() as connection:
-        moved = connection.execute(text("UPDATE leads SET status = 'contacted' WHERE status = 'new'")).rowcount
-        logger.info("Leads moved from New to Contacted: %s", moved)
     # The websites allowed to show the customer page in a frame, edited in Settings (customer_page_embed_sites). On dev
     # it starts with the list the infra settings had, and the website that embeds it. Remove after a deploy ran it.
     with engine.begin() as connection:
@@ -82,6 +58,10 @@ def migrate() -> None:
         from models import Email, EmailLead
         for model in (Email, EmailLead):
             model.__table__.create(connection, checkfirst=True)
+    # The work queue's Unanswered Emails. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        from models import EmailState
+        EmailState.__table__.create(connection, checkfirst=True)
 
 
 if __name__ == "__main__":

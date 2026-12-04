@@ -64,3 +64,27 @@ def test_new_mail_goes_on_each_lead_once_and_a_crm_thread_stays_with_its_lead(mo
     assert {lead for email, lead in links if email == m1} == {'l1', 'l2'}
     assert {lead for email, lead in links if email == m2} == {'l1'}
     assert db.query(Email).filter_by(gmail_message_id='m1').count() == 1
+
+
+def test_a_customer_email_waits_until_someone_replies():
+    from datetime import datetime
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    import gmail_mail
+    from models import Base, Company, Email, EmailState
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    db = Session(engine)
+    db.add(Company(id='c1', name='Gorilla Haulers'))
+    incoming = Email(id='e1', company_id='c1', gmail_message_id='g1', thread_id='t', direction='in', sent_at=datetime(2026, 12, 3, 10))
+    db.add(incoming)
+    db.flush()
+    gmail_mail.update_email_state(db, incoming)
+    db.commit()
+    assert db.get(EmailState, ('c1', 't')).email_id == 'e1'
+    reply = Email(id='e2', company_id='c1', gmail_message_id='g2', thread_id='t', direction='out', sent_at=datetime(2026, 12, 3, 11))
+    db.add(reply)
+    db.flush()
+    gmail_mail.update_email_state(db, reply)
+    db.commit()
+    assert db.get(EmailState, ('c1', 't')) is None
