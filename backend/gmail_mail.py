@@ -30,7 +30,7 @@ CALLBACK_PATH = "/api/gmail/oauth/callback"
 
 
 def uses_gmail(company) -> bool:
-    return bool(company is not None and (company.mail_provider or "") == "google")
+    return bool(company is not None and (getattr(company, "mail_provider", "") or "") == "google")
 
 
 def connect_url(company, origin):

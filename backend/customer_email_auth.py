@@ -104,6 +104,13 @@ def send_email_code(email, code, access_id, company=None):
     if sender:
         company_name = (getattr(company, 'name', None) or '').strip() or 'Your moving team'
         subject, text, body = _code_email(code, company_name)
+        # A company on Google sends the code through its Gmail, so it is in the Sent folder too.
+        import gmail_mail
+        if gmail_mail.uses_gmail(company):
+            record('attempting', 'Gmail')
+            gmail_mail.send(company, email, subject, text, body)
+            record('accepted', 'Gmail')
+            return
         record('attempting', 'SES')
         try:
             response = ses_client().send_email(
