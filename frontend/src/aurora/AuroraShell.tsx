@@ -24,7 +24,8 @@ const CARD_TABLE_PAGES = new Set(["sales-work-queue", "outreach"]);
 // Pages that fill the screen and scroll inside it on phones (the inbox's list and thread); every other page scrolls itself.
 const FIXED_PAGES = new Set(["chats"]);
 
-export default function AuroraShell({ children, banner }: { children: ReactNode; banner?: ReactNode }) {
+// bell: the notifications bell (admins), under the search.
+export default function AuroraShell({ children, banner, bell }: { children: ReactNode; banner?: ReactNode; bell?: ReactNode }) {
   const { user, logout, isImpersonating } = useAuth();
   const { pathname } = useLocation();
   const sections = useMemo(() => navSections(user?.role), [user?.role]);
@@ -124,6 +125,8 @@ export default function AuroraShell({ children, banner }: { children: ReactNode;
         <button type="button" className="aur-search" onClick={() => setPaletteOpen(true)}>
           <Icon name="search" size={16} /><span>{"Search leads…"}</span><kbd>Ctrl K</kbd>
         </button>
+
+        {bell}
 
         <div className="aur-nav has-highlight" ref={navRef}>
           <span className="aur-nav-highlight" ref={highlightRef} aria-hidden="true" />

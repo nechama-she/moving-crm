@@ -97,6 +97,8 @@ type Details = {
   // Extra phones and emails beside the main ones.
   contacts?: { id: string; kind: 'phone' | 'email'; value: string }[];
   move_date: string;
+  // The pickup window's last day; empty: the pickup date alone.
+  pickup_window_end?: string;
   pickup: string;
   delivery: string;
   company: string;
@@ -230,7 +232,7 @@ export default function CustomerMovePage() {
   }, [files, photosRestored, data, session, busy]);
   const [editingMove,setEditingMove]=useState(false);
   const addressDraft = useRef<{ pickup: string; delivery: string; pickup_place: SelectedAddress | null; delivery_place: SelectedAddress | null }>({ pickup: '', delivery: '', pickup_place: null, delivery_place: null });
-  const [moveDraft,setMoveDraft]=useState({name:'',phone:'',email:'',move_date:'',pickup:'',delivery:''});
+  const [moveDraft,setMoveDraft]=useState({name:'',phone:'',email:'',move_date:'',pickup_window_end:'',pickup:'',delivery:''});
   const [contactsDraft,setContactsDraft]=useState<{kind:'phone'|'email';value:string}[]>([]);
   const contactsBaseline=useRef('[]');
   const moveBaseline = useRef(moveDraft);
@@ -383,6 +385,23 @@ export default function CustomerMovePage() {
         ...(result.tab_discounts ? {tab_discounts: result.tab_discounts} : {}),
         ...(previous.signature_status === 'signed' ? {signature_changed: true} : {})};
     });
+  }
+  // The pickup window's end, from the delivery step: saved like the pickup date beside it.
+  async function saveStoragePickupEnd(date: string) {
+    if (readOnly) return;
+    answerPending.current += 1;
+    answerRevision.current += 1;
+    setAnswersSaving(true);
+    const task = answerQueue.current.then(async () => {
+      const result = await call('/details', { pickup_window_end: date });
+      setData(previous => ({...(previous || emptyDetails()), ...result}));
+    });
+    answerQueue.current = task.catch(() => {});
+    try { await task; }
+    finally {
+      answerPending.current -= 1;
+      if (!answerPending.current) setAnswersSaving(false);
+    }
   }
   async function saveStoragePickup(date: string) {
     if (readOnly) return;
@@ -1038,6 +1057,7 @@ export default function CustomerMovePage() {
       phone:data.phone||'',
       email:data.email||'',
       move_date:data.move_date?data.move_date.slice(0,10):'',
+      pickup_window_end:data.pickup_window_end||'',
       pickup:data.pickup||'',
       delivery:data.delivery||'',
     };
@@ -1082,7 +1102,7 @@ export default function CustomerMovePage() {
     setMoveErrors({});
     try{
       const changes:Record<string,unknown>={};
-      for(const field of ['name','phone','email','move_date'] as const){
+      for(const field of ['name','phone','email','move_date','pickup_window_end'] as const){
         const previous=moveBaseline.current[field];
         if(moveDraft[field]!==previous)changes[field]=moveDraft[field];
       }
@@ -1107,7 +1127,7 @@ export default function CustomerMovePage() {
       if(Array.isArray(failure.detail)) {
         for(const item of failure.detail) {
           const field=item.loc?.[1]?.replace(/_place$/, '');
-          if(field && ['name','phone','email','move_date','pickup','delivery'].includes(field)) fields[field]=(item.msg || 'Check this field.').replace(/^Value error, /,'');
+          if(field && ['name','phone','email','move_date','pickup_window_end','pickup','delivery'].includes(field)) fields[field]=(item.msg || 'Check this field.').replace(/^Value error, /,'');
         }
       } else if(failure.detail?.field) fields[failure.detail.field]=failure.detail.message || failure.message;
       if(!Object.keys(fields).length) fields.form=failure.message;
@@ -1421,8 +1441,13 @@ export default function CustomerMovePage() {
                   <form className="cm-route-edit" noValidate onSubmit={saveMoveDetails}>
                     <label>
                       Pickup Date
-                      <input type="date" value={moveDraft.move_date} aria-invalid={!!moveErrors.move_date} aria-describedby={moveErrors.move_date ? 'move-move_date-error' : undefined} onChange={e=>{clearMoveError('move_date');setMoveDraft(prev=>({...prev,move_date:e.target.value}));}} />
+                      <input type="date" value={moveDraft.move_date} aria-invalid={!!moveErrors.move_date} aria-describedby={moveErrors.move_date ? 'move-move_date-error' : undefined} onChange={e=>{clearMoveError('move_date');const value=e.target.value;setMoveDraft(prev=>({...prev,move_date:value,pickup_window_end:value===prev.move_date?prev.pickup_window_end:''}));}} />
                       {moveErrors.move_date && <small id="move-move_date-error" className="cm-field-error" role="alert">{moveErrors.move_date}</small>}
+                    </label>
+                    <label>
+                      Pickup window ends (optional)
+                      <input type="date" value={moveDraft.pickup_window_end} min={moveDraft.move_date || undefined} disabled={!moveDraft.move_date} aria-invalid={!!moveErrors.pickup_window_end} aria-describedby={moveErrors.pickup_window_end ? 'move-pickup_window_end-error' : undefined} onChange={e=>{clearMoveError('pickup_window_end');const value=e.target.value;setMoveDraft(prev=>({...prev,pickup_window_end:value}));}} />
+                      {moveErrors.pickup_window_end && <small id="move-pickup_window_end-error" className="cm-field-error" role="alert">{moveErrors.pickup_window_end}</small>}
                     </label>
                     <CustomerAddressInput label="Pickup address" error={moveErrors.pickup} apiKey={data.google_maps_browser_key || ''} initialValue={data.pickup || ''} disabled={busy}
                       onChange={(text, place) => { clearMoveError('pickup'); addressDraft.current = { ...addressDraft.current, pickup: text, pickup_place: place }; }} />
@@ -1876,7 +1901,7 @@ export default function CustomerMovePage() {
                         }} />
                       </div>}
                       </fieldset> : deliveryCarry && data.long_carry ? <CustomerLongCarryQuestion key={`delivery:${deliveryCarry.revision}`} config={data.long_carry} location={deliveryCarry} value={carryAnswers.delivery ?? null} missing={carryMissing && carryAnswers.delivery == null} onChange={carry_feet => { setCarryAnswers(prev => ({...prev,delivery:carry_feet})); setCarryMissing(false); if (carry_feet !== null) savePricingChange({kind:'long_carry',location:'delivery',revision:deliveryCarry.revision,...(carry_feet === 'unknown' ? {carry_unknown:true,carry_acknowledged:true} : {carry_feet})}); }} /> : null}
-                    </div> : packingStep === 'stairs' && data.stairs ? <div style={{display:'grid',gap:24}}>{data.stairs.locations.map(location=><CustomerStairsQuestion key={location.location} config={data.stairs!} location={location} value={stairsAnswers[location.location] ?? null} missing={stairsMissing && stairsAnswers[location.location] == null} onChange={flights => { setStairsAnswers(prev => ({ ...prev, [location.location]: flights })); setStairsMissing(false); if (flights !== null) savePricingChange({ kind: 'stairs', location: location.location, revision: location.revision, flights: typeof flights === 'number' ? flights : undefined, access_unknown: flights === 'unknown' }); }} />)}</div> : packingStep === 'storage' && data.storage ? <CustomerStorageQuestion saving={answersSaving} onPickupChange={saveStoragePickup} config={data.storage} value={storageDate} missing={storageMissing} onChange={date => { setStorageDate(date); setStorageMissing(false); savePricingChange({ kind: 'storage', available_date: date }); }} /> : packingStep === 'items' ? <CustomerItemQuestions visibleIds={visibleTermsIds} validationAttempt={termsValidationAttempt} questions={data.item_questions || []} endpoint={base} linkKey={key} session={session} onSave={answer => {
+                    </div> : packingStep === 'stairs' && data.stairs ? <div style={{display:'grid',gap:24}}>{data.stairs.locations.map(location=><CustomerStairsQuestion key={location.location} config={data.stairs!} location={location} value={stairsAnswers[location.location] ?? null} missing={stairsMissing && stairsAnswers[location.location] == null} onChange={flights => { setStairsAnswers(prev => ({ ...prev, [location.location]: flights })); setStairsMissing(false); if (flights !== null) savePricingChange({ kind: 'stairs', location: location.location, revision: location.revision, flights: typeof flights === 'number' ? flights : undefined, access_unknown: flights === 'unknown' }); }} />)}</div> : packingStep === 'storage' && data.storage ? <CustomerStorageQuestion saving={answersSaving} onPickupChange={saveStoragePickup} pickupEnd={data.pickup_window_end || ''} onPickupEndChange={saveStoragePickupEnd} config={data.storage} value={storageDate} missing={storageMissing} onChange={date => { setStorageDate(date); setStorageMissing(false); savePricingChange({ kind: 'storage', available_date: date }); }} /> : packingStep === 'items' ? <CustomerItemQuestions visibleIds={visibleTermsIds} validationAttempt={termsValidationAttempt} questions={data.item_questions || []} endpoint={base} linkKey={key} session={session} onSave={answer => {
                       const reportId = data.spark?.id;
                       answerPending.current += 1;
                       answerRevision.current += 1;

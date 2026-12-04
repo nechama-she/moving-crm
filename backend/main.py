@@ -40,7 +40,8 @@ if not os.getenv("JWT_SECRET"):
 # (login / health) or presents a valid service-to-service x-api-secret (lead
 # intake, auto-assign - those endpoints re-validate the secret themselves).
 # This makes "forgetting to add auth to a new route" fail closed, not open.
-PUBLIC_PATHS = {"/api/health", "/api/auth/login", "/api/liveswitch/oauth/callback"}
+# /api/gmail/oauth/callback: Google's return after Connect Gmail; the route checks its signed state.
+PUBLIC_PATHS = {"/api/health", "/api/auth/login", "/api/liveswitch/oauth/callback", "/api/gmail/oauth/callback"}
 
 
 def _api_secret() -> str:
@@ -113,6 +114,8 @@ async def enforce_authentication(request: Request) -> None:
         return  # Each endpoint requires a scoped link and, where needed, verified session.
     if request.url.path in PUBLIC_PATHS:
         return
+    if request.method == "POST" and re.fullmatch(r"/api/gmail/push/[0-9a-f-]{36}", request.url.path):
+        return  # A company's Gmail Pub/Sub push; the route checks the address's token.
 
     # Service-to-service secret. Only a handful of endpoints honor it, and each
     # re-checks it; user-data routers below additionally require a real user so a

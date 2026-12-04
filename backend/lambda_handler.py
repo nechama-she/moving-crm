@@ -66,6 +66,17 @@ def handler(event, context):
         )
         return _mangum_handler(event, context)
 
+    # Every day: Gmail's new-mail notices for the connected companies renewed (Gmail stops them after 7 days).
+    if str(event.get("job") or "").strip().lower() == "gmail_watch":
+        from gmail_mail import renew_watches
+        db = SessionLocal()
+        try:
+            result = renew_watches(db)
+            logger.info("Gmail watch renewal: %s", result)
+            return {"ok": True, **result}
+        finally:
+            db.close()
+
     if not _is_scheduler_backlog_invoke(event):
         logger.warning(
             "Ignoring unknown non-HTTP invoke: keys=%s request_id=%s",

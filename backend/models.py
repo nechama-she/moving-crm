@@ -5,6 +5,8 @@ from datetime import datetime
 
 from sqlalchemy import Column, String, Text, DateTime, Date, ForeignKey, ForeignKeyConstraint, Integer, BigInteger, Boolean, UniqueConstraint, LargeBinary, Numeric, Index, exists, text
 from sqlalchemy.orm import column_property, declarative_base, relationship, validates
+from sqlalchemy import event
+from sqlalchemy.orm.base import NO_VALUE
 
 from company_colors import resolve_company_color
 
@@ -198,6 +200,18 @@ class Company(Base):
     valuation_per_lb = Column(Numeric(6, 2))
     # Customer emails (e.g. portal codes) are sent from this address via SES; its domain must be verified in SES.
     sender_email = Column(String(255))
+    # "google": the sender mailbox is on Google Workspace and the CRM sends through its Gmail; empty: through SES.
+    mail_provider = Column(String(20), nullable=False, default="", server_default="")
+    # The Google codes the company's Gmail is connected with (Google Cloud > Clients). The secret is never sent back.
+    gmail_client_id = Column(String(255))
+    gmail_client_secret = Column(String(255))
+    # Google's lasting token from the company's Connect Gmail sign-in; never sent back.
+    gmail_refresh_token = Column(Text)
+    # Gmail's new-mail notices: the company's Pub/Sub topic (projects/<project>/topics/<name>), the mailbox's place in
+    # its changes (the last one read), and when Gmail stops the notices unless renewed (every day).
+    gmail_pubsub_topic = Column(String(255))
+    gmail_history_id = Column(String(30))
+    gmail_watch_expires_at = Column(DateTime)
     facebook_page_id = Column(String(100), unique=True, index=True)
     aircall_number_id = Column(String(50))
     aircall_name = Column(String(255))
@@ -207,6 +221,8 @@ class Company(Base):
     granot_mover_ref = Column(String(100))
     timezone = Column(String(50), default="America/New_York")
     is_default_company = Column(Boolean, nullable=False, default=False, server_default="false")
+    # "mover" moves the jobs; "broker" only quotes: its leads go to the movers set in broker_routes.
+    company_type = Column(String(10), nullable=False, default="mover", server_default="mover")
     created_at = Column(DateTime(timezone=True), default=_now)
 
     users = relationship("UserCompany", back_populates="company")
@@ -225,6 +241,11 @@ class Company(Base):
             "website": self.website or "",
             "valuation_per_lb": float(self.valuation_per_lb) if self.valuation_per_lb is not None else None,
             "sender_email": self.sender_email or "",
+            "mail_provider": self.mail_provider or "",
+            "gmail_client_id": self.gmail_client_id or "",
+            "has_gmail_client_secret": bool(self.gmail_client_secret),
+            "gmail_connected": bool(self.gmail_refresh_token),
+            "gmail_pubsub_topic": self.gmail_pubsub_topic or "",
             "facebook_page_id": self.facebook_page_id or "",
             "aircall_number_id": self.aircall_number_id or "",
             "aircall_name": self.aircall_name or "",
@@ -234,8 +255,40 @@ class Company(Base):
             "granot_mover_ref": self.granot_mover_ref or "",
             "timezone": self.timezone or "America/New_York",
             "is_default_company": bool(self.is_default_company),
+            "company_type": self.company_type or "mover",
             "created_at": self.created_at.isoformat() if self.created_at else "",
         }
+
+
+class BrokerRoute(Base):
+    """A broker's area: for moves of move_type picking up in its areas, the broker's lead goes to its movers."""
+    __tablename__ = "broker_routes"
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    broker_company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    # Local, Long Distance or All.
+    move_type = Column(String(20), nullable=False, default="All")
+    sort_order = Column(Integer, nullable=False, default=0)
+
+    areas = relationship("BrokerRouteArea", cascade="all, delete-orphan", lazy="selectin",
+                         order_by="[BrokerRouteArea.state, BrokerRouteArea.zip_code]")
+    movers = relationship("BrokerRouteMover", cascade="all, delete-orphan", lazy="selectin")
+
+
+class BrokerRouteArea(Base):
+    """One pickup state per row; a blank ZIP code covers the whole state (as pricing book pickup areas)."""
+    __tablename__ = "broker_route_areas"
+
+    route_id = Column(String(36), ForeignKey("broker_routes.id", ondelete="CASCADE"), primary_key=True)
+    state = Column(String(2), primary_key=True)
+    zip_code = Column(String(5), primary_key=True, default="", server_default="")
+
+
+class BrokerRouteMover(Base):
+    __tablename__ = "broker_route_movers"
+
+    route_id = Column(String(36), ForeignKey("broker_routes.id", ondelete="CASCADE"), primary_key=True)
+    mover_company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
 class LeadDuplicationRule(Base):
@@ -681,6 +734,9 @@ class LeadJob(Base):
     pickup_zip = Column(Text)
     delivery_zip = Column(Text)
     move_date = Column(Text)
+    # The last day of the pickup window that starts on move_date; empty: move_date alone. Any change of
+    # move_date clears it (_clear_pickup_window_end).
+    pickup_window_end = Column(Date)
     booked_move_date = Column(Date)
     smartmoving_job_id = Column(String(100), index=True)
     foreman_id = Column(String(36), ForeignKey("users.id"), nullable=True, index=True)
@@ -754,6 +810,7 @@ class LeadJob(Base):
             "delivery_zip": self.delivery_zip or "",
             "move_date": self.move_date or "",
             "booked_move_date": self.booked_move_date.isoformat() if self.booked_move_date else "",
+            "pickup_window_end": self.pickup_window_end.isoformat() if self.pickup_window_end else "",
             "price": float(self.price) if self.price is not None else None,
             "smartmoving_price": float(self.smartmoving_price) if self.smartmoving_price is not None else None,
             "charges": [row.to_dict() for row in self.charges],
@@ -783,6 +840,46 @@ class LeadContact(Base):
 
     def to_dict(self):
         return {"id": self.id, "kind": self.kind, "value": self.value}
+
+
+class Email(Base):
+    """An email of a company's Gmail with one of its leads, saved once (email_leads links it to each lead it shows on).
+    sent_by_crm: the CRM sent it from a lead; its thread then belongs to that lead only."""
+    __tablename__ = "emails"
+    __table_args__ = (UniqueConstraint("company_id", "gmail_message_id", name="uq_emails_message"),)
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    gmail_message_id = Column(String(255), nullable=False)
+    thread_id = Column(String(255), nullable=False, index=True)
+    direction = Column(String(3), nullable=False)  # 'in' or 'out'
+    sent_by_crm = Column(Boolean, nullable=False, default=False)
+    from_address = Column(String(320), nullable=False, default="")
+    to_addresses = Column(Text, nullable=False, default="")
+    subject = Column(Text, nullable=False, default="")
+    body_text = Column(Text, nullable=False, default="")
+    sent_at = Column(DateTime, nullable=False)  # UTC
+
+
+class EmailState(Base):
+    """The Sales Work Queue's Unanswered Emails, as Unanswered Messages (message_states): one row per email thread
+    whose latest email is the customer's (email_id), until someone replies (the row goes) or ends it (ended)."""
+    __tablename__ = "email_states"
+
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    thread_id = Column(String(255), primary_key=True)
+    email_id = Column(String(36), ForeignKey("emails.id", ondelete="CASCADE"), nullable=False)
+    conversation_ended = Column(Boolean, nullable=False, default=False)
+    ended_at = Column(DateTime(timezone=True))
+    occurred_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class EmailLead(Base):
+    """A lead an email shows on."""
+    __tablename__ = "email_leads"
+
+    email_id = Column(String(36), ForeignKey("emails.id", ondelete="CASCADE"), primary_key=True)
+    lead_id = Column(String(36), ForeignKey("leads.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
 class LeadPayment(Base):
@@ -1141,6 +1238,15 @@ class Task(Base):
 # ---------------------------------------------------------------------------
 # Lead priorities: the numbers a lead's priority can be, each with what it means (Settings > Priorities)
 # ---------------------------------------------------------------------------
+class CustomerPageEmbedSite(Base):
+    """A website allowed to show the customer page in a frame (Settings > Customer page embedding), such as
+    https://site.com: the customer page's frame-ancestors (public_moves.embed_policy)."""
+    __tablename__ = "customer_page_embed_sites"
+
+    origin = Column(String(255), primary_key=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
 class LeadPriority(Base):
     __tablename__ = "lead_priorities"
 
@@ -1893,3 +1999,11 @@ class InventoryEditItem(Base):
     inventory_record_id = Column(String(36))
     set_id = Column(String(36))
     set_name = Column(String(200))
+
+
+@event.listens_for(LeadJob.move_date, "set", active_history=True)
+def _clear_pickup_window_end(job, value, old, initiator):
+    """A move date change (the job tab, the customer page, the chat, SmartMoving) clears the pickup window's end: the
+    window is the new move date alone, until an end is set again."""
+    if old is not NO_VALUE and old is not None and str(old)[:10] != str(value or "")[:10]:
+        job.pickup_window_end = None

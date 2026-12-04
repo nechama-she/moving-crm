@@ -69,6 +69,28 @@
 /* A count of things waiting on the user, such as Requested meetings */
 .aur-nav-count { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; box-sizing: border-box; display: inline-grid; place-items: center; border-radius: 999px; background: #d92d20; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
 .aur-shell.is-collapsed .aur-nav-link { position: relative; }
+/* The notifications bell: a menu row; its list opens beside it, like an inbox dropdown. */
+.aur-bell { width: 100%; border: 0; background: transparent; font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
+.notice-menu-scrim { position: fixed; inset: 0; z-index: 1001; border: 0; padding: 0; background: transparent; cursor: default; }
+.notice-menu { position: fixed; z-index: 1002; display: flex; flex-direction: column; max-height: 480px; background: var(--aur-surface); color: var(--aur-ink); border: 1px solid var(--aur-line); border-radius: 10px; box-shadow: 0 10px 30px rgba(15, 23, 42, .18); overflow: hidden; }
+.notice-menu-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--aur-line); font-size: 14px; }
+.notice-menu-count { min-width: 20px; height: 20px; padding: 0 6px; box-sizing: border-box; display: inline-grid; place-items: center; border-radius: 6px; background: var(--aur-accent); color: #fff; font-size: 11px; }
+.notice-menu-clear { margin-left: auto; height: 28px; padding: 0 10px; border: 1px solid var(--aur-line-strong); border-radius: 8px; background: var(--aur-surface); color: var(--aur-ink-2); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.notice-menu-clear:hover { color: var(--aur-ink); background: var(--aur-hover); }
+.notice-menu-list { overflow-y: auto; }
+.notice-menu-empty { margin: 0; padding: 18px 14px; font-size: 13px; color: var(--aur-muted); }
+.notice-menu-row { position: relative; display: flex; align-items: flex-start; border-bottom: 1px solid var(--aur-line); }
+.notice-menu-row:last-child { border-bottom: 0; }
+.notice-menu-row:hover { background: var(--aur-hover); }
+.notice-menu-open { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 12px; padding: 14px 4px 14px 16px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.notice-menu-avatar { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: #f39c1f; color: #fff; font-size: 14px; font-weight: 700; }
+.notice-menu-text { min-width: 0; display: grid; gap: 3px; font-size: 13px; line-height: 1.35; }
+.notice-menu-text strong { font-size: 14px; font-weight: 600; }
+.notice-menu-text span { display: flex; gap: 6px; align-items: flex-start; color: var(--aur-ink-2); }
+.notice-menu-text span svg { flex: none; margin-top: 1px; }
+.notice-menu-text small { font-size: 12px; color: var(--aur-muted); }
+.notice-menu-close { flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin: 10px 8px 0 0; border: 0; border-radius: 8px; background: transparent; color: var(--aur-muted); cursor: pointer; }
+.notice-menu-close:hover { color: var(--aur-ink); background: var(--aur-line); }
 .aur-shell.is-collapsed .aur-nav-link .aur-nav-count { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; }
 .aur-sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--aur-line); }
 .aur-look-switch { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 1px dashed var(--aur-line-strong); border-radius: 10px; background: transparent; color: var(--aur-ink-2); font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -582,6 +604,8 @@
 .aur-range-day.is-today .aur-range-date strong { color: var(--aur-accent-text); }
 .aur-range-count { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--aur-muted); }
 .aur-range-flag { padding: 2px 8px; border-radius: 99px; background: #FFF1E0; color: #9A4A00; font-size: 10px; font-weight: 700; }
+/* The job tab's calendar and save buttons: icon only, so no padding (it left the icons a few pixels wide). */
+.aurora .aur-main :is(.lead-job-calendar-button, .lead-job-save-button) { min-height: 32px; padding: 0; }
 .aurora .aur-main .slds-button.aur-range-tool { min-height: 28px; width: 28px; padding: 0; display: grid; place-items: center; border-radius: 8px; }
 .aur-range-note { flex-basis: 100%; margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--aur-surface); color: var(--aur-muted); font-size: 11px; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .aur-range-jobs { display: grid; gap: 6px; align-content: start; }

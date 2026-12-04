@@ -136,6 +136,14 @@ def set_move_page_cookie(response, access, token, expires_at, rep=False):
                             path=f'/move/{access.id}', secure=True, httponly=True, samesite='lax')
 
 
+def embed_policy(db) -> str:
+    """The customer page's Content-Security-Policy: framed only by itself and the websites in Settings > Customer page
+    embedding (customer_page_embed_sites). On prod CloudFront replaces it with its own fixed list."""
+    from models import CustomerPageEmbedSite
+    origins = ' '.join(origin for (origin,) in db.query(CustomerPageEmbedSite.origin).order_by(CustomerPageEmbedSite.origin))
+    return f"frame-ancestors 'self'{' ' + origins if origins else ''}; object-src 'none'; base-uri 'self'"
+
+
 @router.get('/move/s/{code}', include_in_schema=False)
 def open_short_link(code: str, db: Session = Depends(get_db)):
     """A short customer page link: on to the page's full link, while it opens."""
@@ -176,7 +184,7 @@ def initial_move_page(access_id: str, request: Request, db: Session = Depends(ge
                              'move': move_section('move', access, db, scoped_request)}
     return HTMLResponse(render(template, bootstrap), headers={
         'Cache-Control': 'no-store, private', 'Referrer-Policy': 'no-referrer',
-        'X-Content-Type-Options': 'nosniff', 'Vary': 'Cookie'})
+        'X-Content-Type-Options': 'nosniff', 'Vary': 'Cookie', 'Content-Security-Policy': embed_policy(db)})
 
 
 @router.post('/api/public-moves/{access_id}/realtime-token')
@@ -780,7 +788,8 @@ def move_section(section: Literal['move', 'inventory', 'media', 'volume', 'estim
         pickup, stops, delivery = _read_job_route(db, job)
         details = _company_details(_company_for(lead, db))
         details.pop('dot_number')  # The move section has never sent it.
-        return dict(name=lead.full_name, phone=lead.phone or '', email=lead.email or '', move_date=job.move_date or '', pickup=pickup, delivery=delivery,
+        return dict(name=lead.full_name, phone=lead.phone or '', email=lead.email or '', move_date=job.move_date or '',
+                    pickup_window_end=job.pickup_window_end.isoformat() if job.pickup_window_end else '', pickup=pickup, delivery=delivery,
                     contacts=[row.to_dict() for row in lead.contacts],
                     stops=_typed_stops(job, stops), company=details['name'], company_details=details,
                     link_sms=customer_link_sms_notice(access), link_email=customer_link_email_notice(access))
@@ -945,6 +954,7 @@ def _move_details(access, db, *, refresh_report=True, include_pricing=True, pric
         details = dict(pricing_data, name=lead.full_name, phone=lead.phone or '', email=lead.email or '',
             contacts=[{'kind': row.kind, 'value': row.value} for row in lead.contacts] or None,
             order_number=job_number(lead, job), move_date=job.move_date or '', pickup=pickup, delivery=delivery,
+            pickup_window_end=job.pickup_window_end.isoformat() if job.pickup_window_end else None,
             stops=_typed_stops(job, stops),
             company_details=company_data, item_services=inventory_selectors(access, db),
             documents=documents_for(lead, job, db))
@@ -982,7 +992,7 @@ def _move_details(access, db, *, refresh_report=True, include_pricing=True, pric
                 for row in sorted(lead.payments, key=lambda row: row.sort_order) if row.source == 'crm']
     if pricing_only:
         return dict(pricing_data, payments=payments)
-    return {'payments': payments, 'fee_tabs': pricing_data['fee_tabs'], 'tab_discounts': pricing_data['tab_discounts'], 'discount_choices': pricing_data['discount_choices'], 'price_sheet': pricing_data['price_sheet'], 'signature_status': pricing_data['signature_status'], 'work_order_available': pricing_data['work_order_available'], 'estimate_needs_update': pricing_data['estimate_needs_update'], 'signature_requires_resign': pricing_data['signature_requires_resign'], 'signature_changed': pricing_data['signature_changed'], 'pricing_error': pricing_error, 'extra_stops': extra_stops, 'elevator': elevator, 'long_carry': long_carry, 'stairs': stairs, 'storage': storage, 'shuttle': shuttle, 'google_maps_browser_key': setting('GOOGLE_MAPS_BROWSER_KEY'), 'item_questions': item_questions, 'packing_package': packing_package, 'packing_items': packing_items, 'packing_saved': job.customer_packing is not None, 'name': lead.full_name, 'phone': lead.phone or '', 'email': lead.email or '', 'contacts': [row.to_dict() for row in lead.contacts], 'move_date': job.move_date or '',
+    return {'payments': payments, 'fee_tabs': pricing_data['fee_tabs'], 'tab_discounts': pricing_data['tab_discounts'], 'discount_choices': pricing_data['discount_choices'], 'price_sheet': pricing_data['price_sheet'], 'signature_status': pricing_data['signature_status'], 'work_order_available': pricing_data['work_order_available'], 'estimate_needs_update': pricing_data['estimate_needs_update'], 'signature_requires_resign': pricing_data['signature_requires_resign'], 'signature_changed': pricing_data['signature_changed'], 'pricing_error': pricing_error, 'extra_stops': extra_stops, 'elevator': elevator, 'long_carry': long_carry, 'stairs': stairs, 'storage': storage, 'shuttle': shuttle, 'google_maps_browser_key': setting('GOOGLE_MAPS_BROWSER_KEY'), 'item_questions': item_questions, 'packing_package': packing_package, 'packing_items': packing_items, 'packing_saved': job.customer_packing is not None, 'name': lead.full_name, 'phone': lead.phone or '', 'email': lead.email or '', 'contacts': [row.to_dict() for row in lead.contacts], 'move_date': job.move_date or '', 'pickup_window_end': job.pickup_window_end.isoformat() if job.pickup_window_end else '',
             'pickup': pickup, 'delivery': delivery, 'stops': _typed_stops(job, stops),
             'unanswered_questions': required_questions,
             'pricing_required': pricing_required,
@@ -2526,6 +2536,8 @@ class CustomerDetailsPatch(BaseModel):
     phone: str | None = Field(default=None, max_length=50)
     email: str | None = Field(default=None, max_length=200)
     move_date: str | None = None
+    # The pickup window's last day (YYYY-MM-DD); empty: the pickup date alone.
+    pickup_window_end: str | None = Field(default=None, max_length=20)
     pickup: str | None = Field(default=None, max_length=500)
     delivery: str | None = Field(default=None, max_length=500)
     contacts: list[LeadContactInput] | None = Field(default=None, max_length=10)
@@ -2588,6 +2600,13 @@ def update_customer_details(body: CustomerDetailsPatch, access: PublicMoveAccess
                         _assert_meeting_before_move_date(job, [req.scheduled_at], label='Existing appointment')
             except ValueError as e:
                 raise HTTPException(400, {'field': 'move_date', 'message': 'Enter a valid pickup date.'}) from e
+    # After the pickup date, which clears an earlier end when it changes.
+    if body.pickup_window_end is not None:
+        from routes.leads import pickup_window_end
+        try:
+            job.pickup_window_end = pickup_window_end(job.move_date, body.pickup_window_end)
+        except HTTPException as exc:
+            raise HTTPException(400, {'field': 'pickup_window_end', 'message': exc.detail}) from exc
 
     if body.pickup is not None or body.delivery is not None:
         job.pickup_zip = new_pickup
@@ -2855,7 +2874,7 @@ def deliver_customer_link_email(lead, access, db):
         return {'ok': True, 'skipped': True}
     # From the company's own address, the way the verification codes are sent.
     from customer_email_auth import send_company_email
-    send_company_email(lead.email, 'Your moving estimate', customer_link_message(access), _company_for(lead, db))
+    send_company_email(lead.email, 'Your moving estimate', customer_link_message(access), _company_for(lead, db), lead=lead)
     local, _, domain = lead.email.strip().partition('@')
     access.link_email_sent_at = NOW()
     access.link_email_hint = local[:1] + '***@' + domain

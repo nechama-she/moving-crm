@@ -728,6 +728,24 @@ Resources:
             ReferrerPolicy: no-referrer
             Override: true
 
+  # Dev's customer page (/move/*): its frame-ancestors come from the API, which reads the websites in Settings >
+  # Customer page embedding (Override false keeps them); this fixed list only fills in a response without one.
+  CustomerPageEmbedHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Condition: IsDevEnvironment
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub moving-crm-customer-page-embed-${Environment}
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: !Sub "frame-ancestors 'self' ${PublicMoveEmbedOrigins}; object-src 'none'; base-uri 'self'"
+            Override: false
+          ContentTypeOptions:
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: no-referrer
+            Override: true
+
   CloudFrontDistribution:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -794,7 +812,7 @@ Resources:
             TargetOriginId: ApiOrigin
             ViewerProtocolPolicy: redirect-to-https
             AllowedMethods: [GET, HEAD, OPTIONS]
-            ResponseHeadersPolicyId: !Ref CustomerPageResponseHeaders
+            ResponseHeadersPolicyId: !If [IsDevEnvironment, !Ref CustomerPageEmbedHeaders, !Ref CustomerPageResponseHeaders]
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
             OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
           - PathPattern: /api/*
@@ -1618,8 +1636,7 @@ Resources:
           NEW_LEAD_SMS_DRY_RUN: !If [IsProd, "false", "true"]
           REP_ASSIGNMENT_SMS_DRY_RUN: !If [IsProd, "false", "true"]
           # The welcome email: on prod, to the customer; on dev, only to the test address.
-          WELCOME_EMAIL_DRY_RUN: "false"
-          WELCOME_EMAIL_REDIRECT_TO: !If [IsProd, "", "nechamashemesh@gmail.com"]
+          WELCOME_EMAIL_DRY_RUN: !If [IsProd, "false", "true"]
           # The welcome Messenger/Instagram message: a dry run everywhere for now; each one is on the Outreach page
           # (Welcome Meta) with the message it would send.
           WELCOME_META_DRY_RUN: "true"
@@ -2150,6 +2167,21 @@ Resources:
         Arn: !GetAtt ApiLambdaFunction.Arn
         RoleArn: !GetAtt AutoAssignSchedulerRole.Arn
         Input: !Sub '{"trigger":"auto_assign_backlog","schedule":"moving-crm-auto-assign-${Environment}"}'
+
+  # Gmail stops telling the CRM about a company's new mail after 7 days unless renewed: renewed once a day.
+  GmailWatchScheduler:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub moving-crm-gmail-watch-${Environment}
+      Description: Renews Gmail new-mail notices for the connected companies
+      ScheduleExpression: "cron(0 6 * * ? *)"
+      ScheduleExpressionTimezone: America/New_York
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !GetAtt ApiLambdaFunction.Arn
+        RoleArn: !GetAtt AutoAssignSchedulerRole.Arn
+        Input: '{"job":"gmail_watch"}'
 
   # ===========================================================================
   # LEAD FOLLOWUP LAMBDA

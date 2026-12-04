@@ -1430,6 +1430,11 @@ input, select, textarea, button {
 .lead-files-upload { border: 1px solid #0176d3; border-radius: 4px; background: #fff; color: #0176d3; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .lead-files-upload input { display: none; }
 .lead-files-empty { padding: 14px; color: #706e6b; font-size: 12px; text-align: center; }
+/* A job's signing history (earlier signings, each signature's copy): closed until opened; office only. */
+.lead-files-history { border-top: 1px solid #dddbda; }
+.lead-files-history > summary { padding: 9px 11px; cursor: pointer; color: #032d60; font-size: 12px; font-weight: 700; background: #fafaf9; }
+.lead-files-history > summary small { margin-left: 6px; color: #706e6b; font-weight: 400; }
+.lead-files-list + .lead-files-list { border-top: 1px solid #dddbda; }
 .lead-files-list { display: grid; }
 .lead-files-list article { min-width: 0; padding: 10px 11px; display: grid; grid-template-columns: 20px 38px minmax(0, 1fr); align-items: center; gap: 10px; border-bottom: 1px solid #e5e5e5; }
 .lead-files-list article:last-child { border-bottom: 0; }
@@ -1504,3 +1509,8 @@ input, select, textarea, button {
 .activity-notice-close { flex: none; display: grid; place-items: center; width: 32px; height: 32px; margin: 6px 6px 0 0; border: 0; border-radius: 8px; background: transparent; color: var(--aur-muted, #64748b); cursor: pointer; }
 .activity-notice-close:hover, .activity-notice-open:hover strong { color: var(--aur-accent, #0176d3); }
 .queue-activity-marked td { background: #fff7d6; }
+
+/* Dispatch calendar: a busy week's one-line job bars show the full card on hover (or keyboard focus). */
+.dispatch-bar-details { display: none; position: absolute; top: 0; left: 0; z-index: 20; min-width: 100%; width: max-content; max-width: 280px; background: #fff; border-radius: 4px; box-shadow: 0 8px 24px rgba(15, 23, 42, .22); }
+.dispatch-bar.is-compact:hover, .dispatch-bar.is-compact:focus-within { z-index: 20 !important; }
+.dispatch-bar.is-compact:hover .dispatch-bar-details, .dispatch-bar.is-compact:focus-within .dispatch-bar-details { display: block; }

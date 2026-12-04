@@ -45,6 +45,7 @@ const ImpersonateUsersPage = lazy(() => import("./ImpersonateUsersPage"));
 const ChatsPage = lazy(() => import("./UnifiedCommunicationsPage"));
 const UnansweredMessagesPage = lazy(() => import("./UnansweredMessagesPage"));
 const IgnoredCallNumbersPage = lazy(() => import("./IgnoredCallNumbersPage"));
+const EmbedSitesPage = lazy(() => import("./EmbedSitesPage"));
 const ReportsPage = lazy(() => import("./ReportsPage"));
 const CustomerPageBookingsPage = lazy(() => import("./CustomerPageBookingsPage"));
 const StatsPage = lazy(() => import("./StatsPage"));
@@ -132,6 +133,7 @@ function ProtectedRoutes() {
           <Route path="/settings/pending-duplications" element={<Navigate to="/pending-duplications" replace />} />
           <Route path="/settings/priorities" element={user?.role === "admin" ? <PrioritiesPage /> : <Navigate to="/" replace />} />
           <Route path="/settings/duplication-rules" element={user?.role === "admin" ? <LeadDuplicationRulesPage /> : <Navigate to="/" replace />} />
+          <Route path="/settings/embed-sites" element={user?.role === "admin" ? <EmbedSitesPage /> : <Navigate to="/" replace />} />
           <Route path="/settings/ignored-call-numbers" element={user?.role === "admin" ? <IgnoredCallNumbersPage /> : <Navigate to="/" replace />} />
           <Route path="/settings/impersonate" element={<ImpersonateUsersPage />} />
           <Route path="/settings/access-history" element={user?.role === "admin" ? <AccessHistoryPage /> : <Navigate to="/" replace />} />
@@ -146,7 +148,7 @@ function ProtectedRoutes() {
   // Admins see each new Customer Activity event as a notice, on every page.
   const activityNotice = user?.role === "admin" && token ? <CustomerActivityNotice token={token} /> : null;
   const impersonationBanner = isImpersonating ? <div className="impersonation-banner"><span>Viewing CRM as <strong>{user?.name}</strong> ({user?.role}).</span><button className="slds-button" type="button" onClick={() => { stopImpersonating(); window.location.assign("/settings/impersonate"); }}>Return to {previousUser?.name || "Previous User"}</button></div> : null;
-  if (aurora) return <AuroraShell banner={impersonationBanner}>{routes}{activityNotice}</AuroraShell>;
+  if (aurora) return <AuroraShell banner={impersonationBanner} bell={activityNotice}>{routes}</AuroraShell>;
   return (
     <div className="crm-shell" style={{ display: "flex", flexDirection: "column", height: "100vh" }}>
       {impersonationBanner}

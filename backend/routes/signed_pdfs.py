@@ -19,6 +19,9 @@ KIND_TITLES = {'estimate': 'Estimate', 'bill_of_lading': 'Bill of Lading'}
 def list_signed_pdfs(lead_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from routes.leads import _get_visible_lead_or_404
     lead = _get_visible_lead_or_404(lead_id, user, db)
+    # The signing history is for the office: dispatch and foremen see the current documents only.
+    if user.role in ('dispatch', 'foreman'):
+        return {'items': []}
     rows = (db.query(SignedPdfArchive).filter(SignedPdfArchive.lead_id == lead.id)
             .order_by(SignedPdfArchive.signed_at.desc()).all())
     return {'items': [{'id': row.id, 'job_id': row.job_id, 'kind': row.kind, 'title': KIND_TITLES.get(row.kind, row.kind),
@@ -30,6 +33,8 @@ def list_signed_pdfs(lead_id: str, user: User = Depends(get_current_user), db: S
 def signed_pdf_url(lead_id: str, archive_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from routes.leads import _get_visible_lead_or_404
     lead = _get_visible_lead_or_404(lead_id, user, db)
+    if user.role in ('dispatch', 'foreman'):
+        raise HTTPException(403, 'Signed PDF history is not available')
     row = db.query(SignedPdfArchive).filter_by(id=archive_id, lead_id=lead.id).first()
     if row is None:
         raise HTTPException(404, 'Signed PDF not found')

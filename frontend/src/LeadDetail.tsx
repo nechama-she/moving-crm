@@ -60,6 +60,8 @@ type LeadAttachment = {
   uploaded_by_name?: string;
   // A customer page document (signed estimate, Bill of Lading, work order, invoice): opened and downloaded, never renamed, moved or deleted.
   document?: boolean;
+  // An earlier signing's estimate or Bill of Lading: under the job files' History.
+  history?: boolean;
 };
 
 type LeadJobItem = {
@@ -88,6 +90,8 @@ type LeadJobItem = {
   delivery_zip: string;
   stops: string[];
   move_date: string;
+  // The pickup window's last day; empty: the move date alone.
+  pickup_window_end: string;
   booked_move_date: string;
   price: number | null;
   // SmartMoving's total, as its sync last sent it; shown here only.
@@ -314,6 +318,7 @@ type LeadJobDraft = {
   delivery_zip: string;
   stops: string[];
   move_date: string;
+  pickup_window_end: string;
   booked_move_date: string;
   price: string;
   notes: string;
@@ -489,6 +494,7 @@ export default function LeadDetail() {
     delivery_zip: "",
     stops: [],
     move_date: "",
+    pickup_window_end: "",
     booked_move_date: "",
     price: "",
     notes: "",
@@ -675,6 +681,7 @@ export default function LeadDetail() {
       delivery_zip: item.delivery_zip || "",
       stops: [...item.stops],
       move_date: item.move_date || "",
+      pickup_window_end: item.pickup_window_end || "",
       booked_move_date: item.booked_move_date || "",
       price: item.price == null ? "" : String(item.price),
       notes: item.notes || "",
@@ -736,6 +743,7 @@ export default function LeadDetail() {
         delivery_zip: String(item.delivery_zip || ""),
         stops: parseStops(item.stops),
         move_date: String(item.move_date || ""),
+        pickup_window_end: String(item.pickup_window_end || ""),
         booked_move_date: String(item.booked_move_date || ""),
         price: item.price == null ? null : Number(item.price),
         smartmoving_price: item.smartmoving_price == null ? null : Number(item.smartmoving_price),
@@ -856,6 +864,7 @@ export default function LeadDetail() {
           delivery_zip: draft.delivery_zip,
           stops: draft.stops,
           move_date: draft.move_date,
+          pickup_window_end: draft.pickup_window_end,
           booked_move_date: draft.booked_move_date,
           price: draft.price.trim() === "" ? null : Number(draft.price),
           notes: draft.notes,
@@ -904,6 +913,7 @@ export default function LeadDetail() {
         delivery_zip: "",
         stops: [],
         move_date: "",
+        pickup_window_end: "",
         booked_move_date: "",
         price: "",
         notes: "",
@@ -1863,6 +1873,7 @@ export default function LeadDetail() {
         companyPhone={lead.company_phone ? String(lead.company_phone) : ""}
         repPhone={lead.assigned_rep_phone ? String(lead.assigned_rep_phone) : ""}
         companyName={lead.company_name ? String(lead.company_name) : ""}
+        emailCount={Number(lead.email_count) || 0}
       />
     ) : (
       <p style={{ color: "#706e6b", fontSize: 13 }}>No conversation available for this lead.</p>
@@ -2190,58 +2201,74 @@ export default function LeadDetail() {
                             {uploadingCount > 0 ? "Uploading…" : "Upload files"}
                         </label>
                       </header>
-                      {jobAttachments.length === 0 ? <div className="lead-files-empty">No files attached to this job.{user?.role === "admin" ? " Drag a file here to move it." : ""}</div> : (
-                        <div className="lead-files-list">
-                          {jobAttachments.map((attachment) => (
-                            <article key={attachment.id} draggable={user?.role === "admin" && !attachment.document} onDragStart={(event) => startAttachmentDrag(event, attachment.id)}>
-                              <input
-                                type="checkbox"
-                                aria-label={`Select ${attachment.file_name}`}
-                                checked={selectedAttachmentIds.includes(attachment.id)}
-                                onChange={() => toggleAttachmentSelection(attachment.id)}
-                                style={{ flex: "0 0 auto" }}
-                              />
-                              <span className="lead-file-type">{fileIcon(attachment.file_name)}</span>
-                              <div className="lead-file-info">
-                                {renamingId === attachment.id ? (
-                                  <div className="lead-file-rename">
-                                    <input value={renameValue} onChange={(event) => setRenameValue(event.target.value)} />
-                                    <button className="slds-button" type="button" onClick={() => void renameAttachment(attachment.id, renameValue, job.id)}>Save</button>
-                                    <button className="slds-button" type="button" onClick={() => { setRenamingId(""); setRenameValue(""); }}>Cancel</button>
-                                  </div>
-                                ) : <strong title={attachment.file_name}>{attachment.file_name}</strong>}
-                                <small>{[attachment.document && !attachment.file_size ? "" : `${Math.max(1, Math.round((attachment.file_size || 0) / 1024))} KB`, attachment.created_at ? new Date(attachment.created_at).toLocaleString() : "", attachment.uploaded_by_name || ""].filter(Boolean).join(" · ")}</small>
+                      {(() => {
+                        // The job's files: its current documents first (signed estimate, Bill of Lading, work order,
+                        // invoice), then the files added to it, then the signing history (earlier signings and each
+                        // signature's copy), which dispatch does not see.
+                        const order = (attachment: LeadAttachment) => attachment.id.startsWith("estimate-") ? 0
+                          : attachment.id.startsWith("bill-of-lading-") ? 1 : attachment.id === "work-order" ? 2 : 3;
+                        const documents = jobAttachments.filter((attachment) => attachment.document && !attachment.history).sort((a, b) => order(a) - order(b));
+                        const added = jobAttachments.filter((attachment) => !attachment.document);
+                        const earlier = jobAttachments.filter((attachment) => attachment.document && attachment.history);
+                        const copies = signedPdfs[job.id] || [];
+                        const renderFile = (attachment: LeadAttachment) => (
+                          <article key={attachment.id} draggable={user?.role === "admin" && !attachment.document} onDragStart={(event) => startAttachmentDrag(event, attachment.id)}>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${attachment.file_name}`}
+                              checked={selectedAttachmentIds.includes(attachment.id)}
+                              onChange={() => toggleAttachmentSelection(attachment.id)}
+                              style={{ flex: "0 0 auto" }}
+                            />
+                            <span className="lead-file-type">{fileIcon(attachment.file_name)}</span>
+                            <div className="lead-file-info">
+                              {renamingId === attachment.id ? (
+                                <div className="lead-file-rename">
+                                  <input value={renameValue} onChange={(event) => setRenameValue(event.target.value)} />
+                                  <button className="slds-button" type="button" onClick={() => void renameAttachment(attachment.id, renameValue, job.id)}>Save</button>
+                                  <button className="slds-button" type="button" onClick={() => { setRenamingId(""); setRenameValue(""); }}>Cancel</button>
+                                </div>
+                              ) : <strong title={attachment.file_name}>{attachment.file_name}</strong>}
+                              <small>{[attachment.document && !attachment.file_size ? "" : `${Math.max(1, Math.round((attachment.file_size || 0) / 1024))} KB`, attachment.created_at ? new Date(attachment.created_at).toLocaleString() : "", attachment.uploaded_by_name || ""].filter(Boolean).join(" · ")}</small>
+                            </div>
+                            <div className="lead-file-actions">
+                              <button className="slds-button" type="button" onClick={() => void openPreview(attachment.id, attachment.file_name, attachment.content_type, job.id)}>{attachment.is_external_link ? "Open" : "Preview"}</button>
+                              <button className="slds-button" type="button" onClick={() => void downloadAttachment(attachment.id, attachment.file_name, job.id)}>{attachment.is_external_link ? "Open link" : "Download"}</button>
+                              {canEditJobs && !attachment.document ? (
+                                <>
+                                  <button className="slds-button" type="button" onClick={() => { setRenamingId(attachment.id); setRenameValue(attachment.file_name); }}>Rename</button>
+                                  <button type="button" className="slds-button danger" onClick={() => { if (window.confirm("Delete this file?")) void deleteAttachment(attachment.id, job.id); }}>Delete</button>
+                                </>
+                              ) : null}
+                            </div>
+                          </article>
+                        );
+                        return <>
+                          {!documents.length && !added.length ? <div className="lead-files-empty">No files attached to this job.{user?.role === "admin" ? " Drag a file here to move it." : ""}</div> : null}
+                          {documents.length ? <div className="lead-files-list" aria-label={`Job ${job.job_order} documents`}>{documents.map(renderFile)}</div> : null}
+                          {added.length ? <div className="lead-files-list" aria-label={`Job ${job.job_order} attachments`}>{added.map(renderFile)}</div> : null}
+                          {earlier.length || copies.length ? (
+                            <details className="lead-files-history">
+                              <summary>History <small>{earlier.length + copies.length} signed file{earlier.length + copies.length === 1 ? "" : "s"}</small></summary>
+                              <div className="lead-files-list" aria-label={`Job ${job.job_order} signing history`}>
+                                {earlier.map(renderFile)}
+                                {copies.map((pdf) => (
+                                  <article key={pdf.id}>
+                                    <span className="lead-file-type">PDF</span>
+                                    <div className="lead-file-info">
+                                      <strong title={pdf.title}>{`Signed ${pdf.title}${pdf.spot ? ` (signature ${pdf.spot})` : ""}`}</strong>
+                                      <small>{[`Signed by ${pdf.signer_name}`, new Date(pdf.signed_at).toLocaleString()].join(" · ")}</small>
+                                    </div>
+                                    <div className="lead-file-actions">
+                                      <button className="slds-button" type="button" onClick={() => void openSignedPdf(pdf.id)}>Open</button>
+                                    </div>
+                                  </article>
+                                ))}
                               </div>
-                              <div className="lead-file-actions">
-                                <button className="slds-button" type="button" onClick={() => void openPreview(attachment.id, attachment.file_name, attachment.content_type, job.id)}>{attachment.is_external_link ? "Open" : "Preview"}</button>
-                                <button className="slds-button" type="button" onClick={() => void downloadAttachment(attachment.id, attachment.file_name, job.id)}>{attachment.is_external_link ? "Open link" : "Download"}</button>
-                                {canEditJobs && !attachment.document ? (
-                                  <>
-                                    <button className="slds-button" type="button" onClick={() => { setRenamingId(attachment.id); setRenameValue(attachment.file_name); }}>Rename</button>
-                                    <button type="button" className="slds-button danger" onClick={() => { if (window.confirm("Delete this file?")) void deleteAttachment(attachment.id, job.id); }}>Delete</button>
-                                  </>
-                                ) : null}
-                              </div>
-                            </article>
-                          ))}
-                        </div>
-                      )}
-                      {(signedPdfs[job.id] || []).length > 0 && (
-                        <div className="lead-files-list" aria-label={`Job ${job.job_order} signed PDFs`}>
-                          {(signedPdfs[job.id] || []).map((pdf) => (
-                            <article key={pdf.id}>
-                              <span className="lead-file-type">PDF</span>
-                              <div className="lead-file-info">
-                                <strong title={pdf.title}>{`Signed ${pdf.title}${pdf.spot ? ` (signature ${pdf.spot})` : ""}`}</strong>
-                                <small>{[`Signed by ${pdf.signer_name}`, new Date(pdf.signed_at).toLocaleString()].join(" · ")}</small>
-                              </div>
-                              <div className="lead-file-actions">
-                                <button className="slds-button" type="button" onClick={() => void openSignedPdf(pdf.id)}>Open</button>
-                              </div>
-                            </article>
-                          ))}
-                        </div>
-                      )}
+                            </details>
+                          ) : null}
+                        </>;
+                      })()}
                     </section>
                   ))}
                 </div>
@@ -2862,12 +2889,22 @@ export default function LeadDetail() {
                 const primaryJob = leadJobs.find((job) => job.job_order === 1);
                 const [year, month, day] = String(primaryJob?.move_date || "").split("-").map(Number);
                 const moveDate = year && month && day ? new Date(year, month - 1, day).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+                // The pickup window: the move date alone, or the range set (as the dispatch calendar shows it).
+                const short = (offset: number) => new Date(year, month - 1, day + offset).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+                const [endYear, endMonth, endDay] = String(primaryJob?.pickup_window_end || "").split("-").map(Number);
+                const windowEnd = endYear && endMonth && endDay
+                  ? new Date(endYear, endMonth - 1, endDay).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "";
+                const pickupWindow = moveDate ? (windowEnd && windowEnd !== short(0) ? `${short(0)} - ${windowEnd}` : short(0)) : "";
                 const total = primaryJob?.charges.length ? primaryJob.charges.reduce((sum, charge) => sum + charge.total_cost, 0) : null;
                 return <>
                   <div className="lead-header-field">
                     <div className="lead-header-label">Move date</div>
                     <span className="lead-header-text">{moveDate || <span className="lead-header-empty">Not set</span>}</span>
                   </div>
+                  {pickupWindow ? <div className="lead-header-field">
+                    <div className="lead-header-label">Pickup window</div>
+                    <span className="lead-header-text">{pickupWindow}</span>
+                  </div> : null}
                   <div className="lead-header-field">
                     <div className="lead-header-label">Total</div>
                     <span className="lead-header-text">{total == null ? <span className="lead-header-empty">Not priced</span> : `$${total.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</span>
@@ -3275,9 +3312,21 @@ export default function LeadDetail() {
                         </span>
                         <JobDatePicker
                           value={draft.move_date}
-                          onChange={(dateStr) => setJobDrafts((prev) => ({ ...prev, [job.id]: { ...draft, move_date: dateStr } }))}
+                          onChange={(dateStr) => setJobDrafts((prev) => ({ ...prev, [job.id]: { ...draft, move_date: dateStr, pickup_window_end: dateStr === draft.move_date ? draft.pickup_window_end : "" } }))}
                           disabled={!canEditJobs}
                           type="move"
+                        />
+                      </div>
+                      <div style={{ width: 140 }}>
+                        <span style={{ display: "block", marginBottom: 4, fontSize: 11, fontWeight: 600, color: "#475569" }}>
+                          Pickup Window Ends
+                        </span>
+                        <JobDatePicker
+                          value={draft.pickup_window_end}
+                          onChange={(dateStr) => setJobDrafts((prev) => ({ ...prev, [job.id]: { ...draft, pickup_window_end: dateStr } }))}
+                          disabled={!canEditJobs || !draft.move_date}
+                          type="move"
+                          placeholder="Move date only"
                         />
                       </div>
                       <div style={{ width: 140 }}>

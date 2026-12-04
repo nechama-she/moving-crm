@@ -1,4 +1,5 @@
 import FollowupFilters, { localDate } from './FollowupFilters';
+import UnansweredEmails from "./UnansweredEmails";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { activityActor, activityLabel, type ActivityRow } from "./customerActivity";
@@ -24,7 +25,7 @@ function SmartMovingCell({ row }: { row: SmartMovingFields }) {
 const smartMovingHeader = <th style={{ padding: "13px 16px", color: "#475569", fontSize: 12, textAlign: "left", background: "#f8fafc" }}>SmartMoving</th>;
 
 type MessageTab = "unanswered" | "ended";
-type QueueTab = "messages" | "calls" | "leads" | "followups" | "signatures" | "customer-page" | "customer-chat" | "message-state" | "missed-call-state" | "stale-state" | "contact-history";
+type QueueTab = "messages" | "emails" | "calls" | "leads" | "followups" | "signatures" | "customer-page" | "customer-chat" | "message-state" | "missed-call-state" | "stale-state" | "contact-history";
 // An estimate or a Bill of Lading spot signed on a customer page.
 type LeadTab = "new" | "overdue";
 type MessageRow = SmartMovingFields & { channel: string; message_id: string; lead_id: string; client_identifier: string; company_identifier: string; client: string; client_number: string; message: string; attachments?: MessageAttachment[]; rep: string; company: string; destination_number: string; destination_name: string; occurred_at: string };
@@ -36,7 +37,7 @@ type RawMessageState = SmartMovingFields & { channel: string; message_id: string
 type RawMissedCallState = SmartMovingFields & { client_identifier: string; company_identifier: string; call_id: string; lead_id: string | null; missed_count: number; first_missed_at: string; latest_missed_at: string };
 type CustomerPageTab = "all" | "opened" | "code_requested" | "verified";
 // The work queue's cards in their default order; each user can put them in their own (QUEUE_CARDS in unanswered_messages.py).
-const QUEUE_CARDS = ["customer-page", "customer-chat", "messages", "calls", "leads", "followups", "signatures", "message-state", "missed-call-state", "first-contact-state"] as const;
+const QUEUE_CARDS = ["customer-page", "customer-chat", "messages", "emails", "calls", "leads", "followups", "signatures", "message-state", "missed-call-state", "first-contact-state"] as const;
 type QueueCard = typeof QUEUE_CARDS[number];
 // The user's saved order, with any card it does not name in its default place: after the card before it by default.
 function arrangeCards(saved: string[]): QueueCard[] {
@@ -169,13 +170,14 @@ export default function UnansweredMessagesPage() {
   const [searchParams] = useSearchParams();
   const markedActivity = searchParams.get("activity") || "";
   const markedCustomerPage = searchParams.get("customer_page") || "";
-  const markedQueue = searchParams.get("queue") === "customer-chat" ? "customer-chat" : searchParams.get("queue") === "customer-page" ? "customer-page" : null;
+  const markedQueue = searchParams.get("queue") === "customer-chat" ? "customer-chat" : searchParams.get("queue") === "customer-page" ? "customer-page"
+    : searchParams.get("queue") === "emails" ? "emails" : null;
   const [queueTab, setQueueTab] = useState<QueueTab>(() => {
     if (searchParams.get("activity")) return "signatures";
     if (markedQueue) return markedQueue;
     try {
       const saved = sessionStorage.getItem("sales-work-queue.tab");
-      return (["messages", "calls", "leads", "followups", "signatures", "customer-page", "customer-chat", "message-state", "missed-call-state", "stale-state", "contact-history"] as string[]).includes(saved || "") ? saved as QueueTab : "messages";
+      return (["messages", "emails", "calls", "leads", "followups", "signatures", "customer-page", "customer-chat", "message-state", "missed-call-state", "stale-state", "contact-history"] as string[]).includes(saved || "") ? saved as QueueTab : "messages";
     } catch { return "messages"; }
   });
   const [tab, setTab] = useState<MessageTab>(() => {
@@ -194,6 +196,9 @@ export default function UnansweredMessagesPage() {
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const [counts, setCounts] = useState({ unanswered: 0, ended: 0 });
   const [globalCounts, setGlobalCounts] = useState({ unanswered: 0, ended: 0 });
+  // Unanswered Emails' count: from the queue's summary, then from the tab's own list.
+  const [emailCount, setEmailCount] = useState(0);
+  const [emailsRevision, setEmailsRevision] = useState(0);
   const [missedCalls, setMissedCalls] = useState<MissedCallRow[]>([]);
   const [missedCallCount, setMissedCallCount] = useState(0);
   const [globalMissedCallCount, setGlobalMissedCallCount] = useState(0);
@@ -374,6 +379,7 @@ export default function UnansweredMessagesPage() {
       const data = await response.json();
       setQueueStatus({ enabled: Boolean(data.enabled), ready: Boolean(data.ready), stale: Boolean(data.stale), updated_at: data.updated_at || null });
       setGlobalCounts(data.messages);
+      setEmailCount(data.emails?.unanswered || 0);
       setGlobalMissedCallCount(data.missed_calls);
       if (data.first_contact) setGlobalFirstContactCounts(data.first_contact);
       // The user's card order, taken once: later counts never undo a card being moved.
@@ -850,6 +856,12 @@ export default function UnansweredMessagesPage() {
   };
 
   useRealtimeUpdates(token, (event) => {
+    // Unanswered Emails: the count as the server now has it; an open Emails tab reads its list again.
+    if (event.type === "email_state_changed") {
+      setEmailCount(Number(event.unanswered) || 0);
+      setEmailsRevision((value) => value + 1);
+      return;
+    }
     if (event.type === "customer_activity") {
       void loadSignatures();
       return;
@@ -1073,6 +1085,7 @@ export default function UnansweredMessagesPage() {
 
   const queueCards: Record<QueueCard, { label: string; count: React.ReactNode; description: string; active: boolean; open: () => void }> = {
     "messages": { label: "Unanswered Messages", count: globalCounts.unanswered, description: "Client messages waiting for a response", active: queueTab === "messages", open: () => setQueueTab("messages") },
+    "emails": { label: "Unanswered Emails", count: emailCount, description: "Customer emails waiting for a reply", active: queueTab === "emails", open: () => setQueueTab("emails") },
     "calls": { label: "Missed Calls", count: globalMissedCallCount, description: "Missed calls without a later contact attempt", active: queueTab === "calls", open: () => setQueueTab("calls") },
     "customer-page": { label: "Customer Page", count: loadingCustomerPage ? "Loading..." : customerPageCounts.opened + customerPageCounts.code_requested + customerPageCounts.verified, description: "Customers who opened their page", active: queueTab === "customer-page", open: () => setQueueTab("customer-page") },
     "customer-chat": { label: "Customer Chat", count: loadingCustomerPage ? "Loading..." : customerPageCounts.chat, description: "Customers who started the chat on their page", active: queueTab === "customer-chat", open: () => setQueueTab("customer-chat") },
@@ -1294,6 +1307,8 @@ export default function UnansweredMessagesPage() {
           </table>
         </div>
       </section> : null}
+
+      {queueTab === "emails" && token ? <UnansweredEmails token={token} revision={emailsRevision} marked={searchParams.get("email") || ""} onCountChange={setEmailCount} /> : null}
 
       {queueTab === "messages" ? <section style={{ background: "#fff", border: "1px solid #d8dde6", borderRadius: 10, overflow: "hidden" }}>
         <div style={{ padding: "16px 18px 0" }}>

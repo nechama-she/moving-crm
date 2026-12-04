@@ -60,6 +60,7 @@ export default function AuroraSettings() {
       entry("Automated Messenger/Instagram templates", "/settings/meta-templates", "The welcome message on Messenger or Instagram.", "template"),
       entry("Message templates", "/settings/message-templates", "Messages to pick from when texting a lead, per company.", "template"),
       entry("Ignored numbers", "/settings/ignored-call-numbers", "Exclude numbers from the sales work queue.", "block"),
+      entry("Customer page embedding", "/settings/embed-sites", "Websites allowed to show the customer page inside them.", "monitor"),
       { label: "LiveSwitch", description: "Virtual estimates over video.", icon: "video" },
     ] : [] },
   ];

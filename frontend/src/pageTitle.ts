@@ -32,6 +32,7 @@ const TITLES: Record<string, string> = {
   '/settings/duplication-rules': 'Duplication rules',
   '/settings/priorities': 'Priorities',
   '/settings/ignored-call-numbers': 'Ignored numbers',
+  '/settings/embed-sites': 'Customer page embedding',
   '/settings/impersonate': 'View as user',
   '/settings/access-history': 'Access history',
   '/pricing': 'Pricing',

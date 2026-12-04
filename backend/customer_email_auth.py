@@ -48,12 +48,18 @@ def _code_email(code, company_name):
     return subject, text, body
 
 
-def send_company_email(email, subject, text, company, html_body=None):
+def send_company_email(email, subject, text, company, html_body=None, lead=None):
     """An email from the company's own address, the same SES sender the codes use: its text, and its HTML when
     given (email apps show the HTML, the text is for those that cannot)."""
     sender = ((getattr(company, 'sender_email', None) or '') if company else '').strip()
     if not sender:
         raise HTTPException(503, "This company has no sender email set up, so the email can't be sent.")
+    # A company on Google sends through its Gmail, so the email is in its Sent folder.
+    import gmail_mail
+    if gmail_mail.uses_gmail(company):
+        # Sent from a lead: saved on that lead (Gmail companies).
+        gmail_mail.send(company, email.strip(), subject, text, html_body, lead=lead)
+        return
     company_name = (getattr(company, 'name', None) or '').strip() or 'Your moving team'
     try:
         ses_client().send_email(
@@ -98,6 +104,13 @@ def send_email_code(email, code, access_id, company=None):
     if sender:
         company_name = (getattr(company, 'name', None) or '').strip() or 'Your moving team'
         subject, text, body = _code_email(code, company_name)
+        # A company on Google sends the code through its Gmail, so it is in the Sent folder too.
+        import gmail_mail
+        if gmail_mail.uses_gmail(company):
+            record('attempting', 'Gmail')
+            gmail_mail.send(company, email, subject, text, body)
+            record('accepted', 'Gmail')
+            return
         record('attempting', 'SES')
         try:
             response = ses_client().send_email(

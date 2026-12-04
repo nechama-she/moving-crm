@@ -22,7 +22,7 @@ from auth import require_admin
 from database import get_db
 from db import calls_table, conversations_table, sms_messages_table
 import customer_page_states
-from models import AppSetting, Company, CustomerPageState, Lead, MessageState, MissedCallState, User, FirstContactState, WorkQueueCardOrder
+from models import AppSetting, Company, CustomerPageState, Email, EmailLead, EmailState, Lead, MessageState, MissedCallState, User, FirstContactState, WorkQueueCardOrder
 from realtime import publish_realtime_event
 from ended_chat_retention import visible_message_states
 from work_queue_rules import _digits, _epoch, _smartmoving_created_at
@@ -31,7 +31,7 @@ router = APIRouter(prefix="/api/unanswered-messages", tags=["Unanswered Messages
 logger = logging.getLogger("moving-crm")
 IGNORED_CALL_NUMBERS_SETTING = "sales_work_queue.ignored_call_numbers"
 # The Sales Work Queue's cards (UnansweredMessagesPage.tsx QUEUE_CARDS), which a user can put in their own order.
-QUEUE_CARDS = {"messages", "calls", "customer-page", "customer-chat", "leads", "followups", "signatures",
+QUEUE_CARDS = {"messages", "emails", "calls", "customer-page", "customer-chat", "leads", "followups", "signatures",
                "message-state", "missed-call-state", "first-contact-state"}
 COMMUNICATION_TIMESTAMP_INDEX = "record-type-timestamp-index"
 OPEN_SALES_STATUSES = ("new", "contacted", "quoted")
@@ -128,11 +128,13 @@ def queue_summary(user: User = Depends(require_admin), db: Session = Depends(get
         func.count().filter(FirstContactState.waiting_since > cutoff),
         func.count().filter(FirstContactState.waiting_since <= cutoff),
     ).one()
+    emails_unanswered = db.query(func.count()).select_from(EmailState).filter(EmailState.conversation_ended.is_(False)).scalar()
     card_order = [card for (card,) in db.query(WorkQueueCardOrder.card).filter(WorkQueueCardOrder.user_id == user.id)
                   .order_by(WorkQueueCardOrder.position)]
     # The Follow-ups card reads its count from the follow-up list response.
     return {"enabled": False, "ready": False, "card_order": card_order,
             "messages": {"unanswered": message_counts.get(False, 0), "ended": message_counts.get(True, 0)},
+            "emails": {"unanswered": emails_unanswered},
             "missed_calls": calls, "first_contact": {"new": first_new, "overdue": first_overdue}}
 
 
@@ -1012,3 +1014,45 @@ def set_conversation_ended(
     }
     publish_realtime_event(realtime_event)
     return {"message_id": state.message_id, "conversation_ended": state.conversation_ended, "event": realtime_event}
+
+
+# Unanswered Emails: as Unanswered Messages, from the companies' Gmail (email_states). Ended ones stay listed a day.
+@router.get("/emails")
+def list_email_states(ended: bool = Query(False), _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    visible = or_(EmailState.conversation_ended.is_(False), EmailState.ended_at > cutoff)
+    counts = dict(db.query(EmailState.conversation_ended, func.count()).filter(visible).group_by(EmailState.conversation_ended).all())
+    rows = (db.query(EmailState, Email, Company.name).join(Email, Email.id == EmailState.email_id)
+            .join(Company, Company.id == EmailState.company_id)
+            .filter(visible, EmailState.conversation_ended.is_(ended)).order_by(EmailState.occurred_at.desc()).limit(200).all())
+    # The lead each row opens: the email's first lead (an email on several leads is still one row).
+    lead_ids = {}
+    for email_id, lead_id in db.query(EmailLead.email_id, EmailLead.lead_id).filter(EmailLead.email_id.in_([email.id for _, email, _ in rows])):
+        lead_ids.setdefault(email_id, lead_id)
+    leads = {lead.id: lead for lead in db.query(Lead).options(*_queue_lead_options()).filter(Lead.id.in_(set(lead_ids.values())))}
+    items = []
+    for state, email, company in rows:
+        lead = leads.get(lead_ids.get(email.id))
+        items.append({"company_id": state.company_id, "thread_id": state.thread_id, "email_id": email.id, "lead_id": lead.id if lead else "",
+                      "client": lead.full_name if lead else email.from_address, "from": email.from_address,
+                      "subject": email.subject, "message": email.body_text[:500], "company": company,
+                      "rep": lead.assignee.name if lead and lead.assignee else "Unassigned",
+                      "occurred_at": state.occurred_at.isoformat()})
+    return {"items": items, "counts": {"unanswered": counts.get(False, 0), "ended": counts.get(True, 0)}}
+
+
+class EmailEndRequest(BaseModel):
+    company_id: str
+    thread_id: str
+    ended: bool
+
+
+@router.patch("/emails/end")
+def set_email_ended(body: EmailEndRequest, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    state = db.get(EmailState, (body.company_id, body.thread_id))
+    if state is None:
+        raise HTTPException(status_code=404, detail="This email was already answered")
+    state.conversation_ended = body.ended
+    state.ended_at = datetime.now(timezone.utc) if body.ended else None
+    db.commit()
+    return {"ok": True}

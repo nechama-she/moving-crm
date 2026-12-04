@@ -1,12 +1,12 @@
-from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query
+from datetime import datetime, timezone
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, desc
 from sqlalchemy.orm import Session
 
 from auth import get_current_user, require_admin
 from database import get_db
-from models import AccessAuditLog, LeadPriority, User
+from models import AccessAuditLog, CustomerPageEmbedSite, LeadPriority, User
 
 router = APIRouter(prefix="/api", tags=["System"])
 
@@ -354,3 +354,103 @@ def get_access_logs_grouped(
         return {"group_by": group_by, "results": []}
         # Default or fallback
         return {"group_by": group_by, "results": []}
+
+
+# Websites allowed to show the customer page in a frame (Settings > Customer page embedding).
+class EmbedSiteBody(BaseModel):
+    # A website's address: https://site.com, or with a port; no path.
+    origin: str = Field(min_length=8, max_length=255)
+
+
+def _clean_origin(value: str) -> str:
+    import re
+    origin = value.strip().rstrip('/').lower()
+    if not re.fullmatch(r'https?://[a-z0-9.-]+(:[0-9]+)?', origin):
+        raise HTTPException(422, 'Enter a website address like https://site.com, without a path.')
+    return origin
+
+
+@router.get("/embed-sites")
+def list_embed_sites(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return [row.origin for row in db.query(CustomerPageEmbedSite).order_by(CustomerPageEmbedSite.origin)]
+
+
+@router.post("/embed-sites")
+def add_embed_site(body: EmbedSiteBody, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    origin = _clean_origin(body.origin)
+    if db.get(CustomerPageEmbedSite, origin):
+        raise HTTPException(409, f"{origin} is already on the list")
+    db.add(CustomerPageEmbedSite(origin=origin))
+    db.commit()
+    return {"origin": origin}
+
+
+@router.delete("/embed-sites")
+def delete_embed_site(origin: str, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    db.query(CustomerPageEmbedSite).filter(CustomerPageEmbedSite.origin == origin.strip().rstrip('/').lower()).delete()
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/gmail/oauth/callback")
+def gmail_oauth_callback(state: str = "", code: str = "", error: str = "", db: Session = Depends(get_db)):
+    """Where Google sends the browser after Connect Gmail (public: the signed state names the company). Back to the
+    Companies page, saying how it went."""
+    import jwt as pyjwt
+    from fastapi.responses import RedirectResponse
+    from auth import _secret_key
+    from gmail_mail import CALLBACK_PATH, finish_connect
+    try:
+        origin = pyjwt.decode(state, _secret_key(), algorithms=["HS256"])["redirect_uri"].removesuffix(CALLBACK_PATH)
+    except pyjwt.PyJWTError:
+        raise HTTPException(400, "The Gmail connection expired. Try again.")
+    if error or not code:
+        return RedirectResponse(origin + "/settings/companies?gmail=cancelled", status_code=303)
+    try:
+        company = finish_connect(db, code, state)
+    except HTTPException:
+        return RedirectResponse(origin + "/settings/companies?gmail=failed", status_code=303)
+    # Gmail starts telling the CRM about new mail.
+    from gmail_mail import start_watch
+    try:
+        start_watch(company)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        return RedirectResponse(origin + "/settings/companies?gmail=nomail", status_code=303)
+    return RedirectResponse(origin + "/settings/companies?gmail=connected", status_code=303)
+
+
+@router.post("/gmail/push/{company_id}")
+async def gmail_push(company_id: str, request: Request, token: str = "", db: Session = Depends(get_db)):
+    """The company's Pub/Sub push: Gmail has new mail (public; checked by the address's token). An error makes Pub/Sub
+    push it again."""
+    import base64
+    import json
+    from fastapi.responses import Response
+    from gmail_mail import check_push, sync_mailbox
+    from models import Company
+    company = db.get(Company, company_id)
+    if company is None:
+        raise HTTPException(404, "Not found")
+    check_push(company, token)
+    try:
+        history_id = json.loads(base64.b64decode((await request.json())["message"]["data"]))["historyId"]
+    except (KeyError, TypeError, ValueError):
+        return Response(status_code=204)  # Not a Gmail notice: nothing to do, no retry.
+    if company.gmail_refresh_token:
+        sync_mailbox(db, company, history_id)
+    return Response(status_code=204)
+
+
+@router.get("/leads/{lead_id}/emails")
+def lead_emails(lead_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The lead's emails (its company's Gmail), oldest first, as the lead's Email tab shows them."""
+    from models import Email, EmailLead
+    from routes.leads import _get_visible_lead_or_404
+    lead = _get_visible_lead_or_404(lead_id, user, db)
+    rows = (db.query(Email).join(EmailLead, EmailLead.email_id == Email.id).filter(EmailLead.lead_id == lead.id)
+            .order_by(Email.sent_at).all())
+    return {"messages": [{"message_id": row.id, "timestamp": int(row.sent_at.replace(tzinfo=timezone.utc).timestamp()),
+                          "platform": "email", "role": "user" if row.direction == "in" else "agent",
+                          "text": (row.subject + "\n\n" if row.subject else "") + row.body_text} for row in rows]}

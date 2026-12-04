@@ -3,7 +3,7 @@ import RangeDays from "./aurora/RangeDays";
 import { dayKey, rangeDays, rangeLabel } from "./aurora/dateRange";
 import { getUiMode } from "./aurora/uiMode";
 import { isDarkTheme, useIsDarkTheme } from "./aurora/theme";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
@@ -65,6 +65,10 @@ type LeadJob = {
   price?: number | null;
   estimatedTotal?: EstimatedTotal | null;
   payments?: LeadPayment[];
+  // The pickup window's last day (the move date itself unless a range is set).
+  pickup_window_end?: string;
+  // A move whose window started before the month (or range): loaded only to show its days in it.
+  previous_day?: boolean;
 };
 
 type DispatchJobSearchResult = LeadJob & {
@@ -334,6 +338,8 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
   const [calendarJobs, setCalendarJobs] = useState<LeadJob[]>([]);
+  // Moves on the day before the month: shown on the calendar's first day only, left out of the counts and totals.
+  const [previousDayJobs, setPreviousDayJobs] = useState<LeadJob[]>([]);
   const [dateRange, setDateRange] = useState<{ from: string; to: string } | null>(null);
   const [calendarLoading, setCalendarLoading] = useState(false);
   const [calendarError, setCalendarError] = useState("");
@@ -377,6 +383,12 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
     const selected = new Set(selectedDispatchCompanyIds);
     return calendarJobs.filter((job) => selected.has(String((job as unknown as { company_id?: string }).company_id || "")));
   }, [calendarJobs, selectedDispatchCompanyIds, dispatchCompanies.length]);
+
+  // The calendar's jobs: the month's, and the previous day's moves for their second day.
+  const calendarGridJobs = useMemo(() => {
+    const selected = new Set(selectedDispatchCompanyIds);
+    return [...filteredCalendarJobs, ...previousDayJobs.filter((job) => selected.has(String((job as unknown as { company_id?: string }).company_id || "")))];
+  }, [filteredCalendarJobs, previousDayJobs, selectedDispatchCompanyIds]);
 
   const monthlyJobsByCompanyId = useMemo(() => {
     const counts = new Map<string, number>();
@@ -716,8 +728,9 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
       if (!res.ok) throw new Error(`Dispatch calendar HTTP ${res.status}`);
       const data = (await res.json()) as { items?: Array<Record<string, unknown>> };
       const items = Array.isArray(data.items) ? data.items : [];
-      setCalendarJobs(
-        items.map((item) => ({
+      const loaded: LeadJob[] = items.map((item) => ({
+          previous_day: item.previous_day === true,
+          pickup_window_end: String(item.pickup_window_end || ""),
           id: String(item.id || ""),
           lead_id: String(item.lead_id || ""),
           company_id: String(item.company_id || ""),
@@ -736,11 +749,13 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
           price: item.price == null ? null : Number(item.price),
           estimatedTotal: parseEstimatedTotal(item.estimatedTotal),
           payments: parsePayments(item.payments),
-        }))
-      );
+        }));
+      setCalendarJobs(loaded.filter((job) => !job.previous_day));
+      setPreviousDayJobs(loaded.filter((job) => job.previous_day));
     } catch (err: unknown) {
       setCalendarError(err instanceof Error ? err.message : "Failed to load dispatch jobs");
       setCalendarJobs([]);
+      setPreviousDayJobs([]);
     } finally {
       setCalendarLoading(false);
     }
@@ -1325,7 +1340,7 @@ export default function DispatchPage({ mode }: { mode?: DispatchPageMode }) {
                 ? (dispatchCompanies.find((c) => c.id === selectedDispatchCompanyIds[0])?.name || "Company")
                 : `${selectedDispatchCompanyIds.length} Companies`}
             daySettingCompanies={isForeman ? [] : dispatchCompanies.filter((c) => selectedDispatchCompanyIds.includes(c.id))}
-            jobs={filteredCalendarJobs}
+            jobs={calendarGridJobs}
             daySettings={daySettings}
             viewDate={dispatchMonth}
             shortRange={getUiMode() === "aurora" ? rangeDays(dateRange) : null}
@@ -1597,7 +1612,9 @@ function CompanyCalendar({
     return companyStyles.get(key)?.tone || toneForCompanyColor(job.company_color, job.company_name);
   }
 
-  const dispatchJobChip = (job: LeadJob) => (
+  const dispatchJobChip = (job: LeadJob) => jobBar(job, false, false);
+  // A job on the calendar; before/after: it goes on past the week's or month's edge there (square corners).
+  const jobBar = (job: LeadJob, before: boolean, after: boolean, compact = false) => (
     <Link
       key={job.id}
       to={`/leads/${job.lead_id || job.id}?job_id=${encodeURIComponent(job.id)}`}
@@ -1610,41 +1627,102 @@ function CompanyCalendar({
         textDecoration: "none",
         background: job.id === selectedJobId ? "#f8fafc" : getCompanyTone(job).tint,
         border: `1px solid ${job.id === selectedJobId ? "#2563eb" : getCompanyTone(job).border}`,
-        borderRadius: 4,
-        padding: "4px 5px",
+        borderRadius: `${before ? 0 : 4}px ${after ? 0 : 4}px ${after ? 0 : 4}px ${before ? 0 : 4}px`,
+        padding: compact ? "2px 5px" : "4px 5px",
         overflow: "hidden",
         boxShadow: job.id === selectedJobId ? "0 0 0 1px rgba(37, 99, 235, 0.2)" : undefined,
       }}
-      title={`${job.full_name} • ${job.pickup_zip || "?"} -> ${job.delivery_zip || "?"} • ${job.status}`}
+      title={compact ? undefined : `${job.full_name} • ${job.pickup_zip || "?"} -> ${job.delivery_zip || "?"} • ${job.status}`}
     >
+      {compact ? <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <span style={{ fontWeight: 600 }}>{job.full_name}</span>{" · "}<span style={{ fontWeight: 700 }}>{job.company_name || "Unknown company"}</span>
+      </div> : <>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 600 }}>{job.full_name}</div>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: getCompanyTone(job).text, fontWeight: 700 }}>{job.company_name || "Unknown company"}</div>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#475569" }}>{job.pickup_zip || "?"}{" -> "}{job.delivery_zip || "?"}</div>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: job.id === selectedJobId ? "#1d4ed8" : getCompanyTone(job).text }}>{formatJobVolumeWeight(job)}</div>
       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#475569", fontSize: 11 }}>{job.number}</div>
       {job.price != null ? <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#0f766e" }}>${job.price.toFixed(2)}</div> : null}
+      </>}
     </Link>
   );
 
   // New look: Today / Next 7 days show only those days instead of the whole month.
+  // Each job shows on every day of its pickup window: from the move date to the window's end (the move date alone,
+  // unless a range is set).
+  const jobDays = (job: LeadJob): Date[] => {
+    const parsed = parseCalendarDate(job.move_date);
+    if (!parsed) return [];
+    const end = parseCalendarDate(job.pickup_window_end || "");
+    const days = [parsed];
+    const last = end && end > parsed ? end : parsed;
+    while (days.length < 60 && days[days.length - 1] < last) {
+      const day = days[days.length - 1];
+      days.push(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1));
+    }
+    return days;
+  };
   const jobsByDate = new Map<string, LeadJob[]>();
   for (const job of jobs) {
-    const parsed = parseCalendarDate(job.move_date);
-    if (!parsed) continue;
-    const key = dayKey(parsed);
-    jobsByDate.set(key, [...(jobsByDate.get(key) || []), job]);
+    for (const date of jobDays(job)) {
+      const key = dayKey(date);
+      jobsByDate.set(key, [...(jobsByDate.get(key) || []), job]);
+    }
   }
 
   const jobsByDay = new Map<number, LeadJob[]>();
   for (const job of jobs) {
-    const parsed = parseCalendarDate(job.move_date);
-    if (!parsed) continue;
-    if (parsed.getFullYear() !== year || parsed.getMonth() !== month) continue;
-    const day = parsed.getDate();
-    const bucket = jobsByDay.get(day) || [];
-    bucket.push(job);
-    jobsByDay.set(day, bucket);
+    for (const date of jobDays(job)) {
+      if (date.getFullYear() !== year || date.getMonth() !== month) continue;
+      const day = date.getDate();
+      const bucket = jobsByDay.get(day) || [];
+      bucket.push(job);
+      jobsByDay.set(day, bucket);
+    }
   }
+
+  // The month grid, week by week: each job is one bar over its days in the week (two days: the move date and the day
+  // after), in lanes like Google Calendar. The first three lanes show full cards; the ones below are one line each,
+  // their full card on hover.
+  type Bar = { job: LeadJob; start: number; span: number; lane: number; before: boolean; after: boolean };
+  const monthWeeks = (() => {
+    const weekCount = Math.ceil((firstWeekday + daysInMonth) / 7);
+    const weekOf = (day: number) => Math.floor((firstWeekday + day - 1) / 7);
+    const weeks = Array.from({ length: weekCount }, (_, week) => ({
+      days: Array.from({ length: 7 }, (_, col) => { const day = week * 7 + col - firstWeekday + 1; return day >= 1 && day <= daysInMonth ? day : null; }),
+      bars: [] as Bar[], lanes: 0,
+    }));
+    for (const job of jobs) {
+      const all = jobDays(job);
+      const inView = (date: Date) => date.getFullYear() === year && date.getMonth() === month;
+      const days = all.filter(inView).map((date) => date.getDate());
+      let index = 0;
+      while (index < days.length) {
+        const first = days[index];
+        let span = 1;
+        while (index + span < days.length && weekOf(days[index + span]) === weekOf(first)) span += 1;
+        const last = days[index + span - 1];
+        weeks[weekOf(first)].bars.push({ job, start: (firstWeekday + first - 1) % 7, span, lane: 0,
+          before: !(inView(all[0]) && all[0].getDate() === first),
+          after: !(inView(all[all.length - 1]) && all[all.length - 1].getDate() === last) });
+        index += span;
+      }
+    }
+    for (const week of weeks) {
+      // Longer bars first on the same day, as Google Calendar; each takes the first lane free on all its days.
+      week.bars.sort((a, b) => a.start - b.start || b.span - a.span);
+      const taken: boolean[][] = [];
+      for (const bar of week.bars) {
+        let lane = 0;
+        while ((taken[lane] || []).slice(bar.start, bar.start + bar.span).some(Boolean)) lane += 1;
+        taken[lane] = taken[lane] || [];
+        for (let col = bar.start; col < bar.start + bar.span; col += 1) taken[lane][col] = true;
+        bar.lane = lane;
+      }
+      week.lanes = taken.length;
+    }
+    return weeks;
+  })();
 
   // The jobs the calendar shows, day by day, with the same filters, as on their cards.
   function calendarFile(): ExcelFile {
@@ -1654,7 +1732,9 @@ function CompanyCalendar({
     // The estimate and payments are the lead's: on its first job's row only, so a lead with two jobs is counted once.
     const counted = new Set<string>();
     const totals = { price: 0, estimated: 0, payments: 0 };
-    const rows = days.flatMap(([day, dayJobs]) => dayJobs.map((job) => {
+    // The file lists each job once, on its move date (the calendar also shows it the day after).
+    const onMoveDate = (day: string, job: LeadJob) => { const parsed = parseCalendarDate(job.move_date); return !!parsed && dayKey(parsed) === day; };
+    const rows = days.flatMap(([day, dayJobs]) => dayJobs.filter((job) => onMoveDate(day, job)).map((job) => {
       const first = !counted.has(job.lead_id || job.id);
       counted.add(job.lead_id || job.id);
       const estimated = Number(job.estimatedTotal?.finalTotal || 0);
@@ -1889,33 +1969,41 @@ function CompanyCalendar({
           ))}
         </div>
 
-        <div className="calendar-week-grid" style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 6 }}>
-          {Array.from({ length: firstWeekday }).map((_, i) => (
-            <div key={`blank-${i}`} style={calendarBlankCell} />
-          ))}
-
-          {Array.from({ length: daysInMonth }).map((_, i) => {
-            const day = i + 1;
-            const dayJobs = jobsByDay.get(day) || [];
-            const dayKey = dayDateKey(day);
-            const daySetting = daySettings[dayKey];
-            const isFullDay = Boolean(daySetting?.is_full);
-            const dayNote = daySetting?.note || "";
-            const isSelectedDay = selectedJobId ? dayJobs.some((job) => job.id === selectedJobId) : false;
-            const visibleJobs = dayJobs.slice(0, 3);
-            const overflowCount = Math.max(dayJobs.length - visibleJobs.length, 0);
-            return (
+        {monthWeeks.map((week, weekIndex) => (
+          <div key={weekIndex} className="calendar-week-grid" style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
+            gridTemplateRows: `auto repeat(${week.lanes}, auto) 1fr`, columnGap: 6, marginBottom: 6 }}>
+            {week.days.map((day, col) => {
+              if (day == null) return <div key={`blank-${col}`} style={{ ...calendarBlankCell, gridColumn: col + 1, gridRow: "1 / -1" }} />;
+              const dayJobs = jobsByDay.get(day) || [];
+              const dayKey = dayDateKey(day);
+              const daySetting = daySettings[dayKey];
+              const isFullDay = Boolean(daySetting?.is_full);
+              const dayNote = daySetting?.note || "";
+              const isSelectedDay = selectedJobId ? dayJobs.some((job) => job.id === selectedJobId) : false;
+              return (
+              <Fragment key={day}>
               <div
-                key={day}
                 style={{
                   ...calendarDayCell,
+                  gridColumn: col + 1,
+                  gridRow: "1 / -1",
                   border: isSelectedDay ? "1px solid #2563eb" : calendarDayCell.border,
                   boxShadow: isSelectedDay ? "0 0 0 2px rgba(37, 99, 235, 0.15)" : undefined,
                   background: isSelectedDay ? "#eff6ff" : (isFullDay ? "#fff7ed" : calendarDayCell.background),
                 }}
-              >
+              />
+              <div style={{ gridColumn: col + 1, gridRow: 1, position: "relative", padding: "6px 6px 0", minWidth: 0 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: "#1e293b" }}>{day}</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: "#1e293b" }}>{day}</div>
+                    {/* A busy day (its jobs past three are one line each): the whole day opens in the day panel, as More did. */}
+                    {dayJobs.length > 3 ? (
+                      <button className="slds-button" type="button" onClick={() => openDayPanel(day)} title="Open the whole day"
+                        style={{ border: "1px solid #cbd5e1", background: "#f8fafc", borderRadius: 999, color: "#0f172a", fontSize: 10, fontWeight: 700, padding: "1px 7px", cursor: "pointer", whiteSpace: "nowrap" }}>
+                        {dayJobs.length} jobs
+                      </button>
+                    ) : null}
+                  </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     <button className="slds-button"
                       type="button"
@@ -1967,34 +2055,20 @@ function CompanyCalendar({
                     {dayNote.length > 60 ? `${dayNote.slice(0, 60)}...` : dayNote}
                   </button>
                 ) : null}
-                {dayJobs.length > 0 ? (
-                  <div style={{ display: "grid", gap: 6 }}>
-                    {visibleJobs.map((job) => dispatchJobChip(job))}
-                    {overflowCount > 0 ? (
-                      <button className="slds-button"
-                        type="button"
-                        onClick={() => openDayPanel(day)}
-                        style={{
-                          border: "1px solid #cbd5e1",
-                          background: "#f8fafc",
-                          borderRadius: 4,
-                          color: "#0f172a",
-                          fontSize: 11,
-                          fontWeight: 700,
-                          padding: "4px 6px",
-                          cursor: "pointer",
-                          textAlign: "left",
-                        }}
-                      >
-                        More +{overflowCount}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
               </div>
-            );
-          })}
-        </div>
+              </Fragment>
+              );
+            })}
+            {week.bars.map((bar) => (
+              <div key={`${bar.job.id}-${bar.start}`} className={bar.lane >= 3 ? "dispatch-bar is-compact" : undefined}
+                style={{ gridColumn: `${bar.start + 1} / span ${bar.span}`, gridRow: bar.lane + 2, position: "relative", zIndex: 1, minWidth: 0,
+                  padding: `0 ${bar.after ? 0 : 6}px ${bar.lane >= 3 ? 3 : 6}px ${bar.before ? 0 : 6}px` }}>
+                {jobBar(bar.job, bar.before, bar.after, bar.lane >= 3)}
+                {bar.lane >= 3 ? <div className="dispatch-bar-details">{jobBar(bar.job, false, false)}</div> : null}
+              </div>
+            ))}
+          </div>
+        ))}
       </div>
 
       <div className={`mobile-calendar${mobileMonthExpanded ? " mobile-agenda-hidden" : ""}`} style={{ padding: 10 }}>

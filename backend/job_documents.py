@@ -7,8 +7,9 @@ WORK_ORDER, INVOICE = 'work-order', 'invoice'
 ESTIMATE_PREFIX, BILL_OF_LADING_PREFIX = 'estimate-', 'bill-of-lading-'
 
 
-def _item(document_id, job, file_name, file_size, created_at):
-    return {'id': document_id, 'lead_id': job.lead_id, 'job_id': job.id, 'file_name': file_name,
+def _item(document_id, job, file_name, file_size, created_at, history=False):
+    """history: an earlier signing's estimate or Bill of Lading, listed under the job files' History."""
+    return {'history': history, 'id': document_id, 'lead_id': job.lead_id, 'job_id': job.id, 'file_name': file_name,
             'content_type': 'application/pdf', 'file_size': file_size, 'external_url': '', 'is_external_link': False,
             'external_source': 'customer_page', 'source_external_id': '', 'uploaded_by': '', 'uploaded_by_name': '',
             'created_at': created_at.isoformat() + 'Z' if created_at else '', 'document': True}
@@ -33,16 +34,20 @@ def _access(db, job):
     return db.query(PublicMoveAccess).filter_by(lead_id=job.lead_id, job_id=job.id).first()
 
 
-def job_document_items(db, job):
-    """The job's documents, as job file rows."""
+def job_document_items(db, job, history=True):
+    """The job's documents, as job file rows: the latest signed estimate and its Bill of Lading, the work order and
+    the invoice; with history, the earlier signings' too (marked history)."""
     items = []
     estimates = _signed_estimates(db, job)
-    for estimate in estimates:
+    for index, estimate in enumerate(estimates):
+        earlier = index > 0
+        if earlier and not history:
+            break
         items.append(_item(ESTIMATE_PREFIX + estimate.id, job, f'Signed estimate - {estimate.signer_name or ""}'.strip(' -') + '.pdf',
-                           len(estimate.pdf or b''), estimate.signed_at))
+                           len(estimate.pdf or b''), estimate.signed_at, earlier))
         bill = _latest_bill_of_lading(db, estimate)
         if bill:
-            items.append(_item(BILL_OF_LADING_PREFIX + bill.id, job, 'Signed Bill of Lading.pdf', len(bill.pdf or b''), bill.signed_at))
+            items.append(_item(BILL_OF_LADING_PREFIX + bill.id, job, 'Signed Bill of Lading.pdf', len(bill.pdf or b''), bill.signed_at, earlier))
     access = _access(db, job)
     if access:
         if estimates:

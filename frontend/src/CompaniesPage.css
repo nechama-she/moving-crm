@@ -70,3 +70,18 @@
   .companies-fieldset { padding: 12px; }
 }
 @media (pointer: coarse) { .companies-page input:not([type=checkbox]):not([type=color]), .companies-page select { font-size: 16px; min-height: 44px; } .companies-btn { min-height: 44px; } }
+
+/* A broker's areas: move type, pickup states and the movers that get its leads there. */
+.broker-routes { display: grid; gap: 12px; }
+.broker-route { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--aur-line, #dddbda); border-radius: 10px; }
+.broker-route-head { display: flex; align-items: end; justify-content: space-between; gap: 12px; }
+.broker-route-head .companies-field { flex: 0 1 240px; }
+.broker-route-states { display: flex; flex-wrap: wrap; gap: 4px; }
+.broker-route-states span { flex: 1 1 100%; padding-bottom: 2px; font-size: 12px; font-weight: 600; color: var(--aur-ink, #3e3e3c); }
+.broker-route-states button { width: 40px; height: 28px; padding: 0; font: inherit; font-size: 12px; font-weight: 600; border: 1px solid var(--aur-line-strong, #c9c7c5); border-radius: 6px; background: var(--aur-surface, #fff); color: var(--aur-ink, #3e3e3c); cursor: pointer; }
+.broker-route-states button.is-on { border-color: var(--aur-accent, #0176d3); background: var(--aur-accent, #0176d3); color: #fff; }
+.broker-route-states button:disabled { opacity: .6; cursor: default; }
+.broker-route-movers { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; border: 0; min-width: 0; font-size: 13px; }
+.broker-route-movers legend { padding: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--aur-ink, #3e3e3c); }
+.broker-route-movers label { display: inline-flex; align-items: center; gap: 6px; }
+.broker-route-movers p, .broker-routes-empty { margin: 0; font-size: 13px; color: var(--aur-muted, #706e6b); }

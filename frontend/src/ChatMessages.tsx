@@ -34,6 +34,8 @@ interface Props {
   companyPhone: string;
   repPhone: string;
   companyName: string;
+  // How many emails the lead has (from the lead), shown on the Email tab before its emails are read.
+  emailCount?: number;
 }
 
 const TABS = [
@@ -46,7 +48,7 @@ const TABS = [
   { key: "customer_page_bot", label: "Customer page bot" },
 ] as const;
 
-export default function ChatMessages({ leadId, userId, userName, phoneNumber, inboxUrl, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName }: Props) {
+export default function ChatMessages({ leadId, userId, userName, phoneNumber, inboxUrl, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0 }: Props) {
   const { token, user } = useAuth();
   const [connectChannel, setConnectChannel] = useState<"messenger" | "instagram" | null>(null);
   const [connectedUserId, setConnectedUserId] = useState("");
@@ -67,6 +69,16 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState<string>("messenger");
+  // The lead's emails (its company's Gmail): read the first time the Email tab opens.
+  const emailsLoaded = useRef("");
+  useEffect(() => {
+    if (activeTab !== "email" || emailsLoaded.current === leadId) return;
+    emailsLoaded.current = leadId;
+    fetch(`${API_BASE}/api/leads/${encodeURIComponent(leadId)}/emails`, { headers: authHeaders(token) })
+      .then((res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json() as Promise<{ messages: Message[] }>; })
+      .then((data) => setMessages((previous) => [...previous.filter((message) => message.platform !== "email"), ...data.messages]))
+      .catch((reason) => setError(reason instanceof Error ? reason.message : "Could not load emails"));
+  }, [activeTab, leadId, token]);
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
   // Message templates, filled in with this lead's details: loaded each time the list opens.
@@ -336,6 +348,7 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
     const p = m.platform?.toLowerCase() || "";
     counts[p] = (counts[p] || 0) + 1;
   }
+  if (emailsLoaded.current !== leadId) counts.email = emailCount;
 
   // Determine if reply is possible on the active tab
   const canReply =

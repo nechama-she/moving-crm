@@ -945,6 +945,28 @@ def _effective_job_date(job: LeadJob) -> date | None:
     return _parse_booked_move_date(job.move_date)
 
 
+def pickup_window_end(move_date, value) -> date | None:
+    """The pickup window's last day as sent (YYYY-MM-DD, or empty for the default: the move date alone). It
+    needs a move date, and cannot be before it."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    end = _parse_booked_move_date(raw)
+    start = _parse_booked_move_date(move_date or "")
+    if not end:
+        raise HTTPException(status_code=400, detail="The pickup window's end must be a valid date")
+    if not start:
+        raise HTTPException(status_code=400, detail="Set the move date before the pickup window's end")
+    if end < start:
+        raise HTTPException(status_code=400, detail="The pickup window cannot end before the move date")
+    return end
+
+
+def job_window_end(job: LeadJob, start: date) -> date:
+    """The pickup window's last day: the one set, or the move date itself (a one-day window)."""
+    return max(job.pickup_window_end or start, start)
+
+
 def _effective_sales_job_date(job: LeadJob) -> date | None:
     if job.booked_move_date:
         return job.booked_move_date
@@ -1021,7 +1043,8 @@ def get_dispatch_calendar(
         effective_date = _effective_job_date(job)
         if not effective_date:
             continue
-        if month_start <= effective_date < next_month:
+        # A move shows on every day of its pickup window: one that started earlier is loaded for its days here.
+        if effective_date < next_month and job_window_end(job, effective_date) >= month_start:
             filtered.append((job, lead, company_name or "", company_color, effective_date))
 
     filtered.sort(key=lambda item: (item[4], item[0].created_at or datetime.min))
@@ -1053,6 +1076,8 @@ def get_dispatch_calendar(
                 "payments": payments.get(lead.id, []),
                 "thirdPartyPayout": lead.third_party_payout(),
                 "status": lead.status or "",
+                "pickup_window_end": job_window_end(job, effective_date).isoformat(),
+                "previous_day": effective_date < month_start,
             }
             for job, lead, company_name, company_color, effective_date in filtered
         ]
@@ -1691,6 +1716,9 @@ def get_lead(lead_id: str, user: User = Depends(get_current_user), db: Session =
     result['contacts'] = [row.to_dict() for row in lead.contacts]
     result['has_customer_page'] = db.query(PublicMoveAccess.id).filter(PublicMoveAccess.lead_id == lead.id).first() is not None
     result['smartmoving_reconnect_id'] = _smartmoving_reconnect_id(lead, db)
+    # The Email tab's number before its emails are read (email_leads is indexed by lead).
+    from models import EmailLead
+    result['email_count'] = db.query(EmailLead).filter(EmailLead.lead_id == lead.id).count()
     channels = {row[0] for row in db.query(CommunicationAssociation.channel).filter(
         CommunicationAssociation.lead_id == lead.id,
         CommunicationAssociation.client_identifier == lead.facebook_user_id,
@@ -2504,6 +2532,8 @@ class LeadJobUpdate(BaseModel):
     pickup_addresses: list[str] | None = Field(default=None, alias="pickupAddresses")
     delivery_addresses: list[str] | None = Field(default=None, alias="deliveryAddresses")
     move_date: str | None = None
+    # The pickup window's last day (YYYY-MM-DD); empty: the move date alone.
+    pickup_window_end: str | None = Field(default=None, max_length=20)
     booked_move_date: str | None = None
     price: float | None = None
     foreman_id: str | None = None
@@ -3021,6 +3051,8 @@ def update_lead_job(
         lead.move_type = derived_move_type
     if "move_date" in payload:
         row.move_date = _normalize_move_date(payload.get("move_date") or "")
+    if "pickup_window_end" in payload:
+        row.pickup_window_end = pickup_window_end(row.move_date, payload.get("pickup_window_end"))
 
     if "booked_move_date" in payload:
         booked_raw = (payload.get("booked_move_date") or "").strip()
@@ -3776,7 +3808,8 @@ def download_lead_attachments(
     # The customer page's documents in the job files: built or read only when chosen (all, when nothing is chosen).
     from job_documents import job_document, job_document_items
     documents = [(job, item) for job in db.query(LeadJob).filter(LeadJob.lead_id == lead.id).all()
-                 for item in job_document_items(db, job) if not requested or item["id"] in requested]
+                 for item in job_document_items(db, job, history=user.role not in ("dispatch", "foreman"))
+                 if not requested or item["id"] in requested]
     if not rows and not documents:
         raise HTTPException(status_code=404, detail="No files found")
 
@@ -3856,7 +3889,8 @@ def list_job_attachments(
         item["uploaded_by_name"] = uploader.name if uploader else ""
         items.append(item)
     from job_documents import job_document_items
-    return {"items": items + job_document_items(db, job)}
+    # Dispatch and foremen see the current documents only; the signing history is for the office.
+    return {"items": items + job_document_items(db, job, history=user.role not in ("dispatch", "foreman"))}
 
 
 @router.post("/leads/{lead_id}/jobs/{job_id}/attachments")
@@ -5209,7 +5243,7 @@ def _send_welcome_email(lead: Lead, company: Company, db: Session, templates: di
         logger.info("Welcome email dry run for lead %s: would send to %s", lead.id, to)
         return
     try:
-        send_company_email(to, subject, _html_to_text(body), company, html_body=body)
+        send_company_email(to, subject, _html_to_text(body), company, html_body=body, lead=lead)
         logger.info("Welcome email for lead %s sent to %s%s", lead.id, to, " (redirected)" if redirect else "")
     except Exception:
         # A new lead is saved whatever happens to its email.
