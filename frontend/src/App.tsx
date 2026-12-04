@@ -24,6 +24,7 @@ const OutreachEventsPage = lazy(() => import("./OutreachEventsPage"));
 const PeriodAssignPage = lazy(() => import("./PeriodAssignPage"));
 const SalesRepsPage = lazy(() => import("./SalesRepsPage"));
 const DispatchPage = lazy(() => import("./DispatchPage"));
+const LongDistanceTripsPage = lazy(() => import("./LongDistanceTripsPage"));
 const CompaniesPage = lazy(() => import("./CompaniesPage"));
 const CompanyTemplatesPage = lazy(() => import("./CompanyTemplatesPage"));
 const MessageTemplatesPage = lazy(() => import("./MessageTemplatesPage"));
@@ -119,6 +120,7 @@ function ProtectedRoutes() {
           <Route path="/admin-users" element={<AdminUsersPage />} />
           <Route path="/system-users" element={user?.role === "admin" ? <SystemUsersPage /> : <Navigate to="/" replace />} />
           <Route path="/dispatch" element={<DispatchPage mode="calendar" />} />
+          <Route path="/long-distance-trips" element={user?.role === "admin" || user?.role === "dispatch" ? <LongDistanceTripsPage /> : <Navigate to="/" replace />} />
           <Route path="/dispatch-users" element={<DispatchPage mode="manage" />} />
           <Route path="/foremen" element={<ForemenPage />} />
           <Route path="/settings/companies" element={<CompaniesPage />} />

@@ -62,6 +62,11 @@ def migrate() -> None:
     with engine.begin() as connection:
         from models import EmailState
         EmailState.__table__.create(connection, checkfirst=True)
+    # Long distance trips (their own tables; leads and jobs are only read). Remove after a deploy ran it.
+    with engine.begin() as connection:
+        from models import DispatchTrip, DispatchTripJob, TripLocation
+        for model in (TripLocation, DispatchTrip, DispatchTripJob):
+            model.__table__.create(connection, checkfirst=True)
 
 
 if __name__ == "__main__":
