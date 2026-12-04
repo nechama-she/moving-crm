@@ -29,7 +29,10 @@ def estimate_state(data, rows):
     fields = ('room', 'name', 'amount', 'cuft', 'weight', 'going', 'not_shipping', 'mover_pack')
     inventory = [{key: row.get(key) for key in fields} for row in rows]
     inventory = sorted((normalize(row) for row in inventory), key=lambda row: json.dumps(row, sort_keys=True))
-    return {'data': normalize(jsonable_encoder({key: data.get(key) for key in ESTIMATE_FIELDS})), 'rows': inventory}
+    # The pickup window's end counts only once one is set: a move without one compares (and fingerprints) exactly as
+    # before the field existed, so estimates signed then still match.
+    fields = {key: data.get(key) for key in ESTIMATE_FIELDS if key != 'pickup_window_end' or data.get(key)}
+    return {'data': normalize(jsonable_encoder(fields)), 'rows': inventory}
 
 
 def state_fingerprint(state):
