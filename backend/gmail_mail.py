@@ -225,12 +225,13 @@ def _lead_ids(db, company, thread_id, addresses):
 
 
 def _save_message(db, company, message_id):
+    """Saves the message when it is with one of the company's leads; returns the email saved, or None."""
     from models import Email, EmailLead
     if db.query(Email.id).filter(Email.company_id == company.id, Email.gmail_message_id == message_id).first():
-        return False
+        return None
     response = _get(company, f"/messages/{message_id}", format="full")
     if response.status_code == 404:
-        return False  # Deleted since.
+        return None  # Deleted since.
     response.raise_for_status()
     message = response.json()
     payload = message.get("payload") or {}
@@ -239,7 +240,7 @@ def _save_message(db, company, message_id):
     sender = parseaddr(headers.get("from", ""))[1].lower()
     lead_ids = _lead_ids(db, company, message["threadId"], _addresses(headers.get("to"), headers.get("cc")) if outgoing else [sender])
     if not lead_ids:
-        return False
+        return None
     email = Email(company_id=company.id, gmail_message_id=message_id, thread_id=message["threadId"],
                   direction="out" if outgoing else "in", from_address=sender, to_addresses=headers.get("to", "")[:5000],
                   subject=headers.get("subject", ""), body_text=_body(payload)[:BODY_LIMIT],
@@ -248,7 +249,7 @@ def _save_message(db, company, message_id):
     db.flush()
     db.add_all(EmailLead(email_id=email.id, lead_id=lead_id) for lead_id in lead_ids)
     update_email_state(db, email)
-    return True
+    return email
 
 
 def sync_mailbox(db, company, history_id):
@@ -273,7 +274,20 @@ def sync_mailbox(db, company, history_id):
         page = data.get("nextPageToken")
         if not page:
             break
-    saved = sum(_save_message(db, company, message_id) for message_id in dict.fromkeys(ids))
+    saved = [email for email in (_save_message(db, company, message_id) for message_id in dict.fromkeys(ids)) if email]
+    # The admins' notices: each new customer email, with a lead's name when it has one.
+    from models import EmailLead, Lead
+    notices = []
+    for email in saved:
+        if email.direction == "in":
+            name = db.query(Lead.full_name).join(EmailLead, EmailLead.lead_id == Lead.id).filter(EmailLead.email_id == email.id).limit(1).scalar()
+            notices.append({"id": email.id, "client": name or email.from_address, "subject": email.subject})
     company.gmail_history_id = str(latest)
     db.commit()
-    return saved
+    if ids:
+        # Open work queues: Unanswered Emails' count now (a customer's email, or a reply that answered one).
+        from realtime import publish_realtime_event
+        from models import EmailState
+        unanswered = db.query(EmailState).filter(EmailState.conversation_ended.is_(False)).count()
+        publish_realtime_event({"type": "email_state_changed", "unanswered": unanswered, "emails": notices})
+    return len(saved)

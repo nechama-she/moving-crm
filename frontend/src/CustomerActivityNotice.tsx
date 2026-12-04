@@ -9,7 +9,8 @@ import { CUSTOMER_PAGE_EVENT, customerPageQueueTab, customerPageStateLabel, type
 import Icon, { type IconName } from "./aurora/Icon";
 import { initials } from "./aurora/initials";
 
-type Notice = { key: string; client: string; line: string; jobNumber: string; to: string; icon: IconName };
+// person: whose initials the notice shows, when the first line is not just their name.
+type Notice = { key: string; client: string; line: string; jobNumber: string; to: string; icon: IconName; person?: string };
 
 const activityNotice = (row: ActivityRow): Notice => ({
   key: `activity:${row.id}`, client: row.client, jobNumber: row.job_number, icon: "document",
@@ -39,6 +40,13 @@ const newLeadNotice = (row: NewLead): Notice => ({
   line: ["New lead", row.company_name].filter(Boolean).join(" · "), jobNumber: "", to: `/leads/${encodeURIComponent(row.lead_id)}`,
 });
 
+// A new customer email (a company's Gmail): opens Unanswered Emails.
+type NewEmail = { id: string; client: string; subject: string };
+const emailNotice = (row: NewEmail): Notice => ({
+  key: `email:${row.id}`, client: `New email · ${row.client}`, person: row.client, icon: "mail", line: row.subject || "(no subject)", jobNumber: "",
+  to: `/sales-work-queue?queue=emails&email=${encodeURIComponent(row.id)}`,
+});
+
 /** For admins, on every page: each new Customer Activity event, each new or moved Customer Page / Customer Chat
  *  row, each meeting request and each new lead, as a notice until closed. They wait under the side menu's bell (its
  *  number counts them); clicking one opens where it is handled. */
@@ -57,6 +65,7 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
     if (meeting?.id) show(meetingNotice(meeting));
     const newLead = event.type === "lead_activity_changed" && event.action === "created" && event.lead_id ? event as unknown as NewLead : null;
     if (newLead) show(newLeadNotice(newLead));
+    if (event.type === "email_state_changed") ((event.emails || []) as NewEmail[]).forEach((email) => show(emailNotice(email)));
     // A meeting or a lead's New stage changed: the side menu's numbers follow.
     if (newLead || ["meeting_requested", "meetings_changed", "lead_status_changed"].includes(event.type)) refreshMenuCounts(authHeaders(token));
   };
@@ -91,7 +100,7 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
         <div className="notice-menu-list">
           {notices.map((notice) => <div key={notice.key} className="notice-menu-row">
             <button type="button" className="notice-menu-open" onClick={() => { close(notice.key); setPlace(null); navigate(notice.to); }}>
-              <span className="notice-menu-avatar" aria-hidden="true">{initials(notice.client || "?")}</span>
+              <span className="notice-menu-avatar" aria-hidden="true">{initials(notice.person || notice.client || "?")}</span>
               <span className="notice-menu-text">
                 <strong>{notice.client || "Unnamed lead"}</strong>
                 {notice.line ? <span><Icon name={notice.icon} size={15} />{notice.line}</span> : null}

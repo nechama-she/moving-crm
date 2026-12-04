@@ -1033,7 +1033,7 @@ def list_email_states(ended: bool = Query(False), _: User = Depends(require_admi
     items = []
     for state, email, company in rows:
         lead = leads.get(lead_ids.get(email.id))
-        items.append({"company_id": state.company_id, "thread_id": state.thread_id, "lead_id": lead.id if lead else "",
+        items.append({"company_id": state.company_id, "thread_id": state.thread_id, "email_id": email.id, "lead_id": lead.id if lead else "",
                       "client": lead.full_name if lead else email.from_address, "from": email.from_address,
                       "subject": email.subject, "message": email.body_text[:500], "company": company,
                       "rep": lead.assignee.name if lead and lead.assignee else "Unassigned",

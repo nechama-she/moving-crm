@@ -170,7 +170,8 @@ export default function UnansweredMessagesPage() {
   const [searchParams] = useSearchParams();
   const markedActivity = searchParams.get("activity") || "";
   const markedCustomerPage = searchParams.get("customer_page") || "";
-  const markedQueue = searchParams.get("queue") === "customer-chat" ? "customer-chat" : searchParams.get("queue") === "customer-page" ? "customer-page" : null;
+  const markedQueue = searchParams.get("queue") === "customer-chat" ? "customer-chat" : searchParams.get("queue") === "customer-page" ? "customer-page"
+    : searchParams.get("queue") === "emails" ? "emails" : null;
   const [queueTab, setQueueTab] = useState<QueueTab>(() => {
     if (searchParams.get("activity")) return "signatures";
     if (markedQueue) return markedQueue;
@@ -197,6 +198,7 @@ export default function UnansweredMessagesPage() {
   const [globalCounts, setGlobalCounts] = useState({ unanswered: 0, ended: 0 });
   // Unanswered Emails' count: from the queue's summary, then from the tab's own list.
   const [emailCount, setEmailCount] = useState(0);
+  const [emailsRevision, setEmailsRevision] = useState(0);
   const [missedCalls, setMissedCalls] = useState<MissedCallRow[]>([]);
   const [missedCallCount, setMissedCallCount] = useState(0);
   const [globalMissedCallCount, setGlobalMissedCallCount] = useState(0);
@@ -854,6 +856,12 @@ export default function UnansweredMessagesPage() {
   };
 
   useRealtimeUpdates(token, (event) => {
+    // Unanswered Emails: the count as the server now has it; an open Emails tab reads its list again.
+    if (event.type === "email_state_changed") {
+      setEmailCount(Number(event.unanswered) || 0);
+      setEmailsRevision((value) => value + 1);
+      return;
+    }
     if (event.type === "customer_activity") {
       void loadSignatures();
       return;
@@ -1300,7 +1308,7 @@ export default function UnansweredMessagesPage() {
         </div>
       </section> : null}
 
-      {queueTab === "emails" && token ? <UnansweredEmails token={token} onCountChange={setEmailCount} /> : null}
+      {queueTab === "emails" && token ? <UnansweredEmails token={token} revision={emailsRevision} marked={searchParams.get("email") || ""} onCountChange={setEmailCount} /> : null}
 
       {queueTab === "messages" ? <section style={{ background: "#fff", border: "1px solid #d8dde6", borderRadius: 10, overflow: "hidden" }}>
         <div style={{ padding: "16px 18px 0" }}>

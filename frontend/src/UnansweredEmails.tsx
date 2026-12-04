@@ -3,11 +3,12 @@ import { Link } from "react-router-dom";
 import { API_BASE } from "./apiConfig";
 import { authHeaders } from "./AuthContext";
 
-type EmailRow = { company_id: string; thread_id: string; lead_id: string; client: string; from: string; subject: string; message: string; company: string; rep: string; occurred_at: string };
+type EmailRow = { company_id: string; thread_id: string; email_id: string; lead_id: string; client: string; from: string; subject: string; message: string; company: string; rep: string; occurred_at: string };
 
 // The Sales Work Queue's Unanswered Emails, as Unanswered Messages: each email thread whose last email is the
 // customer's, until someone replies or ends it.
-export default function UnansweredEmails({ token, onCountChange }: { token: string; onCountChange: (count: number) => void }) {
+// marked: the email a notice opened the page on; its row is marked and scrolled to.
+export default function UnansweredEmails({ token, revision, marked, onCountChange }: { token: string; revision: number; marked: string; onCountChange: (count: number) => void }) {
   const [tab, setTab] = useState<"unanswered" | "ended">("unanswered");
   const [rows, setRows] = useState<EmailRow[]>([]);
   const [counts, setCounts] = useState({ unanswered: 0, ended: 0 });
@@ -31,7 +32,11 @@ export default function UnansweredEmails({ token, onCountChange }: { token: stri
     }
   }, [tab, token, onCountChange]);
 
-  useEffect(() => { void load(); }, [load]);
+  // revision: a live update said the emails changed.
+  useEffect(() => { void load(); }, [load, revision]);
+  useEffect(() => {
+    if (marked) document.querySelector(`[data-email-row="${CSS.escape(marked)}"]`)?.scrollIntoView({ block: "center" });
+  }, [marked, rows]);
 
   async function setEnded(row: EmailRow, ended: boolean) {
     const res = await fetch(`${API_BASE}/api/unanswered-messages/emails/end`, {
@@ -65,7 +70,7 @@ export default function UnansweredEmails({ token, onCountChange }: { token: stri
             <thead><tr>{["Client", "Email", "Company", "Rep", "Received", ""].map((title) => <th key={title} style={{ ...cell, borderTop: 0, textAlign: "left", fontSize: 11, color: "#64748b", textTransform: "uppercase" }}>{title}</th>)}</tr></thead>
             <tbody>
               {rows.map((row) => (
-                <tr key={`${row.company_id}:${row.thread_id}`}>
+                <tr key={`${row.company_id}:${row.thread_id}`} data-email-row={row.email_id} className={row.email_id === marked ? "queue-activity-marked" : undefined}>
                   <td style={cell}>{row.lead_id ? <Link to={`/leads/${encodeURIComponent(row.lead_id)}`}>{row.client}</Link> : row.client}<div style={{ color: "#64748b", fontSize: 12 }}>{row.from}</div></td>
                   <td style={{ ...cell, maxWidth: 420 }}><strong>{row.subject || "(no subject)"}</strong><div style={{ color: "#334155", whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 60, overflow: "hidden" }}>{row.message}</div></td>
                   <td style={cell}>{row.company}</td>
