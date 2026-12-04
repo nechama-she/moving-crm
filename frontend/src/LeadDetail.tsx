@@ -1873,6 +1873,7 @@ export default function LeadDetail() {
         companyPhone={lead.company_phone ? String(lead.company_phone) : ""}
         repPhone={lead.assigned_rep_phone ? String(lead.assigned_rep_phone) : ""}
         companyName={lead.company_name ? String(lead.company_name) : ""}
+        emailCount={Number(lead.email_count) || 0}
       />
     ) : (
       <p style={{ color: "#706e6b", fontSize: 13 }}>No conversation available for this lead.</p>

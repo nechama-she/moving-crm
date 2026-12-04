@@ -1716,6 +1716,9 @@ def get_lead(lead_id: str, user: User = Depends(get_current_user), db: Session =
     result['contacts'] = [row.to_dict() for row in lead.contacts]
     result['has_customer_page'] = db.query(PublicMoveAccess.id).filter(PublicMoveAccess.lead_id == lead.id).first() is not None
     result['smartmoving_reconnect_id'] = _smartmoving_reconnect_id(lead, db)
+    # The Email tab's number before its emails are read (email_leads is indexed by lead).
+    from models import EmailLead
+    result['email_count'] = db.query(EmailLead).filter(EmailLead.lead_id == lead.id).count()
     channels = {row[0] for row in db.query(CommunicationAssociation.channel).filter(
         CommunicationAssociation.lead_id == lead.id,
         CommunicationAssociation.client_identifier == lead.facebook_user_id,

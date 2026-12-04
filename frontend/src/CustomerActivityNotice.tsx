@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router-dom";
 import { authHeaders } from "./AuthContext";
 import { refreshMenuCounts } from "./menuCounts";
@@ -55,7 +55,17 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
   // Where the list opens: beside the bell.
   const [place, setPlace] = useState<CSSProperties | null>(null);
   const navigate = useNavigate();
-  const show = (notice: Notice) => setNotices((current) => [notice, ...current.filter((item) => item.key !== notice.key)]);
+  // The newest notice pops up for a few seconds so it is noticed; it stays under the bell.
+  const [popup, setPopup] = useState<Notice | null>(null);
+  useEffect(() => {
+    if (!popup) return;
+    const timer = window.setTimeout(() => setPopup(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [popup]);
+  const show = (notice: Notice) => {
+    setNotices((current) => [notice, ...current.filter((item) => item.key !== notice.key)]);
+    setPopup(notice);
+  };
   const take = (event: RealtimeEvent) => {
     const activity = event.type === "customer_activity" ? event.activity as ActivityRow | null | undefined : null;
     if (activity?.id) show(activityNotice(activity));
@@ -83,6 +93,16 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
   };
 
   return <>
+    {popup && !place ? <div className="activity-notices" role="status" aria-live="polite">
+      <div className="activity-notice">
+        <button type="button" className="activity-notice-open" onClick={() => { close(popup.key); setPopup(null); navigate(popup.to); }}>
+          <strong>{popup.client || "Unnamed lead"}</strong>
+          {popup.line ? <span>{popup.line}</span> : null}
+          {popup.jobNumber ? <small>Job {popup.jobNumber}</small> : null}
+        </button>
+        <button type="button" className="activity-notice-close" aria-label="Close" onClick={() => setPopup(null)}><Icon name="close" size={14} /></button>
+      </div>
+    </div> : null}
     <button type="button" className={`aur-nav-link aur-bell${place ? " is-active" : ""}`} aria-expanded={!!place} title="Notifications"
       onClick={(event) => toggle(event.currentTarget)}>
       <Icon name="bell" /><span>Notifications</span>
