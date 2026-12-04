@@ -114,6 +114,8 @@ async def enforce_authentication(request: Request) -> None:
         return  # Each endpoint requires a scoped link and, where needed, verified session.
     if request.url.path in PUBLIC_PATHS:
         return
+    if request.method == "POST" and re.fullmatch(r"/api/gmail/push/[0-9a-f-]{36}", request.url.path):
+        return  # A company's Gmail Pub/Sub push; the route checks the address's token.
 
     # Service-to-service secret. Only a handful of endpoints honor it, and each
     # re-checks it; user-data routers below additionally require a real user so a

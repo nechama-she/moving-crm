@@ -74,6 +74,14 @@ def migrate() -> None:
         add_column(connection, 'companies', 'gmail_client_id', "VARCHAR(255)")
         add_column(connection, 'companies', 'gmail_client_secret', "VARCHAR(255)")
         add_column(connection, 'companies', 'gmail_refresh_token', "TEXT")
+    # Emails from the companies' Gmail, saved once and linked to each of their leads. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'companies', 'gmail_pubsub_topic', "VARCHAR(255)")
+        add_column(connection, 'companies', 'gmail_history_id', "VARCHAR(30)")
+        add_column(connection, 'companies', 'gmail_watch_expires_at', "TIMESTAMP")
+        from models import Email, EmailLead
+        for model in (Email, EmailLead):
+            model.__table__.create(connection, checkfirst=True)
 
 
 if __name__ == "__main__":

@@ -5240,7 +5240,7 @@ def _send_welcome_email(lead: Lead, company: Company, db: Session, templates: di
         logger.info("Welcome email dry run for lead %s: would send to %s", lead.id, to)
         return
     try:
-        send_company_email(to, subject, _html_to_text(body), company, html_body=body)
+        send_company_email(to, subject, _html_to_text(body), company, html_body=body, lead=lead)
         logger.info("Welcome email for lead %s sent to %s%s", lead.id, to, " (redirected)" if redirect else "")
     except Exception:
         # A new lead is saved whatever happens to its email.

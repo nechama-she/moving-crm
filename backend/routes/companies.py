@@ -87,6 +87,7 @@ class CompanyCreate(CompanyLogo):
     gmail_client_id: str = Field(default="", max_length=255)
     # Empty: keep the saved secret.
     gmail_client_secret: str = Field(default="", max_length=255)
+    gmail_pubsub_topic: str = Field(default="", max_length=255)
 
 
 class CompanyDocumentInput(BaseModel):
@@ -174,8 +175,10 @@ def list_my_companies(user: User = Depends(get_current_user), db: Session = Depe
 
 @router.get("")
 def list_companies(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from gmail_mail import push_path
     companies = db.query(Company).order_by(Company.name).all()
-    return [c.to_dict() for c in companies]
+    # For admins only: the address a Gmail company's Pub/Sub push subscription calls.
+    return [dict(c.to_dict(), gmail_push_path=push_path(c) if c.mail_provider == "google" else "") for c in companies]
 
 
 @router.get("/{company_id}")
@@ -235,6 +238,7 @@ def create_company(body: CompanyCreate, user: User = Depends(require_admin), db:
         mail_provider=body.mail_provider,
         gmail_client_id=body.gmail_client_id.strip() or None,
         gmail_client_secret=body.gmail_client_secret.strip() or None,
+        gmail_pubsub_topic=body.gmail_pubsub_topic.strip() or None,
     )
     db.add(company)
     db.flush()
@@ -264,6 +268,7 @@ class CompanyUpdate(CompanyLogo):
     gmail_client_id: str = Field(default="", max_length=255)
     # Empty: keep the saved secret.
     gmail_client_secret: str = Field(default="", max_length=255)
+    gmail_pubsub_topic: str = Field(default="", max_length=255)
 
 
 @router.put("/{company_id}")
@@ -322,6 +327,8 @@ def update_company(company_id: str, body: CompanyUpdate, user: User = Depends(re
         company.gmail_client_id = body.gmail_client_id.strip() or None
     if body.gmail_client_secret.strip():
         company.gmail_client_secret = body.gmail_client_secret.strip()
+    if "gmail_pubsub_topic" in body.model_fields_set:
+        company.gmail_pubsub_topic = body.gmail_pubsub_topic.strip() or None
     # New Google codes: the Gmail connected with the old ones must be connected again.
     if (company.gmail_client_id, company.gmail_client_secret) != old_client:
         company.gmail_refresh_token = None

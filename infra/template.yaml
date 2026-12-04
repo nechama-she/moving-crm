@@ -2169,6 +2169,21 @@ Resources:
         RoleArn: !GetAtt AutoAssignSchedulerRole.Arn
         Input: !Sub '{"trigger":"auto_assign_backlog","schedule":"moving-crm-auto-assign-${Environment}"}'
 
+  # Gmail stops telling the CRM about a company's new mail after 7 days unless renewed: renewed once a day.
+  GmailWatchScheduler:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub moving-crm-gmail-watch-${Environment}
+      Description: Renews Gmail new-mail notices for the connected companies
+      ScheduleExpression: "cron(0 6 * * ? *)"
+      ScheduleExpressionTimezone: America/New_York
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !GetAtt ApiLambdaFunction.Arn
+        RoleArn: !GetAtt AutoAssignSchedulerRole.Arn
+        Input: '{"job":"gmail_watch"}'
+
   # ===========================================================================
   # LEAD FOLLOWUP LAMBDA
   # ===========================================================================

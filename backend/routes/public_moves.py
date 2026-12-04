@@ -2874,7 +2874,7 @@ def deliver_customer_link_email(lead, access, db):
         return {'ok': True, 'skipped': True}
     # From the company's own address, the way the verification codes are sent.
     from customer_email_auth import send_company_email
-    send_company_email(lead.email, 'Your moving estimate', customer_link_message(access), _company_for(lead, db))
+    send_company_email(lead.email, 'Your moving estimate', customer_link_message(access), _company_for(lead, db), lead=lead)
     local, _, domain = lead.email.strip().partition('@')
     access.link_email_sent_at = NOW()
     access.link_email_hint = local[:1] + '***@' + domain

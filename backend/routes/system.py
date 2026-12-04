@@ -1,5 +1,5 @@
-from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query
+from datetime import datetime, timezone
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, desc
 from sqlalchemy.orm import Session
@@ -407,7 +407,50 @@ def gmail_oauth_callback(state: str = "", code: str = "", error: str = "", db: S
     if error or not code:
         return RedirectResponse(origin + "/settings/companies?gmail=cancelled", status_code=303)
     try:
-        finish_connect(db, code, state)
+        company = finish_connect(db, code, state)
     except HTTPException:
         return RedirectResponse(origin + "/settings/companies?gmail=failed", status_code=303)
+    # Gmail starts telling the CRM about new mail.
+    from gmail_mail import start_watch
+    try:
+        start_watch(company)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        return RedirectResponse(origin + "/settings/companies?gmail=nomail", status_code=303)
     return RedirectResponse(origin + "/settings/companies?gmail=connected", status_code=303)
+
+
+@router.post("/gmail/push/{company_id}")
+async def gmail_push(company_id: str, request: Request, token: str = "", db: Session = Depends(get_db)):
+    """The company's Pub/Sub push: Gmail has new mail (public; checked by the address's token). An error makes Pub/Sub
+    push it again."""
+    import base64
+    import json
+    from fastapi.responses import Response
+    from gmail_mail import check_push, sync_mailbox
+    from models import Company
+    company = db.get(Company, company_id)
+    if company is None:
+        raise HTTPException(404, "Not found")
+    check_push(company, token)
+    try:
+        history_id = json.loads(base64.b64decode((await request.json())["message"]["data"]))["historyId"]
+    except (KeyError, TypeError, ValueError):
+        return Response(status_code=204)  # Not a Gmail notice: nothing to do, no retry.
+    if company.gmail_refresh_token:
+        sync_mailbox(db, company, history_id)
+    return Response(status_code=204)
+
+
+@router.get("/leads/{lead_id}/emails")
+def lead_emails(lead_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The lead's emails (its company's Gmail), oldest first, as the lead's Email tab shows them."""
+    from models import Email, EmailLead
+    from routes.leads import _get_visible_lead_or_404
+    lead = _get_visible_lead_or_404(lead_id, user, db)
+    rows = (db.query(Email).join(EmailLead, EmailLead.email_id == Email.id).filter(EmailLead.lead_id == lead.id)
+            .order_by(Email.sent_at).all())
+    return {"messages": [{"message_id": row.id, "timestamp": int(row.sent_at.replace(tzinfo=timezone.utc).timestamp()),
+                          "platform": "email", "role": "user" if row.direction == "in" else "agent",
+                          "text": (row.subject + "\n\n" if row.subject else "") + row.body_text} for row in rows]}

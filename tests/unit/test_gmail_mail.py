@@ -13,7 +13,7 @@ def test_a_google_company_sends_through_gmail(monkeypatch):
     import customer_email_auth
     import gmail_mail
     sent = []
-    monkeypatch.setattr(gmail_mail, 'send', lambda company, to, subject, text, html: sent.append((company.sender_email, to, subject)))
+    monkeypatch.setattr(gmail_mail, 'send', lambda company, to, subject, text, html, lead=None: sent.append((company.sender_email, to, subject)))
     monkeypatch.setattr(customer_email_auth, 'ses_client', lambda: (_ for _ in ()).throw(AssertionError('SES used')))
     company = SimpleNamespace(name='Gorilla Haulers', sender_email='sales@gorillahaulers.com', mail_provider='google')
     customer_email_auth.send_company_email('josie@example.com', 'Welcome', 'Hello', company)
@@ -27,3 +27,40 @@ def test_other_companies_still_send_through_ses(monkeypatch):
     company = SimpleNamespace(name='Movers 95', sender_email='sales@movers95.com', mail_provider='')
     customer_email_auth.send_company_email('josie@example.com', 'Welcome', 'Hello', company)
     assert len(calls) == 1
+
+
+def test_new_mail_goes_on_each_lead_once_and_a_crm_thread_stays_with_its_lead(monkeypatch):
+    import base64
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    import gmail_mail
+    from models import Base, Company, Email, EmailLead, Lead
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    db = Session(engine)
+    db.add(Company(id='c1', name='Gorilla Haulers', sender_email='sales@gorillahaulers.com', mail_provider='google'))
+    db.add_all([Lead(id='l1', number=1, full_name='Josie', company_id='c1', email='josie@example.com'),
+                Lead(id='l2', number=2, full_name='Josie again', company_id='c1', email='Josie@Example.com')])
+    db.add(Email(id='e0', company_id='c1', gmail_message_id='g0', thread_id='crm-thread', direction='out', sent_by_crm=True,
+                 sent_at=__import__('datetime').datetime(2026, 12, 1)))
+    db.add(EmailLead(email_id='e0', lead_id='l1'))
+    db.commit()
+
+    def message(message_id, thread_id):
+        text = base64.urlsafe_b64encode(b'Hi').decode()
+        return {'id': message_id, 'threadId': thread_id, 'labelIds': ['INBOX'], 'internalDate': '1764770000000',
+                'payload': {'mimeType': 'text/plain', 'headers': [{'name': 'From', 'value': 'Josie <josie@example.com>'},
+                                                                   {'name': 'Subject', 'value': 'Hi'}], 'body': {'data': text}}}
+    messages = {'m1': message('m1', 'new-thread'), 'm2': message('m2', 'crm-thread')}
+    monkeypatch.setattr(gmail_mail, '_get', lambda company, path, **params: SimpleNamespace(
+        status_code=200, raise_for_status=lambda: None, json=lambda: messages[path.split('/')[2]]))
+    company = db.get(Company, 'c1')
+    assert gmail_mail._save_message(db, company, 'm1') and gmail_mail._save_message(db, company, 'm2')
+    assert not gmail_mail._save_message(db, company, 'm1')
+    db.commit()
+    links = {(row.email_id, row.lead_id) for row in db.query(EmailLead)}
+    m1 = db.query(Email).filter_by(gmail_message_id='m1').one().id
+    m2 = db.query(Email).filter_by(gmail_message_id='m2').one().id
+    assert {lead for email, lead in links if email == m1} == {'l1', 'l2'}
+    assert {lead for email, lead in links if email == m2} == {'l1'}
+    assert db.query(Email).filter_by(gmail_message_id='m1').count() == 1

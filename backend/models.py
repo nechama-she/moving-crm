@@ -207,6 +207,11 @@ class Company(Base):
     gmail_client_secret = Column(String(255))
     # Google's lasting token from the company's Connect Gmail sign-in; never sent back.
     gmail_refresh_token = Column(Text)
+    # Gmail's new-mail notices: the company's Pub/Sub topic (projects/<project>/topics/<name>), the mailbox's place in
+    # its changes (the last one read), and when Gmail stops the notices unless renewed (every day).
+    gmail_pubsub_topic = Column(String(255))
+    gmail_history_id = Column(String(30))
+    gmail_watch_expires_at = Column(DateTime)
     facebook_page_id = Column(String(100), unique=True, index=True)
     aircall_number_id = Column(String(50))
     aircall_name = Column(String(255))
@@ -240,6 +245,7 @@ class Company(Base):
             "gmail_client_id": self.gmail_client_id or "",
             "has_gmail_client_secret": bool(self.gmail_client_secret),
             "gmail_connected": bool(self.gmail_refresh_token),
+            "gmail_pubsub_topic": self.gmail_pubsub_topic or "",
             "facebook_page_id": self.facebook_page_id or "",
             "aircall_number_id": self.aircall_number_id or "",
             "aircall_name": self.aircall_name or "",
@@ -834,6 +840,33 @@ class LeadContact(Base):
 
     def to_dict(self):
         return {"id": self.id, "kind": self.kind, "value": self.value}
+
+
+class Email(Base):
+    """An email of a company's Gmail with one of its leads, saved once (email_leads links it to each lead it shows on).
+    sent_by_crm: the CRM sent it from a lead; its thread then belongs to that lead only."""
+    __tablename__ = "emails"
+    __table_args__ = (UniqueConstraint("company_id", "gmail_message_id", name="uq_emails_message"),)
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    gmail_message_id = Column(String(255), nullable=False)
+    thread_id = Column(String(255), nullable=False, index=True)
+    direction = Column(String(3), nullable=False)  # 'in' or 'out'
+    sent_by_crm = Column(Boolean, nullable=False, default=False)
+    from_address = Column(String(320), nullable=False, default="")
+    to_addresses = Column(Text, nullable=False, default="")
+    subject = Column(Text, nullable=False, default="")
+    body_text = Column(Text, nullable=False, default="")
+    sent_at = Column(DateTime, nullable=False)  # UTC
+
+
+class EmailLead(Base):
+    """A lead an email shows on."""
+    __tablename__ = "email_leads"
+
+    email_id = Column(String(36), ForeignKey("emails.id", ondelete="CASCADE"), primary_key=True)
+    lead_id = Column(String(36), ForeignKey("leads.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
 class LeadPayment(Base):

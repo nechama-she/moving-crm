@@ -31,6 +31,9 @@ type Company = {
   gmail_client_id?: string;
   has_gmail_client_secret?: boolean;
   gmail_connected?: boolean;
+  gmail_pubsub_topic?: string;
+  // Admins: the address the company's Pub/Sub push subscription calls.
+  gmail_push_path?: string;
 };
 
 type CompanyForm = {
@@ -58,6 +61,7 @@ type CompanyForm = {
   // Typed to save a new one; the saved one is never shown.
   gmail_client_secret: string;
   has_gmail_client_secret: boolean;
+  gmail_pubsub_topic: string;
 };
 
 const emptyForm: CompanyForm = {
@@ -84,6 +88,7 @@ const emptyForm: CompanyForm = {
   gmail_client_id: "",
   gmail_client_secret: "",
   has_gmail_client_secret: false,
+  gmail_pubsub_topic: "",
 };
 
 export default function CompaniesPage() {
@@ -99,6 +104,7 @@ export default function CompaniesPage() {
   const [info, setInfo] = useState(() => {
     const result = new URLSearchParams(window.location.search).get("gmail");
     return result === "connected" ? "Gmail connected." : result === "failed" ? "Gmail did not connect. Check the Google codes and try again."
+      : result === "nomail" ? "Gmail connected for sending, but new mail is not coming in: check the Pub/Sub topic and click Connect Gmail again."
       : result === "cancelled" ? "Gmail was not connected." : "";
   });
 
@@ -186,6 +192,7 @@ export default function CompaniesPage() {
       gmail_client_id: company.gmail_client_id || "",
       gmail_client_secret: "",
       has_gmail_client_secret: !!company.has_gmail_client_secret,
+      gmail_pubsub_topic: company.gmail_pubsub_topic || "",
     });
     setRoutes([]);
     setError("");
@@ -227,6 +234,7 @@ export default function CompaniesPage() {
         mail_provider: form.mail_provider,
         gmail_client_id: form.gmail_client_id.trim(),
         gmail_client_secret: form.gmail_client_secret.trim(),
+        gmail_pubsub_topic: form.gmail_pubsub_topic.trim(),
       };
 
       const url = editingId ? `${API_BASE}/api/companies/${editingId}` : `${API_BASE}/api/companies`;
@@ -554,6 +562,17 @@ export default function CompaniesPage() {
                     <input type="password" value={form.gmail_client_secret} onChange={(e) => updateField("gmail_client_secret", e.target.value)} maxLength={255} autoComplete="new-password"
                       placeholder={form.has_gmail_client_secret ? "Saved. Type a new one to replace it." : ""} />
                   </label>
+                  <label className="companies-field is-wide">
+                    Google Pub/Sub topic
+                    <input value={form.gmail_pubsub_topic} onChange={(e) => updateField("gmail_pubsub_topic", e.target.value)} maxLength={255} placeholder="projects/moving-crm-516622/topics/gmail" />
+                    <small>Where Gmail tells the CRM about new mail.</small>
+                  </label>
+                  {companies.find((c) => c.id === editingId)?.gmail_push_path ? (
+                    <label className="companies-field is-wide">
+                      Push address (for the Pub/Sub subscription)
+                      <input readOnly value={window.location.origin + companies.find((c) => c.id === editingId)!.gmail_push_path} onFocus={(e) => e.currentTarget.select()} />
+                    </label>
+                  ) : null}
                   <div className="companies-field is-wide">
                     {(() => {
                       const saved = companies.find((c) => c.id === editingId);

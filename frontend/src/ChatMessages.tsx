@@ -67,6 +67,16 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState<string>("messenger");
+  // The lead's emails (its company's Gmail): read the first time the Email tab opens.
+  const emailsLoaded = useRef("");
+  useEffect(() => {
+    if (activeTab !== "email" || emailsLoaded.current === leadId) return;
+    emailsLoaded.current = leadId;
+    fetch(`${API_BASE}/api/leads/${encodeURIComponent(leadId)}/emails`, { headers: authHeaders(token) })
+      .then((res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json() as Promise<{ messages: Message[] }>; })
+      .then((data) => setMessages((previous) => [...previous.filter((message) => message.platform !== "email"), ...data.messages]))
+      .catch((reason) => setError(reason instanceof Error ? reason.message : "Could not load emails"));
+  }, [activeTab, leadId, token]);
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
   // Message templates, filled in with this lead's details: loaded each time the list opens.
