@@ -235,7 +235,7 @@ export default function CustomerMovePage() {
   const [editingMove,setEditingMove]=useState(false);
   const [picked,setPicked]=useState<string[]>([]);
   // The customer picks unpicked addresses first, pickup then delivery; no price shows until then.
-  const pickAddresses = !repPage && !readOnly && !!data?.unpicked?.length;
+  const pickAddresses = !readOnly && !!data?.unpicked?.length;
   const promptField = pickAddresses ? data?.unpicked?.find(field => !picked.includes(field)) : undefined;
   const addressDraft = useRef<{ pickup: string; delivery: string; pickup_place: SelectedAddress | null; delivery_place: SelectedAddress | null }>({ pickup: '', delivery: '', pickup_place: null, delivery_place: null });
   const [moveDraft,setMoveDraft]=useState({name:'',phone:'',email:'',move_date:'',pickup_window_end:'',pickup:'',delivery:''});
