@@ -234,6 +234,8 @@ export default function CustomerMovePage() {
   }, [files, photosRestored, data, session, busy]);
   const [editingMove,setEditingMove]=useState(false);
   const [picked,setPicked]=useState<string[]>([]);
+  // Google's ID of each picked address: Save looks up that exact place.
+  const pickedPlaceIds = useRef<Record<string,string>>({});
   // The customer picks unpicked addresses first, pickup then delivery; no price shows until then.
   const pickAddresses = !readOnly && !!data?.unpicked?.length;
   const promptField = pickAddresses ? data?.unpicked?.find(field => !picked.includes(field)) : undefined;
@@ -1118,19 +1120,19 @@ export default function CustomerMovePage() {
       const contacts=contactsDraft.filter(row=>row.value.trim());
       if(JSON.stringify(contacts)!==contactsBaseline.current)changes.contacts=contacts;
       // Every address that changed, or that the page asked for, is picked from Google's suggestions: none is read as text.
-      const locationInputs:string[]=[];
+      const locationInputs:{address:string;placeId:string}[]=[];
       const notPicked:Record<string,string>={};
       for(const field of ['pickup','delivery'] as const){
         const changed=submittedAddresses[field] !== moveBaseline.current[field];
         if(changed){changes[field]=submittedAddresses[field];changes[`${field}_place`]=submittedAddresses[`${field}_place`];}
         const asked=pickAddresses && !!data?.unpicked?.includes(field);
         if(!asked && (!changed || !submittedAddresses[field]))continue;
-        if(picked.includes(field))locationInputs.push(submittedAddresses[field]);
+        if(picked.includes(field))locationInputs.push({address:submittedAddresses[field],placeId:pickedPlaceIds.current[field]});
         else notPicked[field]='Select the address from the suggestions.';
       }
       if(Object.keys(notPicked).length){setMoveErrors(notPicked);return;}
       if(!Object.keys(changes).length && !locationInputs.length){setEditingMove(false);return;}
-      const locations=await Promise.all(locationInputs.map(address=>browserPricingLocation(data?.google_maps_browser_key || '',address).catch(()=>null)));
+      const locations=await Promise.all(locationInputs.map(({address,placeId})=>browserPricingLocation(data?.google_maps_browser_key || '',address,placeId).catch(()=>null)));
       if(locations.some(location=>!location)){setMoveErrors({form:'We could not confirm an address. Please select it from the suggestions again.'});return;}
       const result=await call('/details', { ...changes, ...(locations.some(Boolean)?{pricing_locations:locations.filter(location=>location!==null)}:{}) });
       // The reply is the move and its pricing; the rest of the page (inventory, media, history) is unchanged.
@@ -1466,10 +1468,10 @@ export default function CustomerMovePage() {
                     </label>
                     {promptField && <p role="status" className="cm-pick-addresses">Please select your addresses from the suggestions so we can price your move.</p>}
                     <CustomerAddressInput label="Pickup address" error={moveErrors.pickup} apiKey={data.google_maps_browser_key || ''} initialValue={data.pickup || ''} disabled={busy} prompt={promptField === 'pickup'} needsPick={pickAddresses && !!data.unpicked?.includes('pickup') && !picked.includes('pickup')}
-                      onSelect={() => setPicked(previous => [...previous, 'pickup'])}
+                      onSelect={(_, placeId) => { pickedPlaceIds.current.pickup = placeId; setPicked(previous => [...previous, 'pickup']); }}
                       onChange={(text, place) => { clearMoveError('pickup'); setPicked(previous => previous.filter(field => field !== 'pickup')); addressDraft.current = { ...addressDraft.current, pickup: text, pickup_place: place }; }} />
                     <CustomerAddressInput label="Delivery address" error={moveErrors.delivery} apiKey={data.google_maps_browser_key || ''} initialValue={data.delivery || ''} disabled={busy} prompt={promptField === 'delivery'} needsPick={pickAddresses && !!data.unpicked?.includes('delivery') && !picked.includes('delivery')}
-                      onSelect={() => setPicked(previous => [...previous, 'delivery'])}
+                      onSelect={(_, placeId) => { pickedPlaceIds.current.delivery = placeId; setPicked(previous => [...previous, 'delivery']); }}
                       onChange={(text, place) => { clearMoveError('delivery'); setPicked(previous => previous.filter(field => field !== 'delivery')); addressDraft.current = { ...addressDraft.current, delivery: text, delivery_place: place }; }} />
                     {data.stops.length > 0 && (
                       <ol aria-label="Saved additional stops">

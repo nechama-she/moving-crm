@@ -7,7 +7,7 @@ type PlacesLibrary = {
 };
 type DirectionsService = {route(request:{origin:string;destination:string;travelMode:string},callback:(result:{routes:{legs:{distance?:{value:number}}[]}[]} | null,status:string)=>void):void};
 type GeocodeResult={types:string[];address_components:{short_name:string;types:string[]}[];geometry:{location:{lat():number;lng():number}}};
-type GeocodeRequest={address:string;region:string}|{location:{lat:number;lng:number}};
+type GeocodeRequest={address:string;region:string}|{location:{lat:number;lng:number}}|{placeId:string};
 type MapsBrowser = Window & {google?:{maps:{places?:PlacesLibrary;DirectionsService?:new()=>DirectionsService;Geocoder?:new()=>{geocode(request:GeocodeRequest,callback:(results:GeocodeResult[]|null,status:string)=>void):void}}}; __crmAddressReady?:()=>void};
 export type PricingLocation={address:string;state:string;zip_code:string;latitude:number;longitude:number};
 let loading: Promise<PlacesLibrary> | undefined;
@@ -81,9 +81,10 @@ function geocode(request:GeocodeRequest):Promise<{results:GeocodeResult[]|null;s
 
 const addressPart=(result:GeocodeResult|undefined,type:string)=>result?.address_components.find(row=>row.types.includes(type))?.short_name || '';
 
-export async function browserPricingLocation(key:string,address:string):Promise<PricingLocation> {
+// With the place picked from Google's suggestions (its ID), that exact place; otherwise the address is looked up as text.
+export async function browserPricingLocation(key:string,address:string,placeId?:string):Promise<PricingLocation> {
   await loadPlaces(key);
-  const {results,status}=await geocode({address,region:'US'});
+  const {results,status}=await geocode(placeId ? {placeId} : {address,region:'US'});
   const result=results?.[0];
   const part=(type:string)=>addressPart(result,type);
   if(status!=='OK' || results?.length!==1 || !result || part('country')!=='US' || !part('administrative_area_level_1')) {

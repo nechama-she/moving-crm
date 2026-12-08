@@ -9,7 +9,8 @@ export default function CustomerAddressInput({label, apiKey, initialValue, disab
   prompt?: boolean;
   // Not picked from Google's suggestions yet: shown in red until it is.
   needsPick?: boolean;
-  onSelect?: (address:string)=>void;
+  // The picked suggestion: its text and Google's ID for the place.
+  onSelect?: (address:string, placeId:string)=>void;
   onChange: (text: string, place: SelectedAddress | null) => void;
 }) {
   const id = useId();
@@ -37,7 +38,7 @@ export default function CustomerAddressInput({label, apiKey, initialValue, disab
   function choose(item: AddressSuggestion) {
     version.current++;
     setQuery(''); setItems([]);
-    setText(item.text); onChange(item.text,null); onSelect?.(item.text);
+    setText(item.text); onChange(item.text,null); onSelect?.(item.text,item.place_id);
   }
   const expanded = focused && items.length > 0;
   return <div className={`cm-address-input${needsPick ? ' is-needs-pick' : ''}`}>
