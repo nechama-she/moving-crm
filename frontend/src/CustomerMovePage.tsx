@@ -1418,7 +1418,7 @@ export default function CustomerMovePage() {
             <CompanyHeader details={data.company_details} fallbackName={data.company} />
             {assistant && sections.move.ready && (
               <MoveAssistant key={session} config={assistant} audience={repPage ? 'rep' : 'customer'} headers={headers} steps={assistantSteps}
-                hidden={showInventoryList || showQuestions || estimateViewerOpen || billOfLadingOpen}
+                hidden={showInventoryList || showQuestions || estimateViewerOpen || billOfLadingOpen || pickAddresses}
                 onScreen={assistantScreen} onBotAction={assistantBotAction} onReplied={() => { if (updatesUnavailable) void refreshDetails(true); }}
                 onSessionEnded={() => expireCustomerSession(session)} onReverify={assistantReverify}
                 move={{
@@ -1464,11 +1464,11 @@ export default function CustomerMovePage() {
                       <input type="date" value={moveDraft.pickup_window_end} min={moveDraft.move_date || undefined} disabled={!moveDraft.move_date} aria-invalid={!!moveErrors.pickup_window_end} aria-describedby={moveErrors.pickup_window_end ? 'move-pickup_window_end-error' : undefined} onChange={e=>{clearMoveError('pickup_window_end');const value=e.target.value;setMoveDraft(prev=>({...prev,pickup_window_end:value}));}} />
                       {moveErrors.pickup_window_end && <small id="move-pickup_window_end-error" className="cm-field-error" role="alert">{moveErrors.pickup_window_end}</small>}
                     </label>
-                    {pickAddresses && <p role="status">Please select your addresses from the suggestions so we can price your move.</p>}
-                    <CustomerAddressInput label="Pickup address" error={moveErrors.pickup} apiKey={data.google_maps_browser_key || ''} initialValue={data.pickup || ''} disabled={busy} prompt={promptField === 'pickup'}
+                    {pickAddresses && <p role="status" className="cm-pick-addresses">Please select your addresses from the suggestions so we can price your move.</p>}
+                    <CustomerAddressInput label="Pickup address" error={moveErrors.pickup} apiKey={data.google_maps_browser_key || ''} initialValue={data.pickup || ''} disabled={busy} prompt={promptField === 'pickup'} needsPick={pickAddresses && !!data.unpicked?.includes('pickup') && !picked.includes('pickup')}
                       onSelect={() => setPicked(previous => [...previous, 'pickup'])}
                       onChange={(text, place) => { clearMoveError('pickup'); setPicked(previous => previous.filter(field => field !== 'pickup')); addressDraft.current = { ...addressDraft.current, pickup: text, pickup_place: place }; }} />
-                    <CustomerAddressInput label="Delivery address" error={moveErrors.delivery} apiKey={data.google_maps_browser_key || ''} initialValue={data.delivery || ''} disabled={busy} prompt={promptField === 'delivery'}
+                    <CustomerAddressInput label="Delivery address" error={moveErrors.delivery} apiKey={data.google_maps_browser_key || ''} initialValue={data.delivery || ''} disabled={busy} prompt={promptField === 'delivery'} needsPick={pickAddresses && !!data.unpicked?.includes('delivery') && !picked.includes('delivery')}
                       onSelect={() => setPicked(previous => [...previous, 'delivery'])}
                       onChange={(text, place) => { clearMoveError('delivery'); setPicked(previous => previous.filter(field => field !== 'delivery')); addressDraft.current = { ...addressDraft.current, delivery: text, delivery_place: place }; }} />
                     {data.stops.length > 0 && (

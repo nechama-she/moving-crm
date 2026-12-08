@@ -2,11 +2,13 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { browserSuggestions, type AddressSuggestion, type SelectedAddress } from './googlePlaces';
 import './CustomerAddressInput.css';
 
-export default function CustomerAddressInput({label, apiKey, initialValue, disabled, error, prompt, onChange, onSelect}: {
+export default function CustomerAddressInput({label, apiKey, initialValue, disabled, error, prompt, needsPick, onChange, onSelect}: {
   label: string; apiKey: string; initialValue: string; disabled: boolean;
   error?: string;
   // Asks for a pick: the input takes focus and shows Google's suggestions for the text in it.
   prompt?: boolean;
+  // Not picked from Google's suggestions yet: shown in red until it is.
+  needsPick?: boolean;
   onSelect?: (address:string)=>void;
   onChange: (text: string, place: SelectedAddress | null) => void;
 }) {
@@ -38,7 +40,7 @@ export default function CustomerAddressInput({label, apiKey, initialValue, disab
     setText(item.text); onChange(item.text,null); onSelect?.(item.text);
   }
   const expanded = focused && items.length > 0;
-  return <div className="cm-address-input">
+  return <div className={`cm-address-input${needsPick ? ' is-needs-pick' : ''}`}>
     <label htmlFor={id}>{label}</label>
     <div className="cm-address-control">
     <input ref={input} id={id} role="combobox" aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} aria-autocomplete="list" aria-expanded={expanded} aria-controls={`${id}-options`}
