@@ -15,8 +15,8 @@ router = APIRouter(prefix="/api/dispatch-trips", tags=["Dispatch trips"])
 
 def _company(user, db, company_id):
     from routes.leads import _get_user_company_ids
-    if user.role not in ("admin", "dispatch"):
-        raise HTTPException(403, "Dispatch access required")
+    if user.role != "admin":
+        raise HTTPException(403, "Admin access required")
     if company_id not in _get_user_company_ids(user, db):
         raise HTTPException(403, "Not allowed for this company")
     company = db.get(Company, company_id)
@@ -106,8 +106,8 @@ class LocationsBody(BaseModel):
 @router.post("/locations")
 def save_locations(body: LocationsBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The map points the page looked up for addresses (saved by address, for every company)."""
-    if user.role not in ("admin", "dispatch"):
-        raise HTTPException(403, "Dispatch access required")
+    if user.role != "admin":
+        raise HTTPException(403, "Admin access required")
     for item in body.items:
         key = location_key(item.address)
         row = db.get(TripLocation, key)

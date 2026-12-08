@@ -120,7 +120,7 @@ function ProtectedRoutes() {
           <Route path="/admin-users" element={<AdminUsersPage />} />
           <Route path="/system-users" element={user?.role === "admin" ? <SystemUsersPage /> : <Navigate to="/" replace />} />
           <Route path="/dispatch" element={<DispatchPage mode="calendar" />} />
-          <Route path="/long-distance-trips" element={user?.role === "admin" || user?.role === "dispatch" ? <LongDistanceTripsPage /> : <Navigate to="/" replace />} />
+          <Route path="/long-distance-trips" element={user?.role === "admin" ? <LongDistanceTripsPage /> : <Navigate to="/" replace />} />
           <Route path="/dispatch-users" element={<DispatchPage mode="manage" />} />
           <Route path="/foremen" element={<ForemenPage />} />
           <Route path="/settings/companies" element={<CompaniesPage />} />

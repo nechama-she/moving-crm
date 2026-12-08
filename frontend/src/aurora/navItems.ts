@@ -21,8 +21,8 @@ export function navSections(role?: string): NavSection[] {
   const calendars: NavItem[] = [
     { label: "Sales calendar", to: "/sales-calendar", icon: "calendar" },
     ...(admin ? [{ label: "Meetings", to: "/walkthrough-requests", icon: "meetings" as const, keywords: "walkthrough appointments" }] : []),
-    ...(admin || dispatch ? [{ label: "Dispatch", to: "/dispatch", icon: "truck" as const, keywords: "jobs crews" },
-      { label: "Long distance trips", to: "/long-distance-trips", icon: "truck" as const, keywords: "routes trucks loads" }] : []),
+    ...(admin || dispatch ? [{ label: "Dispatch", to: "/dispatch", icon: "truck" as const, keywords: "jobs crews" }] : []),
+    ...(admin ? [{ label: "Long distance trips", to: "/long-distance-trips", icon: "truck" as const, keywords: "routes trucks loads" }] : []),
   ];
   const reports: NavItem[] = [
     ...(admin ? [
