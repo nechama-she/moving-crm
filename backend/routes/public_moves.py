@@ -2322,7 +2322,8 @@ def _save_packing_change(body, access, db):
             selection['elevator'] = previous_package['elevator']
         if 'long_carry' in previous_package:
             selection['long_carry'] = previous_package['long_carry']
-        for key in ('pricing_locations', 'pricing_pending', 'pricing_save_error'):
+        # A discount on the estimate (the rep's, or the one the customer picked) stays when the packing changes.
+        for key in ('pricing_locations', 'pricing_pending', 'pricing_save_error', 'rep_discounts', 'rep_discount_bases'):
             if key in previous_package:
                 selection[key] = previous_package[key]
         if 'stairs' in previous_package:

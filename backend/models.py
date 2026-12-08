@@ -3,7 +3,7 @@ import json
 import re
 from datetime import datetime
 
-from sqlalchemy import Column, String, Text, DateTime, Date, ForeignKey, ForeignKeyConstraint, Integer, BigInteger, Boolean, UniqueConstraint, LargeBinary, Numeric, Index, exists, text
+from sqlalchemy import Column, String, Text, DateTime, Date, ForeignKey, ForeignKeyConstraint, Integer, BigInteger, Boolean, UniqueConstraint, LargeBinary, Numeric, Float, Index, exists, text
 from sqlalchemy.orm import column_property, declarative_base, relationship, validates
 from sqlalchemy import event
 from sqlalchemy.orm.base import NO_VALUE
@@ -859,6 +859,37 @@ class Email(Base):
     subject = Column(Text, nullable=False, default="")
     body_text = Column(Text, nullable=False, default="")
     sent_at = Column(DateTime, nullable=False)  # UTC
+
+
+class TripLocation(Base):
+    """An address's point on the map, for long distance trips (long_distance_trips.py): looked up once in the browser
+    (Google), saved by the address as written (lowercase, single spaces)."""
+    __tablename__ = "trip_locations"
+
+    address = Column(String(500), primary_key=True)
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class DispatchTrip(Base):
+    """A long distance trip of one of the company's 26 ft trucks, out of its office and back."""
+    __tablename__ = "dispatch_trips"
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    number = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class DispatchTripJob(Base):
+    """Where a long distance move goes: on a trip, or the Semi list (semi, no trip). One row per job."""
+    __tablename__ = "dispatch_trip_jobs"
+
+    job_id = Column(String(36), ForeignKey("lead_jobs.id", ondelete="CASCADE"), primary_key=True)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    trip_id = Column(String(36), ForeignKey("dispatch_trips.id", ondelete="CASCADE"), index=True)
+    semi = Column(Boolean, nullable=False, default=False)
 
 
 class EmailState(Base):
