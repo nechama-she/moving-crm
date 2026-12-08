@@ -14,16 +14,18 @@ from rep_discounts import apply
 class RepDiscountTests(unittest.TestCase):
     def test_save_rate_discount_handler(self):
         source = Path(__file__).resolve().parents[2] / 'backend/routes/public_moves.py'
-        handler = next(node for node in ast.parse(source.read_text(encoding='utf-8')).body if isinstance(node, ast.FunctionDef) and node.name == 'save_rep_discount')
-        handler.decorator_list = []
-        handler.args.defaults = []
+        # The save and the reply it sends (_discount_response).
+        nodes = [node for node in ast.parse(source.read_text(encoding='utf-8')).body if isinstance(node, ast.FunctionDef) and node.name in {'save_rep_discount', '_discount_response'}]
+        for handler in nodes:
+            handler.decorator_list = []
+            handler.args.defaults = []
         lines = [{'id': 'charge', 'name': 'Transportation charge', 'total': 1000.0}]
         scope = {'is_rep_request': lambda *args: True, 'Lead': object(), 'LeadJob': object(), 'json': json,
                  'estimate_charges': lambda job, individual_charges=False: lines, 'customer_price': lambda job: job.price}
         future = ast.parse('from __future__ import annotations').body[0]
-        exec(compile(ast.Module(body=[future, handler], type_ignores=[]), str(source), 'exec'), scope)
+        exec(compile(ast.Module(body=[future, *nodes], type_ignores=[]), str(source), 'exec'), scope)
         lead = SimpleNamespace(id='lead', volume=Decimal('543'))
-        job = SimpleNamespace(id='job', customer_packing_package='{}', price=Decimal('1000'))
+        job = SimpleNamespace(id='job', customer_packing_package='{}', price=Decimal('1000'), section_discounts=[])
         charge = SimpleNamespace(id='charge', name='Transportation charge')
         db = Mock()
         db.get.return_value = lead
@@ -33,23 +35,26 @@ class RepDiscountTests(unittest.TestCase):
         with patch.dict(sys.modules, {'models': SimpleNamespace(LeadJobCharge=object()), 'price_validity': SimpleNamespace(price_is_locked=lambda *args: False), 'routes.leads': SimpleNamespace(_refresh_lead_estimated_total=refresh)}):
             result = scope['save_rep_discount'](SimpleNamespace(charge_id='charge', title='Discount', type='rate', value=Decimal('3.52'), remove=False), None, SimpleNamespace(lead_id='lead', job_id='job', published_at=None, published_price=None), db)
         # The save returns the updated lines and total, so the page does not reload.
-        self.assertEqual(result, {'saved': True, 'price': '1000', 'charges': lines})
+        self.assertEqual(result, {'saved': True, 'price': '1000', 'charges': lines, 'tab_discounts': {}})
         saved = json.loads(job.customer_packing_package)['rep_discounts']['charge']
         self.assertEqual((saved['value'], saved['volume']), ('3.52', 543))
         refresh.assert_called_once_with('lead', db)
         db.commit.assert_called_once()
 
-    def test_no_discounts_leaves_job_untouched_and_skips_rows(self):
-        class UnusedRows:
-            def __iter__(self):
-                raise AssertionError('No discounts should not scan charges')
+    def test_no_discounts_leaves_job_and_lines_untouched(self):
+        # The package lines are read for leftover discount notes; with none, nothing changes.
         job = SimpleNamespace(customer_packing_package='{"mode":"none"}')
-        self.assertFalse(apply(job, UnusedRows()))
+        row = SimpleNamespace(id='transport', name='Transportation charge', source='crm', subtotal=Decimal('1000'),
+                              total_cost=Decimal('1000'), discount_amount=Decimal('0'), description='Transportation')
+        self.assertFalse(apply(job, [row]))
         self.assertEqual(job.customer_packing_package, '{"mode":"none"}')
+        self.assertEqual((row.total_cost, row.description), (Decimal('1000'), 'Transportation'))
 
     def setup_discount(self, kind='amount', value=100):
         job = SimpleNamespace(customer_packing_package=json.dumps({'rep_discounts': {'transport': {'title': 'Military', 'type': kind, 'value': value}}}))
-        row = SimpleNamespace(id='transport', total_cost=Decimal('1000'), discount_amount=Decimal('0'), description='Transportation')
+        # A line outside the transportation package: its discounts add to the ones it has.
+        row = SimpleNamespace(id='transport', name='Packing services', source='crm', subtotal=Decimal('1000'),
+                              total_cost=Decimal('1000'), discount_amount=Decimal('0'), description='Transportation')
         return job, row
 
     def test_repeat_refresh_does_not_double_discount(self):

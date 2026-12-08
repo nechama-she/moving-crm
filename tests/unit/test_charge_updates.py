@@ -17,6 +17,11 @@ import models
 import pytest
 
 
+# A stand-in for routes.leads needs the setting keys the estimate approval check reads whenever a session flushes.
+ROUTE_KEYS = dict(JOB_DELIVERIES_SETTING_PREFIX='lead_job_deliveries:', JOB_PICKUPS_SETTING_PREFIX='lead_job_pickups:',
+                  JOB_STOPS_SETTING_PREFIX='lead_job_stops:')
+
+
 def charge(id, name, amount, order=0):
     return LeadJobCharge(id=id, job_id='job', name=name, description='Calculated',
                          subtotal=amount, discount_amount=0, total_cost=amount, sort_order=order)
@@ -98,15 +103,16 @@ def test_actual_recalculation_keeps_charge_ids_and_answers(monkeypatch, move_typ
     local_quote = {'total':100, 'charges':[{'name':'Local moving','description':'Labor','subtotal':100,'totalCost':100}]}
     scope.update(Decimal=Decimal, uuid4=uuid4, datetime=datetime, json=json,
                  _rounded_cubic_feet=lambda v:v, delivery_location=lambda a:('MD','20850'),
-                 _material_item_names=lambda x:[], _job_spark_inventory_items=lambda *a:[],
+                 _material_item_names=lambda *a:[], _job_spark_inventory_items=lambda *a:[],
                  _bulky_item_charges=lambda *a,**kw:[], _plan_destination_for_delivery=lambda *a:'GA',
                  CalculationInput=lambda **kw:Row(**kw), job_delivery_fee=lambda *a:None,
-                 compute_plan_calculation=lambda *a:quote)
+                 compute_plan_calculation=lambda *a,**kw:quote)
     for name in ('add_delivery_fee_charge','add_customer_packing_charges','add_customer_package_charges',
                  'add_customer_shuttle_charge','add_storage_charge','add_stairs_charges',
-                 'add_long_carry_charges','add_elevator_charges'):
+                 'add_long_carry_charges','add_elevator_charges','add_origin_fee_charge','add_out_of_area_charge',
+                 'add_service_charges'):
         scope[name] = lambda *args,**kw:Decimal(0)
-    monkeypatch.setitem(sys.modules,'routes.leads',Row(_refresh_lead_estimated_total=lambda *a:None))
+    monkeypatch.setitem(sys.modules,'routes.leads',Row(_refresh_lead_estimated_total=lambda *a:None, **ROUTE_KEYS))
     monkeypatch.setitem(sys.modules,'routes.local_pricing',Row(calculate_book_price=lambda *a:local_quote))
     import extra_stops
     monkeypatch.setattr(extra_stops,'add_charges',lambda *a:Decimal(0))
@@ -136,8 +142,8 @@ def test_actual_recalculation_keeps_charge_ids_and_answers(monkeypatch, move_typ
     engine.dispose()
 
 
-@pytest.mark.parametrize('locked', [False, True])
-def test_empty_inventory_calculation_clears_only_unlocked_estimate(locked):
+def test_empty_inventory_calculation_clears_the_estimate():
+    # Prices are no longer locked (8f75361): an empty inventory clears any estimate.
     path = Path(__file__).resolve().parents[2] / 'backend/routes/pricing.py'
     node = next(n for n in ast.parse(path.read_text()).body if getattr(n, 'name', '') == 'calculate_and_save_lead_job_price')
     node.decorator_list = []
@@ -149,7 +155,7 @@ def test_empty_inventory_calculation_clears_only_unlocked_estimate(locked):
     engine = create_engine('sqlite://')
     Base.metadata.create_all(engine)
     with Session(engine) as db:
-        lead = Lead(id='lead', full_name='Customer', volume=0, status='booked' if locked else 'new',
+        lead = Lead(id='lead', full_name='Customer', volume=0, status='new',
                     estimated_total='{"finalTotal":500}')
         job = LeadJob(id='job', lead_id='lead', price=500, price_refresh_error='Old error')
         link = models.PublicMoveAccess(id='access', lead_id='lead', job_id='job', key_hash='key',
@@ -158,14 +164,13 @@ def test_empty_inventory_calculation_clears_only_unlocked_estimate(locked):
         db.add_all([lead, job, link, charge('old', 'Transportation charge', 500)])
         db.commit()
         for _ in range(2):
-            assert scope['calculate_and_save_lead_job_price'](lead, job, db) == (500 if locked else 0.0)
-            assert job.price == (500 if locked else None)
-            assert link.published_price == (500 if locked else None)
+            assert scope['calculate_and_save_lead_job_price'](lead, job, db) == 0.0
+            assert job.price is None
+            assert link.published_price is None
             db.commit()
-            assert db.query(LeadJobCharge).filter_by(job_id=job.id).count() == (1 if locked else 0)
-            if not locked:
-                assert lead.estimated_total is None
-                assert link.published_cuft is None
-                assert link.published_at is None
-                assert job.price_refresh_error is None
+            assert db.query(LeadJobCharge).filter_by(job_id=job.id).count() == 0
+            assert lead.estimated_total is None
+            assert link.published_cuft is None
+            assert link.published_at is None
+            assert job.price_refresh_error is None
     engine.dispose()

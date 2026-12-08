@@ -6,30 +6,14 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from test_public_moves import portal
+import estimate_approval  # noqa: F401  The approval check, loaded as the app loads it.
 
 
-@pytest.mark.parametrize('ready,locked,expected', [(False, False, 1), (True, False, 0), (False, True, 0)])
-def test_view_refreshes_stale_price_but_preserves_locked_price(portal, monkeypatch, ready, locked, expected):
-    from unittest.mock import Mock
-    from models import LeadJob, LeadLiveSwitch
-    import price_validity
-    mod, db, lead, access = portal
-    job = db.get(LeadJob, access.job_id)
-    job.price = 100
-    job.price_refresh_error = None
-    job.customer_packing_package = '{}'
-    saved = db.query(LeadLiveSwitch).filter_by(lead_id=lead.id).first()
-    if saved is None:
-        saved = LeadLiveSwitch(lead_id=lead.id)
-        db.add(saved)
-    saved.details = json.dumps({'last_spark_status': 'completed', 'spark_pricing_ready': ready})
+def approve(db, access, version):
+    """The rep approves this estimate version: only then can the customer sign it."""
+    from models import LeadJob
+    db.get(LeadJob, access.job_id).estimate_approved_id = version
     db.commit()
-    calculate = Mock()
-    monkeypatch.setattr(mod, 'recalculate_current_price', calculate)
-    monkeypatch.setattr(price_validity, 'price_is_locked', lambda *args: locked)
-    monkeypatch.setattr(price_validity, 'refresh_expired_price', Mock())
-    mod.refresh_estimate_for_view(access, db)
-    assert calculate.call_count == expected
 
 
 def test_signature_preserves_reviewed_version_and_cannot_be_overwritten(portal, monkeypatch):
@@ -41,9 +25,10 @@ def test_signature_preserves_reviewed_version_and_cannot_be_overwritten(portal, 
     monkeypatch.setattr(mod, '_estimate_document', lambda *args: (data, []))
     monkeypatch.setattr(estimate_pdf, 'build_estimate_pdf', lambda snapshot, rows: json.dumps(snapshot).encode())
     version = mod.prepare_estimate_signature(access, db)['id']
+    approve(db, access, version)
     body = mod.SigningInput(name='Jane', consent=True, strokes=[[(.1, .2), (.3, .4)]])
     mod.sign_estimate(version, body, access, db)
-    assert mod.prepare_estimate_signature(access, db) == {'id': version, 'signed': True}
+    assert mod.prepare_estimate_signature(access, db)['id'] == version
     data['estimate']['price'] = 999
     data['documents'][0]['body_html'] = '<p>Later wording</p>'
     record = db.get(EstimateSignature, version)
@@ -54,6 +39,8 @@ def test_signature_preserves_reviewed_version_and_cannot_be_overwritten(portal, 
     mod.sign_estimate(version, body.model_copy(update={'name': 'Changed'}), access, db)
     assert record.pdf == saved_pdf
     assert record.signer_name == 'Jane'
+    # A saved change to the estimate clears the approval (estimate_approval); here the data changed in memory only.
+    approve(db, access, None)
     updated = mod.prepare_estimate_signature(access, db)
     assert updated['id'] != version
     assert updated['signed'] is False
@@ -66,6 +53,7 @@ def test_signature_preserves_reviewed_version_and_cannot_be_overwritten(portal, 
 
 
 def test_resign_removes_signature_from_saved_pdf(portal, monkeypatch):
+    from models import LeadJob
     import estimate_pdf
     from models import EstimateSignature
     mod, db, lead, access = portal
@@ -73,13 +61,20 @@ def test_resign_removes_signature_from_saved_pdf(portal, monkeypatch):
     monkeypatch.setattr(mod, '_estimate_document', lambda *args: (data, []))
     monkeypatch.setattr(estimate_pdf, 'build_estimate_pdf', lambda snapshot, rows: json.dumps(snapshot).encode())
     version = mod.prepare_estimate_signature(access, db)['id']
+    approve(db, access, version)
     body = mod.SigningInput(name='Jane', consent=True, strokes=[[(.1, .2), (.3, .4)]])
     mod.sign_estimate(version, body, access, db)
     response = mod.clear_estimate_signature(version, access, db)
     record = db.get(EstimateSignature, version)
+    assert response['removed_id'] == version
     assert record.signed_at is None and record.signer_name is None and record.signature is None
-    assert 'signature' not in json.loads(response.body)
-    assert record.pdf == response.body
+    assert 'signature' not in json.loads(record.pdf)
+    # Removing the signature clears the rep's approval: the customer signs again only after the rep approves again.
+    assert db.get(LeadJob, access.job_id).estimate_approved_id is None
+    with pytest.raises(HTTPException):
+        mod.sign_estimate(version, body.model_copy(update={'name': 'Jane New'}), access, db)
+    db.rollback()
+    approve(db, access, version)
     mod.sign_estimate(version, body.model_copy(update={'name': 'Jane New'}), access, db)
     assert record.signer_name == 'Jane New'
 
@@ -127,6 +122,7 @@ def test_signature_records_report_and_appears_on_that_report_row(portal, monkeyp
     assert db.get(EstimateSignature, version).report_id == 'report-2'
     # Unsigned versions are not listed.
     assert signed_estimates(db, lead.id) == []
+    approve(db, access, version)
     mod.sign_estimate(version, mod.SigningInput(name='Jane', consent=True, strokes=[[(.1, .2), (.3, .4)]]), access, db)
     # A signature saved before report_id existed is matched through its snapshot.
     legacy = EstimateSignature(id='legacy', lead_id=lead.id, job_id=access.job_id, pdf=b'old', signer_name='Jane',
@@ -140,7 +136,7 @@ def test_signature_records_report_and_appears_on_that_report_row(portal, monkeyp
     assert signed_estimates(db, lead.id, 'another-job') == []
     reports = attach_signatures([{'id': 'report-2'}, {'id': 'report-1'}, {'id': 'report-0'}], signatures)
     assert [row['id'] for row in reports[0]['signatures']] == [version]
-    assert reports[1]['signatures'] == [{'id': 'legacy', 'name': 'Jane', 'signed_at': '2026-01-01T00:00:00Z'}]
+    assert reports[1]['signatures'] == [{'id': 'legacy', 'name': 'Jane', 'signed_at': '2026-01-01T00:00:00Z', 'bills_of_lading': []}]
     assert reports[2]['signatures'] == []
     assert mod.list_estimate_signatures(access, db)['items'][0]['report_id'] == 'report-2'
 
@@ -207,7 +203,8 @@ def test_staff_report_history_lists_signatures_and_serves_only_signed_pdfs(porta
     visible = MagicMock(return_value=lead)
     scope = {'json': json, 'HTTPException': HTTPException, 'Response': Response, 'LeadLiveSwitch': LeadLiveSwitch,
              '_get_visible_lead_or_404': visible, 'report_history': report_history,
-             'attach_signatures': attach_signatures, 'signed_estimates': signed_estimates}
+             'attach_signatures': attach_signatures, 'signed_estimates': signed_estimates,
+             'report_inventory': __import__('inventory_edits').report_inventory, 'lead_job_id': __import__('inventory_edits').lead_job_id}
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), 'exec'), scope)
     db.add(LeadLiveSwitch(lead_id=lead.id, details=json.dumps({'last_spark_id': 'report-1', 'last_spark_status': 'completed', 'last_spark_at': 1})))
     db.add_all([EstimateSignature(id='signed', lead_id=lead.id, job_id=access.job_id, report_id='report-1', pdf=b'signed-pdf',

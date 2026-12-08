@@ -1,19 +1,30 @@
 """Unit tests for followup qualification logic and timezone window calculation."""
 
 import sys
+import pytest
 import os
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 # Mock heavy dependencies before importing followup
-sys.modules["database"] = MagicMock()
-sys.modules["libs.aircall"] = MagicMock()
-sys.modules["libs.smartmoving"] = MagicMock()
+_STUBS = {name: MagicMock() for name in ('database', 'libs.aircall', 'libs.smartmoving')}
+_REAL = {name: sys.modules.get(name) for name in _STUBS}
+_PATH = list(sys.path)
+sys.modules.update(_STUBS)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "lead-followup"))
 
 from services.followup import _should_send_sms, compute_utc_window
+
+# The real modules go back at once, so later test files never see these fakes; the conftest installs
+# the same fakes again while this file's tests run.
+for _name, _module in _REAL.items():
+    if _module is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _module
+sys.path[:] = _PATH
 
 
 class TestShouldSendSms:
@@ -43,25 +54,19 @@ class TestShouldSendSms:
 class TestTimezoneWindow:
     """Test that compute_utc_window converts 6 PM local to correct UTC."""
 
-    def test_eastern_6pm_is_22_utc(self):
-        """6 PM EDT = 22:00 UTC."""
-        ws, we = compute_utc_window("America/New_York", days_back=1)
-        assert ws.hour == 22
-        assert we.hour == 22
-        assert we - ws == timedelta(days=1)
+    @staticmethod
+    def local_hour(moment, zone):
+        """The window's UTC time as a clock in zone: 6 PM in summer and in winter alike."""
+        from datetime import timezone
+        from zoneinfo import ZoneInfo
+        return moment.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(zone)).hour
 
-    def test_pacific_6pm_is_01_utc(self):
-        """6 PM PDT = 01:00 UTC next day."""
-        ws, we = compute_utc_window("America/Los_Angeles", days_back=1)
-        assert ws.hour == 1
-        assert we.hour == 1
+    @pytest.mark.parametrize("zone", ["America/New_York", "America/Los_Angeles", "America/Chicago"])
+    def test_window_is_6pm_local(self, zone):
+        ws, we = compute_utc_window(zone, days_back=1)
+        assert self.local_hour(ws, zone) == 18
+        assert self.local_hour(we, zone) == 18
         assert we - ws == timedelta(days=1)
-
-    def test_chicago_6pm_is_23_utc(self):
-        """6 PM CDT = 23:00 UTC."""
-        ws, we = compute_utc_window("America/Chicago", days_back=1)
-        assert ws.hour == 23
-        assert we.hour == 23
 
     def test_days_back_2_shifts_window(self):
         """days_back=2 should shift window one more day back."""
@@ -79,4 +84,4 @@ class TestTimezoneWindow:
     def test_null_timezone_defaults_to_new_york(self):
         """None timezone should use America/New_York fallback."""
         ws, we = compute_utc_window(None, days_back=1)
-        assert ws.hour == 22  # EDT
+        assert self.local_hour(ws, "America/New_York") == 18

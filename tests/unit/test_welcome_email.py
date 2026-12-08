@@ -36,7 +36,7 @@ def sent(monkeypatch):
     import customer_email_auth
     emails = []
     monkeypatch.setattr(customer_email_auth, 'send_company_email',
-                        lambda to, subject, text, company, html_body=None: emails.append((to, subject, text, html_body)))
+                        lambda to, subject, text, company, html_body=None, **kwargs: emails.append((to, subject, text, html_body)))
     monkeypatch.setenv('WELCOME_EMAIL_DRY_RUN', 'false')
     monkeypatch.delenv('WELCOME_EMAIL_REDIRECT_TO', raising=False)
     return emails

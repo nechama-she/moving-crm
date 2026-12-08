@@ -54,7 +54,8 @@ class InitialHtmlAuthTests(unittest.TestCase):
                       'link_token': lambda a: 'customer-key', 'Request': lambda scope: scope,
                       'verification_fingerprint': lambda *a: 'fingerprint', 'hmac':hmac, 'timezone':timezone,
                       'move_section': self.move, 'Lead': 'lead', '_company_for': lambda lead, db: 'company',
-                      '_company_details': lambda company: {'name': 'Gorilla Haulers'}}
+                      '_company_details': lambda company: {'name': 'Gorilla Haulers'},
+                      'embed_policy': lambda db: "frame-ancestors 'self'"}
         exec(compile(ast.Module(body=[ast.parse('from __future__ import annotations').body[0], func], type_ignores=[]), 'html-route', 'exec'), self.scope)
 
     def run_route(self):

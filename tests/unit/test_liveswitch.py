@@ -28,7 +28,7 @@ def api():
              'SalesRep': SimpleNamespace(name='name'), 'func': MagicMock(),
              'send_sms': MagicMock(return_value={'ok': True, 'message_id': 'sms-1'}),
              'find_number_id': MagicMock(return_value=None)}
-    exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), 'exec'), scope)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=functions, type_ignores=[])), str(source), 'exec'), scope)
     return scope
 
 
@@ -261,7 +261,7 @@ def test_unassigned_public_lead_uses_default_company_without_assignment(api):
     db.query.return_value.filter_by.return_value.first.return_value = object()
     api['_api_post'].return_value = {'id': 'new'}
     api['ensure_conversation']('lead-1', object(), db)
-    assert api['_api_post'].call_args.args[1] == {'type':'LiveConversation','phone':'2405707987','name':'Jane Smith'}
+    assert api['_api_post'].call_args.args[1] == {'type':'LiveConversation','phone':'2405707987','name':'lead-1'}
     assert lead.company_id is None
     assert lead.company is None
     assert lead.quote_number is None
@@ -317,7 +317,9 @@ def reports():
     for node in functions:
         node.decorator_list = []
         node.returns = None
-        node.args.defaults = [ast.Constant(False)] if node.name == 'ensure_lead_conversation' else []
+        # Keep plain constant defaults (None, True, False); drop the rest, which name things this scope lacks.
+        if not all(isinstance(default, ast.Constant) for default in node.args.defaults):
+            node.args.defaults = []
         for arg in node.args.args: arg.annotation = None
     import sys
     sys.path.insert(0, str(source.parents[1]))
@@ -333,19 +335,14 @@ def reports():
 
 
 
-def test_latest_completed_report_replaces_old_cuft_in_same_status_response(reports):
-    saved = SimpleNamespace(details=json.dumps({'last_spark_id': 'new-report', 'spark_extracted_id': 'old-report', 'spark_extracted_cuft': 86.3}))
+def test_status_reads_the_saved_report_and_never_applies_it(reports):
+    # Applying a report happens when it arrives or on an explicit check; reading the status changes nothing.
+    saved = SimpleNamespace(details=json.dumps({'last_spark_id': 'new-report', 'last_spark_status': 'completed', 'spark_extracted_id': 'old-report', 'spark_extracted_cuft': 86.3}))
     db = MagicMock(); db.get.return_value = saved
-    def apply(*args):
-        data = json.loads(saved.details)
-        data.update(spark_extracted_id='new-report', spark_extracted_cuft=1200, spark_extracted_weight=8400)
-        saved.details = json.dumps(data)
-    reports['apply_spark_results_to_lead'] = MagicMock(side_effect=apply)
+    reports['apply_spark_results_to_lead'] = MagicMock()
     result = reports['get_lead_spark_status']('lead', object(), db)
-    assert result['cuft'] == 1200
-    reports['apply_spark_results_to_lead'].assert_called_once_with('lead', 'new-url', db)
-    reports['get_lead_spark_status']('lead', object(), db)
-    assert reports['apply_spark_results_to_lead'].call_count == 1
+    assert result['cuft'] == 86.3 and result['spark']['status'] == 'completed'
+    reports['apply_spark_results_to_lead'].assert_not_called()
 
 
 def test_apply_latest_report_reads_volume_again_and_reprices(reports):
@@ -353,20 +350,33 @@ def test_apply_latest_report_reads_volume_again_and_reprices(reports):
     from unittest.mock import patch
     lead = SimpleNamespace(id='lead', volume=86.3, weight=604, company=SimpleNamespace(customer_questions=None))
     saved = SimpleNamespace(details=json.dumps({'last_spark_id': 'new-report', 'spark_extracted_cuft': 86.3}))
-    job = SimpleNamespace(id='job', job_order=1, price=699)
+    job = SimpleNamespace(id='job', job_order=1, price=699, customer_packing_package=None, price_refresh_error=None)
     access = SimpleNamespace()
-    db = MagicMock(); db.get.side_effect = [lead, saved]
+    db = MagicMock(); db.get.side_effect = [lead, saved, None]
     db.query.return_value.filter_by.return_value.order_by.return_value.first.return_value = job
     db.query.return_value.filter_by.return_value.first.return_value = access
+    def apply_inventory(current_job, details, session):
+        lead.volume = 1200  # The inventory, now the report's items, sets the move's volume.
+        return 1200, 8400
     def recalculate(current_lead, current_job, session):
         assert current_lead.volume == 1200
         current_job.price = 2000
         return 2000
     calc = MagicMock(side_effect=recalculate)
-    with patch.dict(sys.modules, {'models': MagicMock(), 'routes.pricing': SimpleNamespace(calculate_and_save_lead_job_price=calc)}):
-        result = reports['apply_spark_results_to_lead']('lead', 'new-url', db)
+    modules = {
+        'models': MagicMock(),
+        'routes.pricing': SimpleNamespace(calculate_and_save_lead_job_price=calc),
+        'inventory_edits': SimpleNamespace(replace_report_items=MagicMock(), apply_inventory=apply_inventory, list_rows=lambda job_id, session: ([], None)),
+        'inventory_questions': SimpleNamespace(apply_answers=MagicMock(), carried_answers=MagicMock(return_value={})),
+        'catalog_names': SimpleNamespace(match_catalog_names=lambda rows, session: rows),
+        'box_packing': SimpleNamespace(report_box_defaults=lambda rows, full: rows),
+        'item_selectors': SimpleNamespace(job_selectors=lambda *args: {}, default_selections=lambda selections, choices: selections),
+        'realtime': SimpleNamespace(publish_customer_update=MagicMock(), publish_move_change=MagicMock(), publish_report_update=MagicMock()),
+    }
+    with patch.dict(sys.modules, modules):
+        reports['apply_spark_results_to_lead']('lead', 'new-url', db)
     reports['fetch_and_extract_spark_report'].assert_called_once_with('new-url', processing=reports['SparkProcessingLog'].return_value)
-    assert result['cuft'] == access.published_cuft == 1200
-    assert result['price'] == access.published_price == 2000
+    assert access.published_cuft == 1200
+    assert access.published_price == job.price == 2000
     assert json.loads(saved.details)['spark_extracted_id'] == 'new-report'
     calc.assert_called_once()

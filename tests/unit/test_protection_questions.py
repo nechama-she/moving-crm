@@ -9,9 +9,8 @@ def test_no_packing_requires_additional_item_confirmation():
     assert 'protection' in unanswered_questions({'packing_package':package})
     package['selection']['has_additional_protection'] = False
     assert 'protection' not in unanswered_questions({'packing_package':package})
+    # Yes is an answer too: the items are chosen in the packing step, not required here.
     package['selection']['has_additional_protection'] = True
-    assert 'protection' in unanswered_questions({'packing_package':package})
-    package['selection']['additional_items'] = {'bed':{'protection':'fabric','service':'self'}}
     assert 'protection' not in unanswered_questions({'packing_package':package})
 
 

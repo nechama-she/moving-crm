@@ -8,13 +8,25 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 # Mock heavy dependencies before importing handler
-sys.modules["database"] = MagicMock()
-sys.modules["libs"] = MagicMock()
-sys.modules["libs.aircall"] = MagicMock()
-sys.modules["libs.smartmoving"] = MagicMock()
-sys.modules["services.day3_export"] = MagicMock()
+_STUBS = {name: MagicMock() for name in ('database', 'libs.aircall', 'libs.smartmoving', 'services.day3_export')}
+_REAL = {name: sys.modules.get(name) for name in _STUBS}
+_PATH = list(sys.path)
+sys.modules.update(_STUBS)
+# The real libs package (its phone and settings helpers); only the outside services are mocked.
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "lead-followup"))
+
+import services.followup  # noqa: E402,F401  (patch() finds the module only once it is imported)
+
+# The real modules go back at once, so later test files never see these fakes; the conftest installs
+# the same fakes again while this file's tests run.
+for _name, _module in _REAL.items():
+    if _module is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _module
+sys.path[:] = _PATH
 
 
 def _make_result(results):

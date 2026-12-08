@@ -12,6 +12,11 @@ sys.path.insert(0, str(BACKEND))
 from models import Base, Company, Lead, CommunicationAssociation
 
 
+# A stand-in for routes.leads needs the setting keys the estimate approval check reads whenever a session flushes.
+ROUTE_KEYS = dict(JOB_DELIVERIES_SETTING_PREFIX='lead_job_deliveries:', JOB_PICKUPS_SETTING_PREFIX='lead_job_pickups:',
+                  JOB_STOPS_SETTING_PREFIX='lead_job_stops:')
+
+
 def test_picker_searches_message_text_and_excludes_other_platforms_companies_and_links():
     tree = ast.parse((BACKEND / 'routes/communication_associations.py').read_text())
     node = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'unconnected_meta')
@@ -41,7 +46,7 @@ def test_picker_searches_message_text_and_excludes_other_platforms_companies_and
             ]]
         chats = SimpleNamespace(_query_meta_page=lambda start, limit: (rows, {'next': 1}),
             _decode_cursor=lambda value: (None, None), _encode_cursor=lambda *args: 'next-page', _timestamp=float)
-        with patch.dict(sys.modules, {'routes.leads': SimpleNamespace(_get_visible_lead_or_404=lambda *args: lead), 'routes.chats': chats}):
+        with patch.dict(sys.modules, {'routes.leads': SimpleNamespace(_get_visible_lead_or_404=lambda *args: lead, **ROUTE_KEYS), 'routes.chats': chats}):
             result = namespace['unconnected_meta']('target', 'messenger', 'BOXES', '', SimpleNamespace(id='admin'), db)
         assert [row['client_identifier'] for row in result['items']] == ['new', 'old']
         assert result['next_cursor'] == 'next-page'
@@ -92,7 +97,7 @@ def test_connect_persists_link_rejects_reassignment_and_disconnects():
                                lead_id='target', only_if_unconnected=True)
         admin = SimpleNamespace(id='admin')
         welcomed = []
-        leads_module = SimpleNamespace(send_welcome_meta_on_connect=lambda lead, user_id, db: welcomed.append((lead.id, user_id)))
+        leads_module = SimpleNamespace(send_welcome_meta_on_connect=lambda lead, user_id, db: welcomed.append((lead.id, user_id)), **ROUTE_KEYS)
         with patch.dict(sys.modules, {'routes.leads': leads_module}):
             assert functions['connect'](body, admin, db)['ok']
             assert welcomed == [('target', 'client')]  # A newly connected chat gets the welcome message.
@@ -108,7 +113,7 @@ def test_connect_persists_link_rejects_reassignment_and_disconnects():
         assert error.value.status_code == 409
         assert db.query(CommunicationAssociation).one().lead_id == 'target'
         body.lead_id = 'target'
-        with patch.dict(sys.modules, {'routes.leads': SimpleNamespace(_get_visible_lead_or_404=lambda *args: lead)}):
+        with patch.dict(sys.modules, {'routes.leads': SimpleNamespace(_get_visible_lead_or_404=lambda *args: lead, **ROUTE_KEYS)}):
             assert functions['lead_meta_links']('target', admin, db)['items'] == [
                 dict(channel='messenger', client_identifier='client', company_identifier='page')]
             assert functions['disconnect'](body, admin, db)['ok']
@@ -156,7 +161,7 @@ def test_a_chat_that_is_already_a_leads_facebook_id_gets_no_welcome():
         body = SimpleNamespace(channel='messenger', client_identifier='client', company_identifier='page',
                                lead_id='target', only_if_unconnected=False)
         welcomed = []
-        leads_module = SimpleNamespace(send_welcome_meta_on_connect=lambda lead, user_id, db: welcomed.append(user_id))
+        leads_module = SimpleNamespace(send_welcome_meta_on_connect=lambda lead, user_id, db: welcomed.append(user_id), **ROUTE_KEYS)
         with patch.dict(sys.modules, {'routes.leads': leads_module}):
             assert functions['connect'](body, SimpleNamespace(id='admin'), db)['ok']
         assert welcomed == []

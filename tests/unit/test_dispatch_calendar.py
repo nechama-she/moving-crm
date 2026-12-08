@@ -18,7 +18,7 @@ from company_colors import resolve_company_color
 @pytest.fixture
 def dispatch_routes():
     source = Path(__file__).resolve().parents[2] / 'backend/routes/leads.py'
-    names = {'get_dispatch_calendar', 'search_dispatch_jobs', '_parse_move_month', '_payments_by_lead'}
+    names = {'get_dispatch_calendar', 'search_dispatch_jobs', '_parse_move_month', '_payments_by_lead', 'job_window_end'}
     nodes = [node for node in ast.parse(source.read_text(encoding='utf-8')).body
              if isinstance(node, ast.FunctionDef) and node.name in names]
     for node in nodes:
@@ -52,7 +52,7 @@ def test_dispatch_company_controls_visibility_and_labels(dispatch_routes, endpoi
     scope, db = dispatch_routes
     user = SimpleNamespace(role='dispatch', id='dispatcher', company_ids=[company])
     if endpoint == 'calendar':
-        result = scope['get_dispatch_calendar'](company_id='', move_month='2026-10', user=user, db=db)
+        result = scope['get_dispatch_calendar'](company_id='', move_month='2026-10', date_from='', date_to='', user=user, db=db)
     else:
         result = scope['search_dispatch_jobs'](
             query='assigned-job' if endpoint == 'exact' else 'Calendar Customer',
@@ -70,7 +70,7 @@ def test_selected_calendar_and_cleared_assignment(dispatch_routes):
     scope, db = dispatch_routes
     user = SimpleNamespace(role='admin', id='admin', company_ids=['gorilla', 'rapid'])
     def calendar(company):
-        return scope['get_dispatch_calendar'](company_id=company, move_month='2026-10', user=user, db=db)['items']
+        return scope['get_dispatch_calendar'](company_id=company, move_month='2026-10', date_from='', date_to='', user=user, db=db)['items']
     assert [item['id'] for item in calendar('rapid')] == ['assigned-job']
     assert len(calendar('')) == 2
     db.get(LeadJob, 'assigned-job').dispatch_company_id = None
@@ -82,6 +82,6 @@ def test_selected_calendar_and_cleared_assignment(dispatch_routes):
 def test_foreman_restriction_still_applies(dispatch_routes):
     scope, db = dispatch_routes
     user = SimpleNamespace(role='foreman', id='other-foreman', company_ids=['rapid'])
-    assert scope['get_dispatch_calendar'](company_id='', move_month='2026-10', user=user, db=db)['items'] == []
+    assert scope['get_dispatch_calendar'](company_id='', move_month='2026-10', date_from='', date_to='', user=user, db=db)['items'] == []
     for query in ['assigned-job', 'Calendar Customer']:
         assert scope['search_dispatch_jobs'](query=query, limit=10, user=user, db=db)['items'] == []

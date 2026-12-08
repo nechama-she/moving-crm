@@ -475,7 +475,7 @@ def generate_uploaded_report(lead_id, body, db):
     if not template_id:
         raise HTTPException(400, 'No Spark template is configured. Choose one in Settings.')
     payload = {'sparkTemplateId': template_id, 'shareWith': ['anyone']}
-    from inventory_edits import list_rows, report_inventory, lead_job_id
+    from inventory_edits import list_rows
     inventory_job = lead_job_id(lead_id, db)
     listing = list_for_next_report(details, *list_rows(inventory_job, db))
     # The current report goes to history with its inventory; the items stay in the table until the new report

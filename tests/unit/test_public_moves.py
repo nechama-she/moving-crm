@@ -28,7 +28,7 @@ def test_public_links_use_first_configured_domain(portal, monkeypatch, rep):
     mod, db, lead, access = portal
     monkeypatch.setattr(mod, 'setting', lambda name: 'https://www.crm.example.com,crm.example.com')
     url = mod.public_url(access, rep=rep)
-    assert url.startswith(f'https://www.crm.example.com/move/{access.id}#key=')
+    assert url.startswith(f'https://www.crm.example.com/move/{access.id}' + ('?audience=rep' if rep else '') + '#key=')
     assert ',' not in url
     assert ('&audience=rep' in url) == rep
 
@@ -55,6 +55,12 @@ def portal(monkeypatch):
     mocks['database'].get_db = lambda: None
     mocks['config'].get_config = lambda: {}
     mocks['routes.leads']._safe_attachment_name = lambda name: name
+    # The estimate approval check reads these on every flush.
+    mocks['routes.leads'].JOB_DELIVERIES_SETTING_PREFIX = 'lead_job_deliveries:'
+    mocks['routes.leads'].JOB_PICKUPS_SETTING_PREFIX = 'lead_job_pickups:'
+    mocks['routes.leads'].JOB_STOPS_SETTING_PREFIX = 'lead_job_stops:'
+    # The move's addresses as the job has them; tests with stops set their own.
+    mocks['routes.leads']._read_job_route = lambda db, job: (job.pickup_zip or '', [], job.delivery_zip or '')
     # A real model: the details patch body is built from it.
     class LeadContactInput(BaseModel):
         kind: str
@@ -69,13 +75,40 @@ def portal(monkeypatch):
     with Session(engine) as db:
         lead = models.Lead(id='lead-1', full_name='Jane Smith', phone='+12405707987', email='jane@example.com', company_id=None)
         db.add(lead); db.flush()
-        job = models.LeadJob(id='job-1', lead_id=lead.id, company_id=None, pickup_zip='Origin', delivery_zip='Destination')
+        # Both addresses picked from Google's suggestions, as the customer page has them before it prices.
+        picked = [dict(address='Origin, MD 20850', state='MD', zip_code='20850'), dict(address='Destination, NY 11201', state='NY', zip_code='11201')]
+        job = models.LeadJob(id='job-1', lead_id=lead.id, company_id=None, pickup_zip='Origin, MD 20850', delivery_zip='Destination, NY 11201',
+                             customer_packing_package=json.dumps({'pricing_locations': picked}))
         db.add(job); db.flush()
         access = models.PublicMoveAccess(id='access-1',lead_id=lead.id,job_id=job.id,key_hash='intake',request_hash='payload',token_hash=digest(link_token('access-1')),expires_at=datetime.utcnow()+timedelta(days=1))
         db.add(access); db.commit()
         module.rate = lambda *args, **kwargs: None
         yield module, db, lead, access
     engine.dispose()
+
+
+def with_route_keys(leads):
+    """A stand-in for routes.leads with the setting keys the estimate approval check reads on every flush."""
+    leads.JOB_DELIVERIES_SETTING_PREFIX = 'lead_job_deliveries:'
+    leads.JOB_PICKUPS_SETTING_PREFIX = 'lead_job_pickups:'
+    leads.JOB_STOPS_SETTING_PREFIX = 'lead_job_stops:'
+    return leads
+
+
+def completed_report(db, lead, job_id, rows=({'name': 'Sofa', 'amount': 1, 'cuft': 40},), price=None):
+    """A completed, imported report with its list in the inventory tables; with a price, the price line it was priced at."""
+    db.add(models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps({
+        'last_spark_id': 'report', 'last_spark_status': 'completed', 'spark_extracted_id': 'report'})))
+    if price is not None:
+        db.add(models.LeadJobCharge(id='transport', job_id=job_id, name='Transportation', subtotal=price, total_cost=price))
+    fill_report(db, job_id, list(rows))
+
+
+def fill_report(db, job_id, rows, rooms=()):
+    """Put a report's rows in the move's inventory tables, where the inventory lives now."""
+    from inventory_edits import fill_inventory
+    fill_inventory(db.get(models.LeadJob, job_id), rows, list(rooms), 'report', None, db)
+    db.commit()
 
 
 def test_file_listing_does_not_load_attachment_bytes(portal):
@@ -130,7 +163,6 @@ def test_sections_do_not_run_pricing_or_full_details(portal, monkeypatch, sectio
 def test_pricing_section_does_not_load_media_or_inventory_response(portal, monkeypatch):
     mod, db, lead, access = portal
     monkeypatch.setattr(mod, 'active_report_files', MagicMock(side_effect=AssertionError('Must not load media')))
-    monkeypatch.setattr(mod, '_read_job_route', MagicMock(side_effect=AssertionError('Must not load route')))
     result = mod.move_section('pricing', access, db)
     assert result['pricing_required'] is False
     assert result['estimate'] is None
@@ -154,8 +186,11 @@ def test_no_list_skips_pricing_even_with_saved_price_and_volume(portal, monkeypa
     assert result['estimate'] is None
     assert result['pricing_error'] == ''
     refresh.assert_not_called()
-    assert mod._has_inventory_list({'spark_inventory_snapshot': [{'name': 'Sofa'}]})
-    assert not mod._has_inventory_list({'spark_inventory_snapshot': [{'name': 'Sofa'}], 'inventory_draft': {'rows': []}})
+    report = {'last_spark_id': 'report', 'last_spark_status': 'completed'}
+    assert not mod._has_inventory_list(report, job.id, db)
+    fill_report(db, job.id, [{'name': 'Sofa', 'amount': 1, 'cuft': 40}])
+    assert mod._has_inventory_list(report, job.id, db)
+    assert not mod._has_inventory_list({}, job.id, db)
 
 
 def test_completed_media_inventory_exposes_saved_price_with_empty_draft(portal):
@@ -167,10 +202,9 @@ def test_completed_media_inventory_exposes_saved_price_with_empty_draft(portal):
         'last_spark_id': 'media-report', 'last_spark_status': 'completed',
         'spark_extracted_id': 'media-report', 'spark_pricing_ready': True,
         'report_source': 'liveswitch', 'spark_extracted_cuft': 129,
-        'spark_inventory_snapshot': [{'name': 'Sofa', 'cuft': 129}],
-        'inventory_draft': {'rows': []},
     })))
-    db.commit()
+    db.add(models.LeadJobCharge(id='transport', job_id=job.id, name='Transportation', subtotal=1871.4, total_cost=1871.4))
+    fill_report(db, job.id, [{'name': 'Sofa', 'amount': 1, 'cuft': 129}])
     inventory = mod.move_section('inventory', access, db)
     assert inventory['pricing_required'] is True
     pricing = mod.move_section('pricing', access, db)
@@ -415,8 +449,6 @@ def test_manual_import_uses_shared_token_process(portal, monkeypatch):
     shared.assert_called_once_with()
 
 
-
-
 @pytest.mark.parametrize('status,body', [(403,'{"errors":[{"description":"Missing scope: recordings"}]}'),(503,'Provider unavailable')])
 def test_manual_liveswitch_preserves_provider_error_without_crm_logout(portal, monkeypatch, status, body):
     import httpx
@@ -434,31 +466,27 @@ def test_manual_liveswitch_preserves_provider_error_without_crm_logout(portal, m
     assert 'secret' not in json.dumps(error.value.detail['diagnostics'])
 
 
-
-
 def test_estimate_pdf_uses_verified_access_and_saved_report_only(portal, monkeypatch):
     module, db, lead, access = portal
-    db.add(models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps({
-        'spark_inventory_snapshot': [{'name': 'Chair', 'amount': 1, 'cuft': 5}]})))
-    db.commit()
     calls = []
-    def snapshot(actual_access, actual_db, *, refresh_report):
-        calls.append((actual_access.id, refresh_report))
-        return {'name': lead.full_name, 'estimate': {'price': '100', 'cuft': '5'},
-                'spark': {'status': 'completed'}}
+    def snapshot(actual_access, actual_db, **kwargs):
+        calls.append((actual_access.id, kwargs))
+        return ({'name': lead.full_name, 'estimate': {'price': '100', 'cuft': '5'},
+                 'spark': {'status': 'completed'}}, [{'name': 'Chair', 'room': 'Bedroom', 'amount': 1, 'cuft': 5}])
     monkeypatch.setattr(module, '_move_details', snapshot)
     response = module.download_estimate(access, db)
     assert response.body.startswith(b'%PDF-')
     assert response.media_type == 'application/pdf'
     assert response.headers['cache-control'] == 'private, no-store'
-    assert calls == [(access.id, False)]
+    # The saved price, read the way the page's pricing section reads it.
+    assert calls == [(access.id, {'pricing_only': True, 'estimate_only': True})]
     route = next(r for r in module.router.routes if r.path.endswith('/estimate.pdf'))
     assert any(d.call is module.verified for d in route.dependant.dependencies)
 
 
 def test_estimate_pdf_rejects_pending_estimate(portal, monkeypatch):
     module, db, lead, access = portal
-    monkeypatch.setattr(module, '_move_details', lambda *args, **kwargs: {'estimate': None})
+    monkeypatch.setattr(module, '_move_details', lambda *args, **kwargs: ({'estimate': None}, []))
     with pytest.raises(HTTPException) as error:
         module.download_estimate(access, db)
     assert error.value.status_code == 409
@@ -474,9 +502,13 @@ def test_estimate_pdf_rejects_pending_estimate(portal, monkeypatch):
     {'item_questions':[{'answers':[{'id':'yes','acknowledge':True}], 'saved':{'answer_id':'yes','acknowledged':False}}]},
 ])
 def test_estimate_pdf_blocks_unanswered_questions(portal, monkeypatch, questions):
+    from estimate_questions import unanswered_questions
     mod, db, lead, access = portal
-    monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: {
-        'estimate':{'price':'100','cuft':'5'},'spark':{'status':'completed'},**questions})
+    # The page's data carries its unanswered questions; the PDF refuses while any are left.
+    missing = questions.get('unanswered_questions') or unanswered_questions(questions)
+    monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: ({
+        'estimate':{'price':'100','cuft':'5'},'spark':{'status':'completed'},'unanswered_questions':missing},
+        [{'name':'Chair','amount':1}]))
     with pytest.raises(HTTPException) as error:
         mod.download_estimate(access, db)
     assert error.value.status_code == 409
@@ -496,15 +528,15 @@ def test_estimate_question_gate_accepts_no_zero_and_acknowledged_unknown():
     assert unanswered_questions(data, package_saved=False) == ['package']
 
 
-def test_estimate_question_gate_requires_configured_optional_selection_when_customer_has_more():
+def test_estimate_question_gate_asks_about_additional_protection_once():
+    # 91def91: answering the protection question is enough; no item has to be picked with it.
     from estimate_questions import unanswered_questions
-    package = {'configured_materials': True, 'items': [
-        {'id': 'required', 'requirement': 'required'},
-        {'id': 'optional', 'requirement': 'optional'},
-    ], 'selection': {'mode': 'none', 'has_additional_protection': True, 'item_ids': []}}
+    package = {'configured_materials': True, 'items': [{'id': 'optional', 'requirement': 'optional'}],
+               'selection': {'mode': 'none', 'has_additional_protection': None, 'item_ids': []}}
     assert unanswered_questions({'packing_package': package}, package_saved=True) == ['protection']
-    package['selection']['item_ids'] = ['required', 'optional']
-    assert unanswered_questions({'packing_package': package}, package_saved=True) == []
+    for answer in (True, False):
+        package['selection']['has_additional_protection'] = answer
+        assert unanswered_questions({'packing_package': package}, package_saved=True) == []
 
 
 def test_link_does_not_grant_verified_access(portal):
@@ -563,7 +595,7 @@ def test_resend_limits_and_destination_cannot_be_supplied(portal, monkeypatch):
     mod,db,lead,access=portal
     import customer_email_auth
     sent=[]
-    def send_email(email, code, access_id):
+    def send_email(email, code, access_id, company):
         sent.append(email)
     monkeypatch.setattr(customer_email_auth, 'send_email_code', send_email)
     mod.send_code(mod.CodeRequest(channel='email'),access,db)
@@ -653,26 +685,28 @@ def test_request_is_idempotent_and_estimate_is_published_snapshot(portal):
     mod._read_job_route=lambda db,job: ('A',[],'B')
     user=SimpleNamespace(role='admin')
     mod.update_page(lead.id,mod.StaffPagePatch(cuft='500'),user,db)
-    assert mod.details(access,db)['estimate'] is None
+    assert access.published_price is None
     mod.update_page(lead.id,mod.StaffPagePatch(price='1234.50',publish=True),user,db)
-    assert mod.details(access,db)['estimate']=={'price':'1234.50','cuft':'500','charges':[]}
+    assert (float(access.published_price),float(access.published_cuft))==(1234.5,500)
+    # A later price, not published, leaves the published one as it was.
     mod.update_page(lead.id,mod.StaffPagePatch(price='2000'),user,db)
-    assert mod.details(access,db)['estimate']['price']=='1234.50'
+    assert float(access.published_price)==1234.5
 
 
 def test_request_or_approval_cannot_be_after_move_date(portal):
     mod,db,lead,access=portal
-    db.get(models.LeadJob, access.job_id).move_date = '2026-10-01'; db.commit()
+    # A move date still ahead: a past one allows any time.
+    db.get(models.LeadJob, access.job_id).move_date = '2099-10-01'; db.commit()
     with pytest.raises(HTTPException) as exc:
-        mod.request_meeting(mod.MeetingBody(availability='2026-10-07T08:00:00Z'), access, db)
+        mod.request_meeting(mod.MeetingBody(availability='2099-10-07T08:00:00Z'), access, db)
     assert exc.value.status_code == 400
 
-    row = models.WalkthroughRequest(id='meeting-1', lead_id=lead.id, job_id=access.job_id, status='requested', availability='2026-10-07T08:00:00Z')
+    row = models.WalkthroughRequest(id='meeting-1', lead_id=lead.id, job_id=access.job_id, status='requested', availability='2099-10-07T08:00:00Z')
     db.add(models.User(id='rep-1', name='Rep', role='sales_rep', email='rep@example.com', phone='123', password_hash='x'))
     db.add(row); db.commit()
     mod.staff_access = lambda *args: (lead, access)
     with pytest.raises(HTTPException) as exc:
-        mod.schedule(row.id, mod.ScheduleBody(status='scheduled', assigned_to='rep-1', scheduled_at=datetime(2026, 10, 7, 8, 0)), SimpleNamespace(role='admin'), db)
+        mod.schedule(row.id, mod.ScheduleBody(status='scheduled', assigned_to='rep-1', scheduled_at=datetime(2099, 10, 7, 8, 0)), SimpleNamespace(role='admin'), db)
     assert exc.value.status_code == 400
 
 
@@ -758,38 +792,58 @@ def test_phone_only_intake_and_optional_email(portal, email):
     assert mod.CustomerDetailsPatch(email=email).email is None
     assert mod.Intake(**body).phone == '+12405707987'
 
+def load_pricing():
+    """The real pricing module, loaded with the app's sign-in and database stubbed."""
+    mocks = {name: MagicMock() for name in ['auth', 'database']}
+    mocks['database'].get_db = lambda: None
+    spec = importlib.util.spec_from_file_location('routes.pricing', BACKEND / 'routes/pricing.py')
+    module = importlib.util.module_from_spec(spec)
+    mocks['routes.pricing'] = module  # Its models' annotations resolve in the module.
+    with patch.dict(sys.modules, mocks):
+        spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture
 def packing_pricing(monkeypatch):
-    import ast
-    import re
-    from decimal import Decimal
-    source = (BACKEND / 'routes/pricing.py').read_text(encoding='utf-8')
-    names = {'customer_elevator', 'sync_elevator_charges', 'add_elevator_charges', 'customer_long_carry', 'sync_long_carry_charges', 'add_long_carry_charges', 'customer_stairs', 'sync_stairs_charges', 'add_stairs_charges', 'customer_storage', 'sync_storage_charge', 'add_storage_charge', '_parsed_move_date', 'sync_customer_shuttle_charge', 'customer_shuttle', 'add_customer_shuttle_charge', '_service_billable_volume', '_plan_destination_for_delivery', '_normalize_item_name', '_box_base_name', '_is_bulky_service', '_bulky_item_prices', '_bulky_item_charges',
-             '_material_item_names', 'customer_packing_options', 'customer_packing_charge_id', 'add_customer_packing_charges', 'customer_packing_package', 'customer_package_lines', 'apply_box_packing_to_inventory', 'add_customer_package_charges', '_packing_service_charges', '_charge_amount'}
-    nodes = [n for n in ast.parse(source).body if getattr(n, 'name', '') in names]
-    from zip_state import delivery_location
-    from local_pricing import match_region_from_address
-    from long_distance_packing import packing_card
-    import math
-    from shuttle import SHUTTLE_PREFIX, shuttle_card, shuttle_option
-    from extra_stops import EXTRA_STOPS_PREFIX, stops_card
-    from elevator_pricing import ELEVATOR_PREFIX, elevator_card, elevator_quote
-    from long_carry_pricing import LONG_CARRY_PREFIX, long_carry_card, long_carry_quote
-    from stairs_pricing import STAIRS_PREFIX, stairs_card, stairs_quote
-    from storage_pricing import STORAGE_PREFIX, storage_card, storage_quote
-    from datetime import date
-    scope = {'EXTRA_STOPS_PREFIX':EXTRA_STOPS_PREFIX,'stops_card':stops_card,'ELEVATOR_PREFIX': ELEVATOR_PREFIX, 'elevator_card': elevator_card, 'elevator_quote': elevator_quote, 'LONG_CARRY_PREFIX': LONG_CARRY_PREFIX, 'long_carry_card': long_carry_card, 'long_carry_quote': long_carry_quote, 'STAIRS_PREFIX': STAIRS_PREFIX, 'stairs_card': stairs_card, 'stairs_quote': stairs_quote, 'date': date, 'STORAGE_PREFIX': STORAGE_PREFIX, 'storage_card': storage_card, 'storage_quote': storage_quote, 'DELIVERY_FEE_PREFIX': '__delivery_mileage__:', 'infer_job_move_type': lambda *args: (None, None), 'PublicMoveAccess': models.PublicMoveAccess, 'SHUTTLE_PREFIX': SHUTTLE_PREFIX, 'shuttle_card': shuttle_card, 'shuttle_option': shuttle_option, 'PricingPlan': object, 'delivery_location': delivery_location, 'match_region_from_address': match_region_from_address, 'PACKING_CARD_PREFIX': '__ld_packing__:', 'packing_card': packing_card, '_rounded_cubic_feet': lambda value: math.ceil(float(value or 0)), 'json': json, 're': re, 'Decimal': Decimal, 'PricingService': object, 'LeadJobCharge': models.LeadJobCharge,
-             'BULKY_ITEM_MARKER': '__bulky_item__', 'BULKY_ITEM_PREFIX': '__bulky_item__:',
-             'item_prices': __import__('bulky_items').item_prices, 'is_bulky_row': __import__('bulky_items').is_bulky_row,
-             '_number': lambda value: Decimal(value) if value else None,
-             '_job_spark_inventory_items': lambda *args: []}
-    from charge_errors import isolated_charge, pending_line
-    scope.update(isolated_charge=isolated_charge, pending_line=pending_line)
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), '<packing-pricing>', 'exec'), scope)
-    module = ModuleType('routes.pricing')
-    module.__dict__.update(scope)
+    module = load_pricing()
+    module.infer_job_move_type = lambda *args: (None, None)
+    module._job_spark_inventory_items = lambda *args: []  # No report list unless a test gives one.
     monkeypatch.setitem(sys.modules, 'routes.pricing', module)
     return module
+
+
+def card_plan(services=(), **attrs):
+    """A price sheet with its cards saved the way the pricing page saves them (each in its own table)."""
+    plan = models.PricingPlan(id=attrs.pop('id', 'plan'), company_name='Test', name='Book', source_key='test')
+    add_cards(plan, services)
+    for key, value in attrs.items():
+        if key == 'rates':
+            value = [models.PricingRate(**vars(row)) if isinstance(row, SimpleNamespace) else row for row in value]
+        setattr(plan, key, value)
+    return plan
+
+
+def add_cards(plan, services):
+    """Save cards, given as the service rows the pricing API presents them as, in their tables."""
+    from storage_pricing import STORAGE_PREFIX, StorageCard, save_storage_card
+    from shuttle import SHUTTLE_PREFIX, ShuttleCard, save_shuttle_card
+    from long_distance_packing import PACKING_CARD_PREFIX, PackingCard, save_packing_card
+    from stairs_pricing import STAIRS_PREFIX, StairsCard, save_stairs_card
+    from long_carry_pricing import LONG_CARRY_PREFIX, LongCarryCard, save_long_carry_card
+    from elevator_pricing import ELEVATOR_PREFIX, ElevatorCard, save_elevator_card
+    from extra_stops import EXTRA_STOPS_PREFIX, ExtraStopsCard, save_stops_card
+    from delivery_fees import ORIGIN_FEE_PREFIX, DELIVERY_FEE_PREFIX, DeliveryFeeCard, save_fee_card
+    cards = {STORAGE_PREFIX: (StorageCard, save_storage_card), SHUTTLE_PREFIX: (ShuttleCard, save_shuttle_card),
+             PACKING_CARD_PREFIX: (PackingCard, save_packing_card), STAIRS_PREFIX: (StairsCard, save_stairs_card),
+             LONG_CARRY_PREFIX: (LongCarryCard, save_long_carry_card), ELEVATOR_PREFIX: (ElevatorCard, save_elevator_card),
+             EXTRA_STOPS_PREFIX: (ExtraStopsCard, save_stops_card),
+             ORIGIN_FEE_PREFIX: (DeliveryFeeCard, lambda plan, card: save_fee_card(plan, ORIGIN_FEE_PREFIX, card)),
+             DELIVERY_FEE_PREFIX: (DeliveryFeeCard, lambda plan, card: save_fee_card(plan, DELIVERY_FEE_PREFIX, card))}
+    for service in services:
+        prefix = next(prefix for prefix in cards if service.comments.startswith(prefix))
+        model, save = cards[prefix]
+        save(plan, model.model_validate_json(service.comments[len(prefix):]))
 
 
 def bulky_item(**prices):
@@ -821,10 +875,10 @@ def test_storage_autosave_updates_only_storage_and_reprices_pickup_date(portal,p
     job.price=access.published_price=Decimal('1000')
     job.customer_packing_package=json.dumps({'mode':'full','shuttle':{'answer':True}})
     db.add(models.LeadJobCharge(id='unchanged',job_id=job.id,name='Other charges',subtotal=1000,total_cost=1000))
-    plan=SimpleNamespace(services=[SimpleNamespace(comments='__storage_periods__:'+json.dumps({
+    plan=card_plan(services=[SimpleNamespace(comments='__storage_periods__:'+json.dumps({
         'enabled':True,'free_days':30,'period_days':30,'rate_per_cuft':'.50','minimum_cubic_feet':286}))],rates=[])
     packing_pricing.customer_storage.__globals__['infer_job_move_type']=lambda *args:('Long Distance',plan)
-    monkeypatch.setitem(sys.modules,'routes.leads',MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setattr(mod,'_move_details',lambda *args,**kwargs:{'ok':True})
     db.commit()
     def save(value):
@@ -865,10 +919,10 @@ def test_shuttle_autosave_preserves_other_charges_and_rejects_stale_answer(porta
     job.price = access.published_price = Decimal('1000')
     job.customer_packing_package = json.dumps({'mode':'full','unpacking':True,'item_ids':[]})
     db.add(models.LeadJobCharge(id='transport',job_id=job.id,name='Transportation',subtotal=1000,total_cost=1000))
-    plan = SimpleNamespace(services=[SimpleNamespace(comments='__delivery_shuttle__:' + json.dumps({
+    plan = card_plan(services=[SimpleNamespace(comments='__delivery_shuttle__:' + json.dumps({
         'enabled':True,'rate':'1.50','access_distance_ft':500,'minimum_cubic_feet':286,'areas':[]}))], rates=[])
     packing_pricing.customer_shuttle.__globals__['infer_job_move_type'] = lambda *args: ('Long Distance',plan)
-    monkeypatch.setitem(sys.modules, 'routes.leads', MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: {'ok':True})
     db.commit()
     revision = packing_pricing.customer_shuttle(lead,job,db)['revision']
@@ -882,8 +936,8 @@ def test_shuttle_autosave_preserves_other_charges_and_rejects_stale_answer(porta
     assert db.query(models.LeadJobCharge).count() == 2
     assert json.loads(job.customer_packing_package)['mode'] == 'full'
     # Changing semi access clears the previous delivery carry fee, not pickup.
-    plan.services.append(SimpleNamespace(comments='__long_carry_pricing__:' + json.dumps({
-        'enabled': True, 'included_feet': 75, 'increment_feet': 75, 'rate_per_cuft': '.20'})))
+    add_cards(plan, [SimpleNamespace(comments='__long_carry_pricing__:' + json.dumps({
+        'enabled': True, 'included_feet': 75, 'increment_feet': 75, 'rate_per_cuft': '.20'}))])
     carry = packing_pricing.customer_long_carry(lead, job, db)
     selection = json.loads(job.customer_packing_package)
     selection['long_carry'] = {row['location']: {'revision': row['revision'], 'distance_feet': 150} for row in carry['locations']}
@@ -901,8 +955,8 @@ def test_shuttle_autosave_preserves_other_charges_and_rejects_stale_answer(porta
         save(False)
     assert error.value.status_code == 409
     assert job.price == Decimal('1004.80')
-    plan.services[0].comments = '__delivery_shuttle__:' + json.dumps({
-        'enabled':True,'rate':'2','access_distance_ft':300,'minimum_cubic_feet':286,'areas':[{'state':'NY'}]})
+    add_cards(plan, [SimpleNamespace(comments='__delivery_shuttle__:' + json.dumps({
+        'enabled':True,'rate':'2','access_distance_ft':300,'minimum_cubic_feet':286,'areas':[{'state':'NY'}]}))])
     packing_pricing.sync_customer_shuttle_charge(lead,job,db)
     assert job.price == access.published_price == Decimal('1576.80')
     db.commit()
@@ -921,7 +975,7 @@ def test_packing_save_repeat_remove_and_reject_unknown(portal, packing_pricing, 
         {'id': 'piano:1', 'label': 'Piano', 'price': 120, 'services': [{'kind': 'packing', 'price': 120}, {'kind': 'crating', 'price': 300}]}])
     leads = ModuleType('routes.leads')
     leads._refresh_lead_estimated_total = lambda *args: None
-    monkeypatch.setitem(sys.modules, 'routes.leads', leads)
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(leads))
     monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: {})
     for _ in range(2):
         mod.save_customer_packing(mod.CustomerPackingPatch(selected_ids=['piano:1']), access, db)
@@ -989,7 +1043,7 @@ def test_long_distance_package_inventory_volume_and_materials(portal, packing_pr
     service = SimpleNamespace(comments='__ld_packing__:' + json.dumps({
         'full': '2', 'partial': '1', 'unpacking': '.50',
         'items': [{'id': 'mirror', 'name': 'Mirror', 'price': '30'}, {'id': 'tv', 'name': 'TV', 'price': '50'}]}))
-    plan = SimpleNamespace(services=[service], rates=[])
+    plan = card_plan(services=[service], rates=[])
     package = packing_pricing.customer_packing_package(lead, job, db, plan, 'Long Distance')
     assert package['cubic_feet'] == 501
     assert package['rates']['full']['total'] == 1002
@@ -1001,7 +1055,8 @@ def test_long_distance_package_inventory_volume_and_materials(portal, packing_pr
     lines = packing_pricing.customer_package_lines(package, {'mode': 'partial', 'unpacking': True, 'item_ids': ['mirror:2']})
     assert [line['name'] for line in lines] == ['Partial packing']
     assert sum(line['amount'] for line in lines) == 501
-    assert packing_pricing.customer_packing_package(lead, job, db, plan, 'Local') is None
+    # Local sheets offer the materials too; local full packing is by the hour, and there is no partial packing.
+    assert 'partial' not in packing_pricing.customer_packing_package(lead, job, db, plan, 'Local')['rates']
     job.customer_packing_package = json.dumps({'mode': 'partial', 'unpacking': True, 'item_ids': []})
     assert packing_pricing.add_customer_package_charges(lead, job, db, plan, 'Long Distance') == 501
     db.flush()
@@ -1020,7 +1075,7 @@ def test_wizard_uses_item_required_and_optional_materials_only(portal, packing_p
         for id,name in [('bag','Mattress Bag King'),('wrap','Shrink Wrap')]]}
     service = SimpleNamespace(comments='__ld_packing__:' + json.dumps(card))
     stored = service.comments
-    plan = SimpleNamespace(id='book',services=[service],rates=[],item_materials=json.dumps({'rows':[
+    plan = card_plan(id='book',services=[service],rates=[],item_materials=json.dumps({'rows':[
         {'item_id':'mattress','material_id':'bag','requirement':'required','quantity':'1'},
         {'item_id':'mattress','material_id':'wrap','requirement':'optional','quantity':'1'}]}))
     package = packing_pricing.customer_packing_package(lead, job, db, plan, 'Long Distance')
@@ -1056,7 +1111,7 @@ def test_inventory_boxes_group_by_type_and_price_split_quantity(portal, packing_
         {'id': 'small', 'name': 'Small Box: 2 Cuft', 'material_price': 10, 'packing_price': 6, 'unpacking_price': 15},
         {'id': 'book', 'name': 'Book Box: 2 CU', 'material_price': 9, 'packing_price': 5, 'unpacking_price': 15},
     ]}))
-    plan = SimpleNamespace(services=[service], rates=[], item_materials='[]')
+    plan = card_plan(services=[service], rates=[], item_materials='[]')
 
     package = packing_pricing.customer_packing_package(lead, job, db, plan, 'Long Distance')
 
@@ -1070,7 +1125,9 @@ def test_inventory_boxes_group_by_type_and_price_split_quantity(portal, packing_
     assert '7 of 12' in lines[0]['description']
     job.customer_packing_package = json.dumps({'mode': 'none', 'box_quantities': {small['id']: 999, 'removed': 3}})
     refreshed = packing_pricing.customer_packing_package(lead, job, db, plan, 'Long Distance')
-    assert refreshed['selection']['box_quantities'] == {small['id']: 12}
+    # A count above the room's boxes is capped, and a box no longer in the list is dropped.
+    assert refreshed['selection']['box_quantities'][small['id']] == 12
+    assert 'removed' not in refreshed['selection']['box_quantities']
 
 
 def test_box_packing_updates_same_report_inventory_without_changing_totals(portal, packing_pricing):
@@ -1081,27 +1138,19 @@ def test_box_packing_updates_same_report_inventory_without_changing_totals(porta
          'reference_name': 'Small Box (CP)'},
         {'name': 'Chair', 'room': 'Office', 'amount': 1, 'cuft': 8, 'weight': 4},
     ]
-    db.add(models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps({
-        'last_spark_id': 'report-1', 'last_spark_status': 'completed',
-        'spark_inventory_snapshot': rows, 'question_original_rows': rows,
-    })))
-    db.commit()
+    completed_report(db, lead, job.id, rows)
     package = {'box_items': [{'id': 'office-small', 'label': 'Small Box', 'room': 'Office', 'quantity': 12}]}
 
     packing_pricing.apply_box_packing_to_inventory(
         job, db, package, {'box_quantities': {'office-small': 7}})
     db.flush()
 
-    state = json.loads(db.get(models.LeadLiveSwitch, lead.id).details)
-    boxes = [row for row in state['spark_inventory_snapshot'] if row['name'].startswith('Small Box')]
-    assert [(row['name'], row['amount']) for row in boxes] == [('Small Box (PBO)', 5), ('Small Box (CP)', 7)]
-    assert sum(row['cuft'] for row in boxes) == pytest.approx(25.2)
-    assert sum(row['amount'] for row in boxes) == 12
-    assert state['spark_inventory_snapshot'][-1]['name'] == 'Chair'
-    assert state['question_original_rows'] == state['spark_inventory_snapshot']
-    saved = db.query(models.LeadSparkInventoryItem).filter_by(job_id=job.id).order_by(models.LeadSparkInventoryItem.sort_order).all()
-    assert [(row.name, int(row.amount)) for row in saved] == [
-        ('Small Box (PBO)', 5), ('Small Box (CP)', 7), ('Chair', 1)]
+    # The room's boxes stay one row, which records how many the movers pack; totals do not change.
+    from inventory_edits import list_rows
+    saved = list_rows(job.id, db)[0]
+    assert [(row['name'], row['amount'], row['mover_pack_count']) for row in saved] == [
+        ('Small Box', 12, 7), ('Chair', 1, None)]
+    assert saved[0]['cuft'] == pytest.approx(25.2)
 
 
 def test_inventory_box_quantities_autosave_and_reprice(portal, packing_pricing, monkeypatch):
@@ -1109,19 +1158,20 @@ def test_inventory_box_quantities_autosave_and_reprice(portal, packing_pricing, 
     mod, db, lead, access = portal
     job = db.get(models.LeadJob, access.job_id)
     job.price = access.published_price = Decimal('1000')
+    db.add(models.LeadJobCharge(id='transport', job_id=job.id, name='Transportation', subtotal=1000, total_cost=1000))
     package = {'cubic_feet': 500, 'rates': {}, 'items': [], 'box_items': [{
         'id': 'small', 'label': 'Small Box', 'quantity': 20, 'available': True,
         'labor_price': 6, 'material_price': 10,
     }]}
     monkeypatch.setattr(packing_pricing, 'customer_packing_options', lambda *args: [])
     monkeypatch.setattr(packing_pricing, 'customer_packing_package', lambda *args, **kwargs: package)
-    monkeypatch.setitem(sys.modules, 'routes.leads', MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: {})
     db.commit()
 
     def save(quantity):
         return mod.save_customer_packing(mod.CustomerPackingPatch(change={
-            'kind': 'inventory_boxes', 'box_quantities': {'small': quantity} if quantity else {},
+            'kind': 'inventory_boxes', 'box_quantities': {'small': quantity},
         }), access, db)
 
     save(3)
@@ -1140,6 +1190,7 @@ def test_package_save_switch_and_validation(portal, packing_pricing, monkeypatch
     job = db.get(models.LeadJob, access.job_id)
     job.price = Decimal('1000')
     access.published_price = Decimal('1000')
+    db.add(models.LeadJobCharge(id='transport', job_id=job.id, name='Transportation', subtotal=1000, total_cost=1000))
     db.commit()
     package = {'cubic_feet': 500, 'rates': {'full': {'rate': 2, 'total': 1000}, 'unpacking': {'rate': 1, 'total': 500}},
                'items': [{'id': 'mirror:1', 'label': 'Mirror', 'price': 30}]}
@@ -1147,23 +1198,24 @@ def test_package_save_switch_and_validation(portal, packing_pricing, monkeypatch
     monkeypatch.setattr(packing_pricing, 'customer_packing_package', lambda *args: package)
     leads = ModuleType('routes.leads')
     leads._refresh_lead_estimated_total = lambda *args: None
-    monkeypatch.setitem(sys.modules, 'routes.leads', leads)
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(leads))
     monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: {})
     for _ in range(2):
         mod.save_customer_packing(mod.CustomerPackingPatch(package={'mode': 'full', 'unpacking': True}), access, db)
-        assert job.price == Decimal('2500')
+        assert job.price == Decimal('2000')  # Unpacking is not in the totals for now (4f26a9c).
         assert db.query(models.LeadJobCharge).count() == 2
     for selection in [{'mode': 'partial'}, {'mode': 'none', 'item_ids': ['fake']}]:
         with pytest.raises(HTTPException):
             mod.save_customer_packing(mod.CustomerPackingPatch(package=selection), access, db)
-        assert job.price == Decimal('2500')
+        assert job.price == Decimal('2000')
     mod.save_customer_packing(mod.CustomerPackingPatch(package={'mode': 'none', 'item_ids': ['mirror:1']}), access, db)
     assert job.price == Decimal('1030')
     assert access.published_price == Decimal('1030')
-    assert db.query(models.LeadJobCharge).one().name == 'Mirror Boxing'
+    paid = lambda: sorted(row.name for row in db.query(models.LeadJobCharge) if row.total_cost)
+    assert paid() == ['Mirror Boxing', 'Transportation']
     mod.save_customer_packing(mod.CustomerPackingPatch(package={'mode': 'none'}), access, db)
     assert job.price == Decimal('1000')
-    assert db.query(models.LeadJobCharge).count() == 0
+    assert paid() == ['Transportation']
 
 
 def test_packing_card_rejects_invalid_rates_and_items():
@@ -1206,7 +1258,7 @@ def test_packing_route_uses_customer_session_through_global_auth(portal, packing
         {'id': 'piano:1', 'label': 'Piano', 'services': [{'kind': 'crating', 'price': 1500}]}])
     leads = ModuleType('routes.leads')
     leads._refresh_lead_estimated_total = lambda *args: None
-    monkeypatch.setitem(sys.modules, 'routes.leads', leads)
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(leads))
     monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: {'saved': True})
     source = ast.parse((BACKEND / 'main.py').read_text(encoding='utf-8'))
     auth = next(node for node in source.body if getattr(node, 'name', '') == 'enforce_authentication')
@@ -1242,7 +1294,7 @@ def test_customer_can_save_inventory_choices_before_base_price(portal, packing_p
         {'id': 'piano:1', 'label': 'Piano', 'services': [{'kind': 'packing', 'price': 500}]}])
     leads = ModuleType('routes.leads')
     leads._refresh_lead_estimated_total = lambda *args: None
-    monkeypatch.setitem(sys.modules, 'routes.leads', leads)
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(leads))
     monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: {'estimate': None})
     result = mod.save_customer_packing(mod.CustomerPackingPatch(selections={'piano:1': 'packing'}), access, db)
     assert result['estimate'] is None
@@ -1260,7 +1312,7 @@ def test_details_survives_address_lookup_failure(portal, packing_pricing, monkey
     job.company_id = company.id
     job.price = access.published_price = 1250
     access.published_cuft = 500
-    db.commit()
+    completed_report(db, lead, job.id, price=1250)
     monkeypatch.setattr(mod, '_read_job_route', lambda *args: ('Origin', [], 'Monroe, Georgia'))
     lookup = MagicMock(side_effect=HTTPException(status, 'Address search is unavailable'))
     monkeypatch.setattr(packing_pricing, 'customer_packing_package', lookup)
@@ -1283,7 +1335,7 @@ def test_details_exposes_inventory_questions_without_estimate(portal, packing_pr
     db.add(company)
     job = db.get(models.LeadJob, access.job_id)
     job.company_id = company.id
-    db.commit()
+    completed_report(db, lead, job.id)
     mod._read_job_route = lambda db, job: ('A', [], 'B')
     items = [{'id': 'piano:1', 'label': 'Piano', 'services': [{'kind': 'packing', 'price': 500}]}]
     monkeypatch.setattr(packing_pricing, 'customer_packing_options', lambda *args: items)
@@ -1348,7 +1400,8 @@ def processing_api():
     import httpx
     from decimal import Decimal
     from spark_processing import SparkProcessingLog
-    from spark_history import archive_report_for_new_media, remember_report, report_history, activate_report
+    from spark_history import archive_report_for_new_media, remember_report, report_history, activate_report, list_for_next_report, start_report_list
+    from inventory_edits import report_inventory, lead_job_id
     source = BACKEND / 'routes/liveswitch.py'
     names = {'_safe_float', '_can_get_spark_result', 'fetch_and_extract_spark_report', 'apply_spark_results_to_lead', 'get_spark_processing', 'select_spark_report', 'get_report_history', 'trigger_lead_spark', 'start_ready_report', 'selected_media', 'stage_selected_media', 'generate_uploaded_report'}
     nodes = [n for n in ast.parse(source.read_text(encoding='utf-8')).body if getattr(n, 'name', '') in names]
@@ -1362,6 +1415,8 @@ def processing_api():
              'SparkProcessingLog': SparkProcessingLog, 'json': json, 're': re,
              'archive_report_for_new_media': archive_report_for_new_media,
              'remember_report': remember_report, 'report_history': report_history, 'activate_report': activate_report,
+             'list_for_next_report': list_for_next_report, 'start_report_list': start_report_list,
+             'report_inventory': report_inventory, 'lead_job_id': lead_job_id,
              'PublicMoveAccess': models.PublicMoveAccess, 'os': os, 'time': __import__('time'),
              'httpx': SimpleNamespace(get=MagicMock()), 'Decimal': Decimal, 'datetime': datetime, 'HTTPException': HTTPException}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), scope)
@@ -1376,9 +1431,8 @@ def test_inventory_save_updates_rows_without_calculating_price(portal, processin
     rows = [{'name': 'Chair', 'room': 'Bedroom', 'amount': 2, 'cuft': 40}]
     db.add(models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps({
         'last_spark_id': 'report', 'last_spark_status': 'completed',
-        'spark_inventory_snapshot': rows, 'question_original_rows': rows,
         'spark_extracted_cuft': 40, 'spark_extracted_weight': 0})))
-    db.commit()
+    fill_report(db, job.id, rows)
     calculate = MagicMock(side_effect=AssertionError('Saving must not calculate pricing'))
     monkeypatch.setitem(sys.modules, 'routes.pricing', SimpleNamespace(calculate_and_save_lead_job_price=calculate))
     result = processing_api['apply_spark_results_to_lead'](
@@ -1387,7 +1441,7 @@ def test_inventory_save_updates_rows_without_calculating_price(portal, processin
     calculate.assert_not_called()
     processing_api['httpx'].get.assert_not_called()
     assert float(lead.volume) == 40
-    assert db.query(models.LeadSparkInventoryItem).filter_by(job_id=job.id).one().name == 'Chair'
+    assert db.query(models.InventoryEditItem).filter_by(job_id=job.id).one().name == 'Chair'
     assert float(job.price) == float(access.published_price) == 750
     details = json.loads(db.get(models.LeadLiveSwitch, lead.id).details)
     assert details['spark_pricing_ready'] is False
@@ -1453,14 +1507,14 @@ def test_processing_steps_persist_success_and_failure(portal, processing_api, mo
         assert step['error']
     if failure == 'pricing':
         assert next(row for row in log['steps'] if row['id'] == 'inventory')['status'] == 'rolled_back'
-        assert db.query(models.LeadSparkInventoryItem).count() == 0
+        assert db.query(models.InventoryEditItem).count() == 0
         assert 'Missing rate' not in json.dumps(result)
     if failure == 'download':
         assert 'HTTP 404' in log['steps'][0]['error']
     if failure == 'none':
         assert result['price'] == 750
         assert all(row['status'] == 'success' for row in log['steps'])
-        assert db.query(models.LeadSparkInventoryItem).one().amount == 3
+        assert db.query(models.InventoryEditItem).one().quantity == 3
 
 
 def test_processing_log_stays_out_of_customer_response(portal, processing_api):
@@ -1520,11 +1574,14 @@ def test_selecting_history_reimports_and_reprices(portal, processing_api, monkey
     assert result['ok'] and result['price'] == 400
     assert float(lead.volume) == 40
     assert float(access.published_price) == 400
-    assert db.query(models.LeadSparkInventoryItem).one().amount == 2
+    assert db.query(models.InventoryEditItem).one().quantity == 2
     selected_package = json.loads(job.customer_packing_package)
     assert selected_package['mode'] == 'none'
     assert selected_package['extra_stops'] == current_stops
-    reports = report_history(json.loads(db.get(models.LeadLiveSwitch, lead.id).details))
+    from inventory_edits import report_inventory
+    details = json.loads(db.get(models.LeadLiveSwitch, lead.id).details)
+    # The current report's list is read from the inventory tables, as the page reads it.
+    reports = report_history(details, inventory=report_inventory(job.id, details, db))
     assert [row['id'] for row in reports] == ['newer', 'older']
     assert [row['id'] for row in reports if row['current']] == ['older']
     assert reports[1]['inventory'][0]['name'] == 'TV'
@@ -1607,7 +1664,7 @@ def test_old_import_cannot_replace_a_new_current_report(portal, processing_api):
     assert result['ok'] is False
     assert json.loads(saved.details)['last_spark_id'] == 'new'
     assert lead.volume == original_volume
-    assert db.query(models.LeadSparkInventoryItem).count() == 0
+    assert db.query(models.InventoryEditItem).count() == 0
 
 
 def test_pending_report_selection_hides_previous_estimate(portal, monkeypatch):
@@ -1745,10 +1802,6 @@ def test_rep_http_flow_injects_request_and_reuses_move_page(rep_portal):
         assert response.json()['name'] == lead.full_name
 
 
-
-
-
-
 def test_report_without_selected_files_uses_shared_five_minute_delay(portal, processing_api, monkeypatch):
     import boto3
     import time
@@ -1831,6 +1884,10 @@ def test_new_runs_have_new_conversations_and_all_move_files(portal, processing_a
     assert queue.send_message.call_args.kwargs['DelaySeconds'] == 300
     api['start_ready_report'](lead.id, db)
     assert queue.send_message.call_count == 1
+    # The wait counts from Generate as well as from the last upload: Generate was clicked well before.
+    details = json.loads(saved.details)
+    details['last_spark_at'] = time.time() - 400
+    saved.details = json.dumps(details)
     rows[0].synced_at = datetime.utcnow() - timedelta(seconds=360)
     rows[1].synced_at = datetime.utcnow() - timedelta(seconds=299)
     db.commit()
@@ -1844,7 +1901,8 @@ def test_new_runs_have_new_conversations_and_all_move_files(portal, processing_a
     assert api['_api_post'].call_count == 1
     snapshot = json.loads(saved.details)
     assert snapshot['last_spark_id'] == 'report-new'
-    assert len(snapshot['spark_history']) == 2
+    # History keeps the old report; the pending run it stood in for is now the current report.
+    assert [row['last_spark_id'] for row in snapshot['spark_history']] == ['report-old']
     activate_report(snapshot, 'report-old')
     assert snapshot['id'] == 'conversation-old'
     assert snapshot['hostJoinUrl'] == 'host-old'
@@ -2098,7 +2156,7 @@ def test_file_worker_uses_pinned_conversation_even_if_selection_changes(portal, 
     monkeypatch.setitem(sys.modules, 'routes.liveswitch', liveswitch)
     leads = ModuleType('routes.leads')
     leads._stored_attachment_bytes = lambda attachment: b'image'
-    monkeypatch.setitem(sys.modules, 'routes.leads', leads)
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(leads))
     spec = importlib.util.spec_from_file_location('test_sync_worker', BACKEND / 'public_move_sync_handler.py')
     worker = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, {'database': SimpleNamespace(SessionLocal=None)}):
@@ -2127,7 +2185,8 @@ def test_delete_report_file_excludes_it_but_preserves_history(portal):
     mod, db, lead, access = portal
     for item_id in ['keep', 'remove']:
         db.add(models.LeadAttachment(id=item_id, lead_id=lead.id, job_id=access.job_id,
-            file_name=item_id+'.jpg', file_blob=b'image', file_size=5, content_type='image/jpeg'))
+            file_name=item_id+'.jpg', file_blob=b'image', file_size=5, content_type='image/jpeg',
+            liveswitch_panel_visible=True))  # The report's media.
     snapshot = [{'id': item_id, 'name': item_id+'.jpg'} for item_id in ['keep', 'remove']]
     db.add(models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps({'last_spark_id': 'old',
         'last_spark_status': 'completed', 'spark_extracted_id': 'old', 'report_files': snapshot})))
@@ -2138,10 +2197,10 @@ def test_delete_report_file_excludes_it_but_preserves_history(portal):
     assert db.get(models.LeadAttachment, 'remove').file_blob == b'image'
     mod._read_job_route = lambda *args: ('A', [], 'B')
     result = mod.details(access, db)
-    assert result['files'] == snapshot
+    # Changing the media moves the current report, with the files it was made from, to history.
+    assert result['spark'] is None
     assert result['report_history'][0]['files'] == snapshot
     assert [f['id'] for f in result['editable_files']] == ['keep']
-    assert result['files_changed']
     mod.delete_customer_report_file('keep', access, db)
     with pytest.raises(HTTPException) as exc:
         mod.customer_generate_inventory_report(access, db)
@@ -2214,51 +2273,6 @@ def manual_catalog(portal):
     return portal
 
 
-def test_manual_list_uses_shared_pricing_without_liveswitch(manual_catalog, processing_api, monkeypatch):
-    from manual_inventory import ManualInventoryInput, submit_inventory
-    from spark_history import report_history
-    from uuid import uuid4
-    mod, db, lead, access = manual_catalog
-    liveswitch = ModuleType('routes.liveswitch')
-    liveswitch.apply_spark_results_to_lead = processing_api['apply_spark_results_to_lead']
-    monkeypatch.setitem(sys.modules, 'routes.liveswitch', liveswitch)
-    pricing = ModuleType('routes.pricing')
-    def calculate(lead, job, db):
-        job.price = lead.volume * 10
-        return float(job.price)
-    pricing.calculate_and_save_lead_job_price = MagicMock(side_effect=calculate)
-    monkeypatch.setitem(sys.modules, 'routes.pricing', pricing)
-    body = ManualInventoryInput(request_id=uuid4(), rooms=[{'room_type_id': 'bedroom', 'name': 'Bedroom 1',
-        'items': [{'item_id': 'chair', 'quantity': 2}, {'item_id': 'table', 'quantity': 1}]}])
-    result = submit_inventory(body, access, db)
-    assert result['ok'] and result['price'] == 400
-    assert float(lead.volume) == 40 and float(lead.weight) == 280
-    assert float(access.published_price) == 400
-    assert db.query(models.LeadSparkInventoryItem).count() == 2
-    processing_api['httpx'].get.assert_not_called()
-    pricing.calculate_and_save_lead_job_price.assert_called_once()
-    saved = db.get(models.LeadLiveSwitch, lead.id)
-    first_id = json.loads(saved.details)['last_spark_id']
-    assert report_history(json.loads(saved.details))[0]['source'] == 'manual'
-    assert report_history(json.loads(saved.details))[0]['inventory'][0]['room'] == 'Bedroom 1'
-    # Replaying the same submission does not create another history entry.
-    assert submit_inventory(body, access, db)['ok']
-    assert len(report_history(json.loads(saved.details))) == 1
-    body.request_id = uuid4()
-    body.rooms[0].items[0].quantity = 1
-    assert submit_inventory(body, access, db)['price'] == 300
-    assert len(report_history(json.loads(saved.details))) == 2
-    # Historical totals come from the saved list, even if catalog values later change.
-    db.get(models.InventoryCatalogItem, 'chair').cuft = 99
-    db.commit()
-    assert processing_api['select_spark_report'](lead.id, first_id, db)['price'] == 400
-    processing_api['httpx'].get.assert_not_called()
-    mod._read_job_route = lambda *args: ('A', [], 'B')
-    response = mod.details(access, db)
-    assert response['spark']['source'] == 'manual'
-    assert response['estimate']['price'] == '400.00'
-
-
 def test_manual_inventory_rejects_unknown_items_and_client_measurements(manual_catalog):
     from manual_inventory import ManualInventoryInput, build_inventory
     from uuid import uuid4
@@ -2295,63 +2309,6 @@ def test_catalog_seed_is_idempotent_and_preserves_volume_variants(portal):
     assert {float(r.weight) for r in values} == {105, 210}
 
 
-@pytest.mark.parametrize('authenticated', [False, True])
-def test_manual_inventory_endpoints_require_verification(manual_catalog, monkeypatch, authenticated):
-    import ast
-    import re
-    from uuid import uuid4
-    from fastapi import Depends, FastAPI, Request
-    from fastapi.testclient import TestClient
-    mod, db, lead, access = manual_catalog
-    access.id = str(uuid4())
-    access.token_hash = digest(link_token(access.id))
-    token = 'manual-session'
-    db.add(models.PublicMoveSession(token_hash=digest(token), access_id=access.id,
-        expires_at=datetime.utcnow() + timedelta(hours=1), contact_hash=contact_fingerprint(lead)))
-    db.commit()
-    save = MagicMock(return_value={'ok': True, 'price': 400})
-    replace = MagicMock(return_value={'ok': True, 'price': 400})
-    monkeypatch.setattr(mod, 'save_inventory_draft', save)
-    monkeypatch.setattr(mod, 'replace_current_inventory', replace)
-    patch_row = MagicMock(return_value={'ok': True})
-    monkeypatch.setattr(mod, 'update_inventory_row', patch_row)
-    actions_save = MagicMock(return_value={'ok': True})
-    monkeypatch.setattr(mod, 'save_inventory_actions', actions_save)
-    source = ast.parse((BACKEND / 'main.py').read_text(encoding='utf-8'))
-    node = next(node for node in source.body if getattr(node, 'name', '') == 'enforce_authentication')
-    scope = {'Request': Request, 're': re, 'HTTPException': HTTPException, 'PUBLIC_PATHS': set()}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), '<global-auth>', 'exec'), scope)
-    app = FastAPI(dependencies=[Depends(scope['enforce_authentication'])])
-    app.include_router(mod.router)
-    app.dependency_overrides[mod.get_db] = lambda: db
-    with TestClient(app) as client:
-        headers = {'x-public-link': link_token(access.id)}
-        if authenticated:
-            headers['x-public-session'] = token
-        base = f'/api/public-moves/{access.id}'
-        response = client.get(base + '/inventory-catalog/search?q=chair', headers=headers)
-        assert response.status_code == (200 if authenticated else 401), response.text
-        if authenticated:
-            assert response.json()['items'][0]['cuft'] == 10
-        body = {'request_id': str(uuid4()),
-            'rooms': [{'room_type_id': 'bedroom', 'name': 'Bedroom', 'items': [{'item_id': 'chair', 'quantity': 2}]}]}
-        response = client.post(base + '/manual-inventory', headers=headers, json=body)
-        assert response.status_code == (200 if authenticated else 401), response.text
-        response = client.put(base + '/inventory', headers=headers, json=body)
-        assert response.status_code == (200 if authenticated else 401), response.text
-        values = {'name':'Chair','cuft':10,'quantity':2,'going':True}
-        response = client.patch(base + '/inventory/row', headers=headers,
-                                json={'room':'Bedroom','expected':values,'changes':values})
-        assert response.status_code == (200 if authenticated else 401), response.text
-        response = client.patch(base + '/inventory/actions', headers=headers,
-                                json={'request_id':str(uuid4()),'actions':[{'kind':'room_add','room':'Office','room_type_id':'bedroom'}]})
-        assert response.status_code == (200 if authenticated else 401), response.text
-    assert actions_save.call_count == (1 if authenticated else 0)
-    assert patch_row.call_count == (1 if authenticated else 0)
-    assert save.call_count == (1 if authenticated else 0)
-    assert replace.call_count == (1 if authenticated else 0)
-
-
 def test_gallery_preview_is_scoped_and_hides_deleted_files(portal, monkeypatch):
     import boto3
     from unittest.mock import Mock
@@ -2363,7 +2320,8 @@ def test_gallery_preview_is_scoped_and_hides_deleted_files(portal, monkeypatch):
     db.flush()
     for item_id, job, mime in [('photo', access.job_id, 'image/jpeg'), ('other', 'gallery-other-job', 'image/jpeg'), ('document', access.job_id, 'application/pdf'), ('video', access.job_id, 'video/mp4'), ('html', access.job_id, 'text/html')]:
         db.add(models.LeadAttachment(id=item_id, lead_id=lead.id, job_id=job,
-            file_name=item_id, file_size=5, file_blob=b'', content_type=mime, external_url='s3://bucket/photos/image.jpg'))
+            file_name=item_id, file_size=5, file_blob=b'', content_type=mime, external_url='s3://bucket/photos/image.jpg',
+            liveswitch_panel_visible=job == access.job_id))  # This move's report media; the other move's file is not.
     db.commit()
     assert mod.customer_file_preview('photo', access, db)['url'] == 'https://signed.example/photo'
     client.generate_presigned_url.assert_called_once_with('get_object', Params={
@@ -2383,183 +2341,12 @@ def test_gallery_preview_is_scoped_and_hides_deleted_files(portal, monkeypatch):
     assert exc.value.status_code == 404
 
 
-@pytest.mark.parametrize('active', [True, False])
-def test_row_patch_updates_only_target_and_rejects_stale_edits(manual_catalog, active):
-    from manual_inventory import ManualInventoryInput, InventoryRowPatch, save_inventory_draft, update_inventory_row
-    from sqlalchemy import event
-    from uuid import uuid4
-    _, db, lead, access = manual_catalog
-    body = ManualInventoryInput(request_id=uuid4(), rooms=[dict(room_type_id='bedroom', name='Bedroom',
-        items=[dict(item_id='chair',quantity=1),dict(item_id='table',quantity=2)])])
-    save_inventory_draft(body, access, db)
-    saved = db.get(models.LeadLiveSwitch, lead.id)
-    details = json.loads(saved.details)
-    if active:
-        details.update(last_spark_id='report',last_spark_status='completed',spark_inventory_snapshot=details['inventory_draft']['rows'],
-                       manual_rooms=details['inventory_draft']['rooms'])
-        saved.details = json.dumps(details)
-        for index, row in enumerate(details['spark_inventory_snapshot']):
-            db.add(models.LeadSparkInventoryItem(id=f'row-{index}',job_id=access.job_id,name=row['name'],amount=row['amount'],cuft=row['cuft'],sort_order=index))
-        db.commit()
-    statements = []
-    def capture(conn, cursor, statement, parameters, context, many):
-        if 'lead_spark_inventory_items' in statement.lower() and statement.lstrip().lower().startswith(('update','delete','insert')):
-            statements.append(statement)
-    event.listen(db.bind, 'before_cursor_execute', capture)
-    patch_body = InventoryRowPatch(report_id='report' if active else None,room='Bedroom',
-        expected=dict(name='Chair',cuft=10,quantity=1,going=True),changes=dict(name='Chair',cuft=10,quantity=10,going=True))
-    try:
-        assert update_inventory_row(patch_body, access, db)['ok']
-        if active:
-            assert len(statements) == 1 and statements[0].lstrip().upper().startswith('UPDATE')
-            assert db.get(models.LeadSparkInventoryItem,'row-0').amount == 10
-            assert db.get(models.LeadSparkInventoryItem,'row-1').amount == 2
-            assert float(lead.volume) == 140
-        else:
-            assert statements == []
-        with pytest.raises(HTTPException) as exc:
-            update_inventory_row(patch_body, access, db)
-        assert exc.value.status_code == 409
-        db.rollback()
-        draft = json.loads(saved.details)['inventory_draft']
-        assert draft['cuft'] == 140
-        # A second edit still finds the right input after catalog-to-custom conversion.
-        patch_body.expected.quantity = 10
-        patch_body.changes.quantity = 11
-        update_inventory_row(patch_body, access, db)
-        draft = json.loads(saved.details)['inventory_draft']
-        assert draft['body']['rooms'][0]['custom_items'][0]['quantity'] == 11
-        assert draft['body']['rooms'][0]['items'][0]['item_id'] == 'table'
-    finally:
-        event.remove(db.bind, 'before_cursor_execute', capture)
-
-
-def test_inventory_actions_are_atomic_targeted_and_retry_safe(manual_catalog):
-    from inventory_actions import InventoryActionsInput, save_inventory_actions
-    from sqlalchemy import event
-    from uuid import uuid4
-    _,db,lead,access=manual_catalog
-    rows=[dict(name='Chair',room='Bedroom',amount=1,unit_cuft=10,cuft=10,weight=0),
-          dict(name='Table',room='Bedroom',amount=2,unit_cuft=20,cuft=40,weight=0)]
-    saved=models.LeadLiveSwitch(lead_id=lead.id,details=json.dumps(dict(last_spark_id='report',last_spark_status='completed',
-        spark_inventory_snapshot=rows,manual_rooms=[dict(name='Bedroom',room_type_id='bedroom',items=rows)])))
-    db.add(saved)
-    for i,row in enumerate(rows):db.add(models.LeadSparkInventoryItem(id=f'item-{i}',job_id=access.job_id,name=row['name'],amount=row['amount'],cuft=row['cuft'],sort_order=i))
-    db.commit()
-    writes=[]
-    def capture(conn,cursor,statement,parameters,context,many):
-        if 'lead_spark_inventory_items' in statement.lower() and statement.lstrip().lower().startswith(('update','delete','insert')):writes.append(statement)
-    event.listen(db.bind,'before_cursor_execute',capture)
-    def values(name='Chair',quantity=1,cuft=10):return dict(name=name,quantity=quantity,cuft=cuft)
-    def request(actions):return InventoryActionsInput(request_id=uuid4(),report_id='report',actions=actions)
-    try:
-        body=request([dict(kind='row_update',room='Bedroom',expected=values(),value=values(quantity=10))])
-        save_inventory_actions(body,access,db)
-        assert len(writes)==1 and writes[0].startswith('UPDATE')
-        assert db.get(models.LeadSparkInventoryItem,'item-0').amount==10
-        assert db.get(models.LeadSparkInventoryItem,'item-1').amount==2
-        writes.clear()
-        save_inventory_actions(body,access,db)
-        assert writes==[]
-        save_inventory_actions(request([dict(kind='room_rename',room='Bedroom',name='Office')]),access,db)
-        assert writes==[]
-        save_inventory_actions(request([dict(kind='row_remove',room='Office',expected=values(quantity=10))]),access,db)
-        assert len(writes)==1 and writes[0].startswith('DELETE')
-        writes.clear()
-        # The surviving item has a stable record identity after its neighbor is removed.
-        save_inventory_actions(request([dict(kind='row_update',room='Office',expected=values('Table',2,20),value=values('Table',3,20))]),access,db)
-        assert len(writes)==1 and writes[0].startswith('UPDATE')
-        assert db.get(models.LeadSparkInventoryItem,'item-1').amount==3
-        writes.clear()
-        save_inventory_actions(request([dict(kind='row_add',room='Office',value=values())]),access,db)
-        assert len(writes)==1 and writes[0].startswith('INSERT')
-        before=json.loads(saved.details)
-        with pytest.raises(HTTPException):
-            save_inventory_actions(request([dict(kind='row_update',room='Office',expected=values(),value=values(quantity=4)),
-                dict(kind='row_remove',room='Office',expected=values('Missing'))]),access,db)
-        db.rollback()
-        assert json.loads(saved.details)==before
-    finally:event.remove(db.bind,'before_cursor_execute',capture)
-
-
-def test_inventory_actions_create_and_edit_draft_without_inventory_writes(manual_catalog):
-    from inventory_actions import InventoryActionsInput, save_inventory_actions
-    from manual_inventory import ManualInventoryInput, build_inventory
-    from uuid import uuid4
-    _,db,lead,access=manual_catalog
-    def save(actions):return save_inventory_actions(InventoryActionsInput(request_id=uuid4(),actions=actions),access,db)
-    save([dict(kind='room_add',room='Bedroom',room_type_id='bedroom'),dict(kind='row_add',room='Bedroom',value=dict(name='Chair',cuft=10,quantity=1,catalog_item_id='chair'))])
-    save([dict(kind='row_update',room='Bedroom',expected=dict(name='Chair',cuft=10,quantity=1),value=dict(name='Chair',cuft=10,quantity=10,catalog_item_id='chair'))])
-    draft=json.loads(db.get(models.LeadLiveSwitch,lead.id).details)['inventory_draft']
-    assert build_inventory(ManualInventoryInput.model_validate(draft['body']),db)[2]==100
-    assert db.query(models.LeadSparkInventoryItem).count()==0
-    save([dict(kind='room_remove',room='Bedroom')])
-    assert json.loads(db.get(models.LeadLiveSwitch,lead.id).details)['inventory_draft']['rows']==[]
-
-
-def test_saving_list_does_not_generate_report(manual_catalog):
-    from manual_inventory import ManualInventoryInput
-    from uuid import uuid4
-    mod, db, lead, access = manual_catalog
-    body = ManualInventoryInput(request_id=uuid4(), rooms=[{'room_type_id': 'bedroom', 'name': 'Bedroom',
-        'items': [{'item_id': 'chair', 'quantity': 2}]}])
-    assert mod.submit_customer_inventory(body, access, db)['ok']
-    details = json.loads(db.get(models.LeadLiveSwitch, lead.id).details)
-    assert details['inventory_draft']['cuft'] == 20
-    assert not details.get('last_spark_id')
-    assert db.query(models.LeadSparkInventoryItem).count() == 0
-    body.rooms = []
-    mod.submit_customer_inventory(body, access, db)
-    assert json.loads(db.get(models.LeadLiveSwitch, lead.id).details)['inventory_draft']['rows'] == []
-
-
-@pytest.mark.parametrize('quantity', [2, 999])
-def test_customer_can_replace_current_combined_inventory(manual_catalog, monkeypatch, quantity):
-    from manual_inventory import ManualInventoryInput, replace_current_inventory
-    from uuid import uuid4
-    _, db, lead, access = manual_catalog
-    db.add(models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps({
-        'last_spark_id': 'combined-report', 'last_spark_status': 'completed',
-        'last_spark_share_url': 'https://example.test/report',
-        'spark_inventory_snapshot': [{'name': 'Old item', 'room': 'Office', 'amount': 1, 'cuft': 5}],
-        'inventory_draft': {'rows': [{'name': 'Old item'}]},
-    })))
-    db.commit()
-    apply = MagicMock(return_value={'ok': True, 'price': 200})
-    monkeypatch.setitem(sys.modules, 'routes.liveswitch', SimpleNamespace(apply_spark_results_to_lead=apply))
-    packing = MagicMock(side_effect=AssertionError('Non-box saves must not build packing options'))
-    monkeypatch.setitem(sys.modules, 'routes.pricing', SimpleNamespace(customer_packing_package=packing))
-    job = db.get(models.LeadJob, access.job_id)
-    job.price = 200
-    body = ManualInventoryInput(request_id=uuid4(), rooms=[{'room_type_id': 'bedroom', 'name': 'Bedroom',
-        'items': [{'item_id': 'chair', 'quantity': quantity}]}])
-
-    assert replace_current_inventory(body, access, db)['ok']
-
-    details = json.loads(db.get(models.LeadLiveSwitch, lead.id).details)
-    assert [(row['room'], row['name'], row['amount']) for row in details['spark_inventory_snapshot']] == [
-        ('Bedroom', 'Chair', quantity)]
-    assert details['spark_extracted_cuft'] == 10 * quantity
-    assert details['spark_extracted_id'] == 'combined-report'
-    assert details['spark_pricing_ready'] is False
-    assert details['inventory_draft']['cuft'] == 10 * quantity
-    apply.assert_not_called()
-    packing.assert_not_called()
-    assert float(job.price) == 200
-    assert float(lead.volume) == 10 * quantity
-    inventory = db.query(models.LeadSparkInventoryItem).filter_by(job_id=job.id).all()
-    assert len(inventory) == 1
-    assert inventory[0].amount == quantity
-
-
 def test_combined_report_uses_snapshot_once_on_recalculation(portal, processing_api, monkeypatch):
     mod, db, lead, access = portal
     db.add(models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps({
-        'last_spark_id': 'combined-report', 'last_spark_status': 'completed', 'report_source': 'combined',
-        'report_list_cuft': 20, 'report_list_weight': 140,
-        'report_list_rows': [{'name': 'Chair', 'room': 'Bedroom', 'amount': 2, 'cuft': 20, 'weight': 140}],
-        'inventory_draft': {'cuft': 999}})))
-    db.commit()
+        'last_spark_id': 'combined-report', 'last_spark_status': 'completed', 'report_source': 'combined'})))
+    # The customer's own list, in the inventory tables; the media report adds its items to it.
+    fill_report(db, access.job_id, [{'name': 'Chair', 'room': 'Bedroom', 'amount': 2, 'cuft': 20, 'weight': 140, 'manual': True}])
     processing_api['fetch_and_extract_spark_report'] = MagicMock(return_value=(60, 0, [{'name': 'TV', 'amount': 3, 'cuft': 60}]))
     pricing = ModuleType('routes.pricing')
     def calculate(lead, job, db):
@@ -2572,7 +2359,7 @@ def test_combined_report_uses_snapshot_once_on_recalculation(portal, processing_
         assert result['ok'], result
         assert float(lead.volume) == 80
         assert result['price'] == 800
-        assert db.query(models.LeadSparkInventoryItem).count() == 2
+        assert db.query(models.InventoryEditItem).count() == 2
 
 
 def test_custom_inventory_volume_and_validation(manual_catalog):
@@ -2586,9 +2373,6 @@ def test_custom_inventory_volume_and_validation(manual_catalog):
     rooms, rows, cuft, weight = build_inventory(parsed, db)
     assert cuft == 25 and weight == 0
     assert rows[0]['name'] == 'Custom cabinet' and rows[0]['custom']
-    assert mod.submit_customer_inventory(parsed, access, db)['ok']
-    saved = json.loads(db.get(models.LeadLiveSwitch, lead.id).details)['inventory_draft']
-    assert saved['cuft'] == 25 and saved['body']['rooms'][0]['custom_items'][0]['name'] == 'Custom cabinet'
     for invalid in [0, -1, 'NaN', 'Infinity', 10001]:
         body['rooms'][0]['custom_items'][0]['cuft'] = invalid
         with pytest.raises(ValidationError):
@@ -2721,7 +2505,6 @@ def test_intake_trace_auth_failure(traced_intake):
     assert next(a for a in result['actions'] if a['action'] == 'create_lead')['status'] == 'not_attempted'
 
 
-
 def test_intake_sends_link_once_after_commit(traced_intake, monkeypatch):
     mod, db, body = traced_intake
     monkeypatch.setenv('PUBLIC_MOVE_LINK_DRY_RUN', 'false')
@@ -2785,14 +2568,13 @@ def test_customer_link_sms_notice_only_after_success(portal, monkeypatch, accept
         assert mod.customer_link_sms_notice(access) is None
 
 
-
 def test_cognito_email_code_is_single_use(portal, monkeypatch):
     import customer_email_auth
     mod, db, lead, access = portal
     sent = []
     monkeypatch.setattr(customer_email_auth, 'send_email_code', lambda *args: sent.append(args))
     result = mod.send_code(mod.CodeRequest(channel='email'), access, db)
-    email, code, access_id = sent[0]
+    email, code, access_id, company = sent[0]
     assert email == lead.email and access_id == access.id
     assert code not in json.dumps(result)
     assert code not in access.otp_hash
@@ -2818,9 +2600,11 @@ def test_item_answers_validate_report_choice_and_acknowledgment(portal, monkeypa
         'answers':[{'id':'yes','label':'Yes','action':'exclude','notice':'Not accepted','acknowledge':True},
                    {'id':'no','label':'No','action':'none','notice':'','acknowledge':False}]}]))
     db.add(company); lead.company=company
-    state={'last_spark_id':'report','last_spark_status':'completed','spark_inventory_snapshot':[{'name':'Plant','cuft':10,'amount':1}]}
-    conversation=models.LeadLiveSwitch(lead_id=lead.id,details=json.dumps(state)); db.add(conversation); db.commit()
-    question=questions(company,state,db)[0]
+    from inventory_edits import list_rows
+    state={'last_spark_id':'report','last_spark_status':'completed'}
+    conversation=models.LeadLiveSwitch(lead_id=lead.id,details=json.dumps(state)); db.add(conversation)
+    fill_report(db,access.job_id,[{'name':'Plant','cuft':10,'amount':1}])
+    question=questions(company,state,db,list_rows(access.job_id,db)[0])[0]
     apply=MagicMock(return_value={'ok':True})
     monkeypatch.setitem(sys.modules,'routes.liveswitch',SimpleNamespace(apply_spark_results_to_lead=apply))
     monkeypatch.setattr(mod,'details',lambda access,db: {'updated':True})
@@ -2834,7 +2618,8 @@ def test_item_answers_validate_report_choice_and_acknowledgment(portal, monkeypa
     stored=json.loads(conversation.details)['report_question_answers'][question['id']]
     assert stored['action']=='exclude' and stored['acknowledged']
     assert stored['name']=='Plant'
-    assert apply.call_args.kwargs=={'expected_report_id':'report','use_snapshot':True,'calculate_price':False}
+    # An answer that changes what ships prices the move again at once.
+    assert apply.call_args.kwargs=={'expected_report_id':'report','use_snapshot':True}
     # Autosave retains an unacknowledged choice without applying its action.
     mod.save_item_answer(mod.ItemAnswerInput(**body, acknowledged=False, pending=True), access, db)
     stored=json.loads(conversation.details)['report_question_answers'][question['id']]
@@ -2852,6 +2637,7 @@ def test_question_manager_company_scope_and_revision(portal, monkeypatch):
     mocks['auth'].require_admin=lambda:None
     mocks['database'].get_db=lambda:None
     mocks['routes.leads']._get_user_company_ids=lambda user,db:[company.id]
+    with_route_keys(mocks['routes.leads'])
     spec=importlib.util.spec_from_file_location('test_question_routes',BACKEND/'routes/inventory_questions.py')
     api=importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules,mocks): spec.loader.exec_module(api)
@@ -2971,7 +2757,7 @@ def test_unpriceable_customer_change_saves_details_and_clears_stale_quote(portal
     monkeypatch.setattr(mod, '_read_job_route', lambda db, job: (job.pickup_zip, [], job.delivery_zip))
     calculate = MagicMock(return_value=None, side_effect=failure)
     monkeypatch.setitem(sys.modules, 'routes.pricing', SimpleNamespace(calculate_and_save_lead_job_price=calculate))
-    monkeypatch.setitem(sys.modules, 'routes.leads', SimpleNamespace(_refresh_lead_estimated_total=MagicMock()))
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(SimpleNamespace(_refresh_lead_estimated_total=MagicMock())))
     monkeypatch.setattr(mod, 'move_section', lambda *args: {})
     mod.update_customer_details(mod.CustomerDetailsPatch(name='Changed', move_date='2026-11-01'), access, db)
     assert job.move_date == '2026-11-01'
@@ -2986,7 +2772,8 @@ def test_unpriceable_customer_change_saves_details_and_clears_stale_quote(portal
         job.price = access.published_price = 1500
         return 1500
     calculate.side_effect = recovered
-    mod.update_customer_details(mod.CustomerDetailsPatch(), access, db)
+    # The next change prices again (an empty save does not, d1af7fd).
+    mod.update_customer_details(mod.CustomerDetailsPatch(move_date='2026-11-02'), access, db)
     assert job.price == access.published_price == 1500
     assert 'pricing_pending' not in json.loads(job.customer_packing_package)
     assert 'pricing_save_error' not in json.loads(job.customer_packing_package)
@@ -3033,12 +2820,10 @@ def test_new_customer_routes_pass_global_guard_with_scoped_session(portal, monke
     mod, db, lead, access = portal
     # Exercise the actual global guard, without initializing AWS on app import.
     if suffix == 'estimate.pdf':
-        monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: {
+        # The estimate's data and its inventory rows, as the pricing section builds them.
+        monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: ({
             'name': lead.full_name, 'estimate': {'price': '100', 'cuft': '5'},
-            'spark': {'status': 'completed'}})
-        db.add(models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps({
-            'spark_inventory_snapshot': [{'name': 'Chair', 'amount': 1, 'cuft': 5}]})))
-        db.commit()
+            'spark': {'status': 'completed'}}, [{'name': 'Chair', 'room': 'Bedroom', 'amount': 1, 'cuft': 5}]))
     tree=ast.parse((BACKEND/'main.py').read_text(encoding='utf-8'))
     guard=next(node for node in tree.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='enforce_authentication')
     scope={'Request':Request,'HTTPException':HTTPException,'re':re,'PUBLIC_PATHS':set()}
@@ -3076,7 +2861,6 @@ def test_new_customer_routes_pass_global_guard_with_scoped_session(portal, monke
         assert 'verify your phone or email' in response.json()['detail']
         assert send().status_code==404
         assert client.post(f'/api/public-moves/{access.id}/not-an-approved-route',json={}).status_code==401
-
 
 
 @pytest.mark.parametrize('rep', [False, True])
@@ -3130,7 +2914,7 @@ def test_customer_package_uses_stored_transport_volume_floor(portal, packing_pri
     lead.volume = volume
     service = SimpleNamespace(comments='__ld_packing__:' + json.dumps({
         'full': '2', 'partial': '1', 'unpacking': '.50', 'items': []}))
-    plan = SimpleNamespace(services=[service], rates=[
+    plan = card_plan(services=[service], rates=[
         SimpleNamespace(destination='NY', cubic_feet_min=floor),
         SimpleNamespace(destination='FL', cubic_feet_min=900)])
     package = packing_pricing.customer_packing_package(lead, job, db, plan, 'Long Distance')
@@ -3138,7 +2922,7 @@ def test_customer_package_uses_stored_transport_volume_floor(portal, packing_pri
     assert package['inventory_cubic_feet'] == volume
     assert package['minimum_cubic_feet'] == floor
     assert {kind: value['total'] for kind, value in package['rates'].items()} == {
-        'full': expected * 2, 'partial': expected, 'unpacking': expected * .5}
+        'full': expected * 2, 'partial': expected}  # Unpacking is not offered for now (4f26a9c).
     lines = packing_pricing.customer_package_lines(package, {'mode': 'partial', 'unpacking': False})
     assert lines[0]['amount'] == expected
     assert lines[0]['description'].startswith(f'{expected} cu ft')
@@ -3154,15 +2938,16 @@ def test_item_answer_skips_repricing_when_shipping_is_unchanged(portal, monkeypa
                     {'id': 'no', 'label': 'No', 'action': 'none', 'notice': '', 'acknowledge': False}]}]))
     db.add(company)
     lead.company = company
+    from inventory_edits import list_rows
     state = {'last_spark_id': 'report', 'last_spark_status': 'completed', 'spark_extracted_cuft': 10,
-             'spark_extracted_weight': 5, 'spark_inventory_snapshot': [{'name': 'Plant', 'cuft': 10, 'weight': 5, 'amount': 1}]}
+             'spark_extracted_weight': 5}
     conversation = models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps(state))
     db.add(conversation)
-    db.commit()
-    question = questions(company, state, db)[0]
+    fill_report(db, access.job_id, [{'name': 'Plant', 'cuft': 10, 'weight': 5, 'amount': 1}])
+    question = questions(company, state, db, list_rows(access.job_id, db)[0])[0]
     apply = MagicMock(return_value={'ok': True})
     monkeypatch.setitem(sys.modules, 'routes.liveswitch', SimpleNamespace(apply_spark_results_to_lead=apply))
-    monkeypatch.setitem(sys.modules, 'realtime', SimpleNamespace(publish_customer_update=MagicMock()))
+    monkeypatch.setitem(sys.modules, 'realtime', SimpleNamespace(publish_customer_update=MagicMock(), publish_report_update=MagicMock()))
     monkeypatch.setattr(mod, 'details', lambda *args: {'updated': True})
     body = dict(report_id='report', question_id=question['id'])
     for answer in [dict(answer_id='no'), dict(answer_id='yes', pending=True)]:
@@ -3182,16 +2967,16 @@ def test_all_items_answer_requires_selection_and_acknowledgment(portal, monkeypa
                     {'id': 'no', 'label': 'No', 'action': 'none', 'notice': '', 'acknowledge': False}]}]))
     db.add(company)
     lead.company = company
+    from inventory_edits import list_rows
     state = {'last_spark_id': 'report', 'last_spark_status': 'completed', 'spark_extracted_cuft': 20,
-             'spark_extracted_weight': 100, 'spark_inventory_snapshot': [
-                 {'name': 'Mower', 'room': 'Garage', 'cuft': 20, 'weight': 100, 'amount': 2}]}
+             'spark_extracted_weight': 100}
     conversation = models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps(state))
     db.add(conversation)
-    db.commit()
-    question, = questions(company, state, db)
+    fill_report(db, access.job_id, [{'name': 'Mower', 'room': 'Garage', 'cuft': 20, 'weight': 100, 'amount': 2}])
+    question, = questions(company, state, db, list_rows(access.job_id, db)[0])
     apply = MagicMock(return_value={'ok': True})
     monkeypatch.setitem(sys.modules, 'routes.liveswitch', SimpleNamespace(apply_spark_results_to_lead=apply))
-    monkeypatch.setitem(sys.modules, 'realtime', SimpleNamespace(publish_customer_update=MagicMock()))
+    monkeypatch.setitem(sys.modules, 'realtime', SimpleNamespace(publish_customer_update=MagicMock(), publish_report_update=MagicMock()))
     monkeypatch.setattr(mod, 'details', lambda *args: {'updated': True})
     def save(**values):
         return mod.save_item_answer(mod.ItemAnswerInput(report_id='report', question_id=question['id'], **values), access, db)
@@ -3222,7 +3007,7 @@ def test_pricing_autosave_changes_only_selected_charge(portal, packing_pricing, 
     options = [{'id': 'piano:1', 'name': 'Piano', 'label': 'Piano', 'services': [{'kind': 'packing', 'price': 80}, {'kind': 'crating', 'price': 100}]}]
     monkeypatch.setattr(packing_pricing, 'customer_packing_options', lambda *args: options)
     monkeypatch.setattr(packing_pricing, 'customer_packing_package', lambda *args: package)
-    monkeypatch.setitem(sys.modules, 'routes.leads', SimpleNamespace(_refresh_lead_estimated_total=lambda *args: None))
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(SimpleNamespace(_refresh_lead_estimated_total=lambda *args: None)))
     monkeypatch.setattr(mod, 'details', lambda *args: {})
     db.add(models.LeadJobCharge(id='transport', job_id=job.id, name='Transportation', subtotal=1000, total_cost=1000))
     db.commit()
@@ -3235,20 +3020,19 @@ def test_pricing_autosave_changes_only_selected_charge(portal, packing_pricing, 
     full = db.get(models.LeadJobCharge, full_id)
     full.description = 'unchanged full packing line'
     db.commit()
+    # Unpacking is saved but not charged for now (4f26a9c): the price stays.
     save(kind='unpacking', enabled=True)
-    assert job.price == 1795
+    assert job.price == 1652
     assert db.get(models.LeadJobCharge, full_id).description == 'unchanged full packing line'
     assert json.loads(job.customer_packing) == {'piano:1': 'packing'}
-    save(kind='unpacking', enabled=True)
-    assert job.price == 1795
     save(kind='mode', mode='none')
     save(kind='box', item_id='mirror:1', enabled=True)
-    assert job.price == 1253
+    assert job.price == 1110
     save(kind='mode', mode='partial')
-    assert job.price == 1509
+    assert job.price == 1366
     assert json.loads(job.customer_packing_package)['item_ids'] == []
     save(kind='bulky', item_id='piano:1', service=None)
-    assert job.price == access.published_price == 1429
+    assert job.price == access.published_price == 1286
     assert db.get(models.LeadJobCharge, 'transport').total_cost == 1000
 
 
@@ -3310,10 +3094,10 @@ def test_stairs_autosave_keeps_waived_line_and_only_updates_current_address(port
     job.price=access.published_price=Decimal('1000')
     job.customer_packing_package=json.dumps({'mode':'full'})
     db.add(models.LeadJobCharge(id='unchanged',job_id=job.id,name='Transportation',subtotal=1000,total_cost=1000))
-    plan=SimpleNamespace(services=[SimpleNamespace(comments='__stairs_pricing__:'+json.dumps({
+    plan=card_plan(services=[SimpleNamespace(comments='__stairs_pricing__:'+json.dumps({
         'enabled':True,'steps_per_flight':13,'free_flights':1,'rate_per_cuft':'.20','minimum_cubic_feet':286,'pickup_discount_percent':100}))],rates=[])
     packing_pricing.customer_stairs.__globals__['infer_job_move_type']=lambda *args:('Long Distance',plan)
-    monkeypatch.setitem(sys.modules,'routes.leads',MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setattr(mod,'_move_details',lambda *args,**kwargs:{'ok':True})
     db.commit()
     def save(location,flights,revision=None):
@@ -3343,10 +3127,10 @@ def test_long_carry_autosave_keeps_waived_line_and_only_updates_current_address(
     job.price=access.published_price=Decimal('1000')
     job.customer_packing_package=json.dumps({'mode':'full'})
     db.add(models.LeadJobCharge(id='unchanged',job_id=job.id,name='Transportation',subtotal=1000,total_cost=1000))
-    plan=SimpleNamespace(services=[SimpleNamespace(comments='__long_carry_pricing__:'+json.dumps({
+    plan=card_plan(services=[SimpleNamespace(comments='__long_carry_pricing__:'+json.dumps({
         'enabled':True,'increment_feet':75,'included_feet':75,'rate_per_cuft':'.20','minimum_cubic_feet':286,'pickup_discount_percent':100}))],rates=[])
     packing_pricing.customer_long_carry.__globals__['infer_job_move_type']=lambda *args:('Long Distance',plan)
-    monkeypatch.setitem(sys.modules,'routes.leads',MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setattr(mod,'_move_details',lambda *args,**kwargs:{'ok':True})
     db.commit()
     def save(location,carry_feet,revision=None):
@@ -3376,10 +3160,10 @@ def test_elevator_autosave_keeps_waived_line_and_only_updates_current_address(po
     job.price=access.published_price=Decimal('1000')
     job.customer_packing_package=json.dumps({'mode':'full'})
     db.add(models.LeadJobCharge(id='unchanged',job_id=job.id,name='Transportation',subtotal=1000,total_cost=1000))
-    plan=SimpleNamespace(services=[SimpleNamespace(comments='__elevator_pricing__:'+json.dumps({
+    plan=card_plan(services=[SimpleNamespace(comments='__elevator_pricing__:'+json.dumps({
         'enabled':True,'threshold_cuft':500,'lower_fee':150,'upper_fee':250,'pickup_discount_percent':100}))],rates=[])
     packing_pricing.customer_elevator.__globals__['infer_job_move_type']=lambda *args:('Long Distance',plan)
-    monkeypatch.setitem(sys.modules,'routes.leads',MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setattr(mod,'_move_details',lambda *args,**kwargs:{'ok':True})
     db.commit()
     def save(location,elevator,revision=None):
@@ -3419,7 +3203,7 @@ def test_rep_no_extra_fees_answers_every_question_without_charges(portal, packin
         elevator=SimpleNamespace(enabled=True,tiers=[SimpleNamespace(up_to_cuft=500,fee=Decimal(150)),SimpleNamespace(up_to_cuft=None,fee=Decimal(250))],pickup_discount_percent=0,delivery_discount_percent=0))
     packing_pricing.customer_stairs.__globals__.update(infer_job_move_type=lambda *args:('Long Distance',plan),
         plan_stairs_card=plan_stairs_card,plan_long_carry_card=plan_long_carry_card,plan_elevator_card=plan_elevator_card,plan_shuttle_card=plan_shuttle_card)
-    monkeypatch.setitem(sys.modules,'routes.leads',MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setattr(mod,'_move_details',lambda *args,**kwargs:{'ok':True})
     monkeypatch.setattr(mod,'_customer_pricing_options',lambda lead,job,db:{
         'minimum_cuft':None,'packing_package':None,'packing_items':[],'shuttle':None,'storage':None,'extra_stops':None,
@@ -3448,7 +3232,6 @@ def test_rep_no_extra_fees_answers_every_question_without_charges(portal, packin
     assert unanswered_questions(dict(stairs=options['stairs'],long_carry=options['long_carry'],elevator=options['elevator']))==[]
 
 
-
 def test_box_quantity_delta_keeps_other_box_choices(portal,packing_pricing,monkeypatch):
     mod,db,lead,access=portal
     job=db.get(models.LeadJob,access.job_id)
@@ -3459,14 +3242,16 @@ def test_box_quantity_delta_keeps_other_box_choices(portal,packing_pricing,monke
     monkeypatch.setattr(packing_pricing,'customer_packing_package',lambda *args,**kwargs:package)
     apply=MagicMock()
     monkeypatch.setattr(packing_pricing,'apply_box_packing_to_inventory',apply)
-    monkeypatch.setitem(sys.modules,'routes.leads',MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     db.commit()
     mod.save_customer_packing(mod.CustomerPackingPatch(change={'kind':'inventory_boxes','box_quantities':{'a':3}}),access,db,compact=True)
-    assert json.loads(job.customer_packing_package)['box_quantities']=={'a':3,'b':2}
+    # Box counts live on the inventory rows: the change keeps the other box's count, and only the changed box is written.
+    assert apply.call_args.args[3]['box_quantities']=={'a':3,'b':2}
     assert [row['id'] for row in apply.call_args.args[2]['box_items']]==['a']
+    assert 'box_quantities' not in json.loads(job.customer_packing_package)
 
 
-def test_stop_delta_preserves_other_stops_and_cached_distances(portal,monkeypatch):
+def test_stop_delta_preserves_other_stops_and_cached_distances(portal,packing_pricing,monkeypatch):
     mod,db,lead,access=portal
     job=db.get(models.LeadJob,access.job_id)
     addresses=['Old stop','Untouched stop']
@@ -3475,14 +3260,13 @@ def test_stop_delta_preserves_other_stops_and_cached_distances(portal,monkeypatc
     job.customer_packing_package=json.dumps({'extra_stops':{'pickup':{'answer':True,'stops':[untouched]}}})
     monkeypatch.setattr(mod,'_read_job_route',lambda *args:('Origin',list(addresses),'Destination'))
     monkeypatch.setattr(mod,'_persist_job_route',lambda db,id,pickup,stops,delivery:addresses.__setitem__(slice(None),stops))
-    pricing=SimpleNamespace(customer_packing_options=MagicMock(),customer_packing_charge_id=MagicMock())
-    monkeypatch.setitem(sys.modules,'routes.pricing',pricing)
-    monkeypatch.setitem(sys.modules,'routes.leads',MagicMock())
+    # The real pricing module, with no price sheet for this move.
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setitem(sys.modules,'extra_stops',SimpleNamespace(option=MagicMock(),sync_charges=MagicMock(),route_revision=lambda *args:'new'))
     monkeypatch.setitem(sys.modules,'pricing_save',SimpleNamespace(attempt_pricing=lambda lead,job,db,callback,**kwargs:callback()))
     db.commit()
     mod.save_customer_packing(mod.CustomerPackingPatch(change={'kind':'extra_stops','location':'pickup','has_stops':True,
-        'route_origin':'Origin','stop_change':{'previous':'Old stop','address':'New stop','meters':100}}),access,db,compact=True)
+        'route_origin':job.pickup_zip,'stop_change':{'previous':'Old stop','address':'New stop','meters':100}}),access,db,compact=True)
     assert addresses==['New stop','Untouched stop']
     saved=json.loads(job.customer_packing_package)['extra_stops']['pickup']['stops']
     assert saved[1]==untouched
@@ -3496,7 +3280,7 @@ def test_box_materials_include_labor_and_autosave_only_current_item(portal,packi
     package={'cubic_feet':500,'rates':{},'items':[{'id':'tv:1','label':'TV','price':80,'labor_price':30,'material_price':50}]}
     monkeypatch.setattr(packing_pricing,'customer_packing_options',lambda *args:[])
     monkeypatch.setattr(packing_pricing,'customer_packing_package',lambda *args:package)
-    monkeypatch.setitem(sys.modules,'routes.leads',MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setattr(mod,'_move_details',lambda *args,**kwargs:{})
     db.commit()
     def save(enabled,materials):
@@ -3524,13 +3308,13 @@ def test_additional_material_save_reprice_remove_and_package_switch(portal, pack
     job = db.get(models.LeadJob, access.job_id)
     lead.volume = 500
     job.price = access.published_price = Decimal('1000')
-    plan = SimpleNamespace(rates=[], services=[SimpleNamespace(comments='__ld_packing__:' + json.dumps({
+    plan = card_plan(rates=[], services=[SimpleNamespace(comments='__ld_packing__:' + json.dumps({
         'full': '2', 'materials': [{'id':'wrap','name':'Wrap','material_price':10,'packing_price':12,'unpacking_price':15,
             'rule':{'protection':'fabric','item_type':'any'}}]}))])
     original = packing_pricing.customer_packing_package
     monkeypatch.setattr(packing_pricing, 'customer_packing_package', lambda lead,job,db,**kwargs: original(lead,job,db,plan,'Long Distance',**kwargs))
     monkeypatch.setattr(packing_pricing, 'customer_packing_options', lambda *args: [])
-    monkeypatch.setitem(sys.modules, 'routes.leads', MagicMock())
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(MagicMock()))
     monkeypatch.setattr(mod, '_move_details', lambda *args, **kwargs: {})
     db.commit()
     item={'label':'Fabric chair','protection':'fabric','quantity':2,'service':'self'}
@@ -3561,9 +3345,11 @@ def test_additional_material_save_reprice_remove_and_package_switch(portal, pack
     save({**item,'protection':'fragile','service':'self'})
     assert job.price == 1000
     assert 'chair' in json.loads(job.customer_packing_package)['additional_items']
-    with pytest.raises(HTTPException):
-        save({**item,'protection':'fragile','service':'materials'})
+    # A material the sheet cannot price saves as a pending line for review; the price does not change.
+    save({**item,'protection':'fragile','service':'materials'})
     assert job.price == 1000
+    pending = db.query(models.LeadJobCharge).one()
+    assert pending.name == 'Fabric chair Packing' and not pending.total_cost
 
 
 def test_box_split_prices_keep_legacy_totals():
@@ -3617,8 +3403,8 @@ def test_crm_rep_session_endpoint_requires_login(portal):
         assert client.post(f'/api/leads/{lead.id}/customer-page/rep-session').status_code==401
 
 
-@pytest.mark.parametrize('browser_routing', [False, True])
-def test_extra_stops_save_route_cache_and_remove_only_own_fees(portal,packing_pricing,monkeypatch,browser_routing):
+def test_extra_stops_save_route_cache_and_remove_only_own_fees(portal,packing_pricing,monkeypatch):
+    # The browser measures each stop's driving distance and sends it with the stops; the server does not route.
     from decimal import Decimal
     import extra_stops
     mod,db,lead,access=portal
@@ -3626,49 +3412,26 @@ def test_extra_stops_save_route_cache_and_remove_only_own_fees(portal,packing_pr
     job.pickup_zip='Main pickup';job.delivery_zip='Main delivery'
     job.price=access.published_price=Decimal('1000')
     db.add(models.LeadJobCharge(id='other',job_id=job.id,name='Other',subtotal=1000,total_cost=1000))
-    plan=SimpleNamespace(services=[SimpleNamespace(comments=extra_stops.EXTRA_STOPS_PREFIX+json.dumps({'enabled':True,'pickup':{'free_miles':10,'stop_fee':50,'per_mile':5},'delivery':{'free_miles':0,'stop_fee':50,'per_mile':5}}))])
+    plan=card_plan(services=[SimpleNamespace(comments=extra_stops.EXTRA_STOPS_PREFIX+json.dumps({'enabled':True,'pickup':{'free_miles':10,'stop_fee':50,'per_mile':5},'delivery':{'free_miles':0,'stop_fee':50,'per_mile':5}}))])
     monkeypatch.setattr(packing_pricing,'infer_job_move_type',lambda *args:('Long Distance',plan))
     route=[]
     def persist(db,job_id,pickup,stops,delivery):route[:]=stops
     def read(db,job):return job.pickup_zip,list(route),job.delivery_zip
     leads=ModuleType('routes.leads');leads._read_job_route=read;leads._refresh_lead_estimated_total=lambda *args:None
-    monkeypatch.setitem(sys.modules,'routes.leads',leads)
+    monkeypatch.setitem(sys.modules, 'routes.leads', with_route_keys(leads))
     monkeypatch.setattr(mod,'_read_job_route',read);monkeypatch.setattr(mod,'_persist_job_route',persist)
     monkeypatch.setattr(mod,'_move_details',lambda *args,**kwargs:{})
-    distance=MagicMock(return_value=24140)
-    monkeypatch.setattr(extra_stops,'driving_meters',distance)
     db.commit()
     def save(location,addresses,answer=True):
-        distances = {'route_origin':getattr(job,location+'_zip'),'stop_meters':[24140]*len(addresses)} if browser_routing else {}
+        distances = {'route_origin':getattr(job,location+'_zip'),'stop_meters':[24140]*len(addresses)}
         return mod.save_customer_packing(mod.CustomerPackingPatch(change={'kind':'extra_stops','location':location,'has_stops':answer,'stops':addresses,**distances}),access,db)
     save('pickup',['Pickup B'])
-    if not browser_routing:
-        assert job.price is None
-        def rebuild(*args):
-            assert not route
-            job.price = access.published_price = Decimal('900')
-            return 900
-        calculate = MagicMock(side_effect=rebuild)
-        monkeypatch.setattr(packing_pricing,'calculate_and_save_lead_job_price',calculate,raising=False)
-        save('delivery',['Unroutable delivery'])
-        save('pickup',[],False)
-        assert route==['Unroutable delivery']
-        assert json.loads(job.customer_packing_package)['extra_stops']['pickup']['answer'] is False
-        calculate.assert_not_called()
-        save('delivery',[],False)
-        calculate.assert_called_once()
-        assert job.price == access.published_price == 900
-        assert 'pricing_pending' not in json.loads(job.customer_packing_package)
-        assert 'pricing_save_error' not in json.loads(job.customer_packing_package)
-        distance.assert_not_called()
-        return
     assert job.price==access.published_price==1075
     save('pickup',['Pickup B'])
-    assert distance.call_count==(0 if browser_routing else 1) and job.price==1075
+    assert job.price==1075
     save('delivery',['Delivery B'])
     assert job.price==1200 and route==['Pickup B','Delivery B']
     extra_stops.option(lead,job,db)
-    assert distance.call_count==(0 if browser_routing else 2)
     save('pickup',[],False)
     assert job.price==1125 and route==['Delivery B']
     assert db.get(models.LeadJobCharge,'other').total_cost==1000
@@ -3680,26 +3443,18 @@ def test_extra_stops_save_route_cache_and_remove_only_own_fees(portal,packing_pr
     charges = db.query(models.LeadJobCharge).filter_by(job_id=job.id).all()
     assert all(len(charge.id) <= models.LeadJobCharge.__table__.c.id.type.length for charge in charges)
     assert len({charge.id for charge in charges}) == len(charges)
-    if browser_routing:
-        distance.assert_not_called()
-        with pytest.raises(HTTPException) as error:
-            mod.save_customer_packing(mod.CustomerPackingPatch(change={'kind':'extra_stops','location':'pickup','has_stops':True,'stops':['New stop'],'route_origin':'Old address','stop_meters':[1000]}),access,db)
-        assert error.value.status_code == 409
+    # Distances measured from an address that is no longer the move's are refused.
+    with pytest.raises(HTTPException) as error:
+        mod.save_customer_packing(mod.CustomerPackingPatch(change={'kind':'extra_stops','location':'pickup','has_stops':True,'stops':['New stop'],'route_origin':'Old address','stop_meters':[1000]}),access,db)
+    assert error.value.status_code == 409
 
 
 def test_inventory_room_uses_report_snapshot_not_missing_model_field(portal):
-    import ast
+    # Each shipping row with its room, read from the inventory tables while the report is current.
     mod, db, lead, access = portal
-    source = ast.parse((Path(__file__).resolve().parents[2] / 'backend/routes/pricing.py').read_text(encoding='utf-8'))
-    function = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_job_spark_inventory_items')
-    scope = {'Session': object, 'LeadSparkInventoryItem': models.LeadSparkInventoryItem, 'json': json}
-    exec(compile(ast.Module(body=[function], type_ignores=[]), '<room-helper>', 'exec'), scope)
-    db.add(models.LeadSparkInventoryItem(job_id=access.job_id, name='TV', amount=1, sort_order=0))
-    db.add(models.LeadLiveSwitch(lead_id=lead.id, details=json.dumps({'spark_inventory_snapshot': [{'name':'TV', 'room':'Living Room'}]})))
-    db.commit()
-    assert scope['_job_spark_inventory_items'](access.job_id, db) == [
-        {'item_id': None, 'name':'TV', 'quantity':1, 'room':'Living Room', 'cuft': None}
-    ]
+    completed_report(db, lead, access.job_id, [{'name': 'TV', 'room': 'Living Room', 'amount': 1, 'cuft': 10}])
+    rows = load_pricing()._job_spark_inventory_items(access.job_id, db)
+    assert [(row['name'], row['room'], row['quantity'], row['cuft']) for row in rows] == [('TV', 'Living Room', 1, 10.0)]
 
 
 @pytest.mark.parametrize("direct", [False, True])

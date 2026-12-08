@@ -91,16 +91,22 @@ def test_lead_summary_includes_all_jobs_and_discounts(existing_tax):
             node.returns = None
             for arg in node.args.args:
                 arg.annotation = None
-    lead = SimpleNamespace(estimated_total=json.dumps({'tax': existing_tax, 'taxableAmount': 250}) if existing_tax else None)
-    jobs = [SimpleNamespace(price=Decimal('1500'), charges=[SimpleNamespace(total_cost=Decimal('1500'), discount_amount=Decimal('100'))]),
-            SimpleNamespace(price=Decimal('200'), charges=[]),
-            SimpleNamespace(price=None, charges=[SimpleNamespace(total_cost=Decimal('82'), discount_amount=Decimal('0'))])]
+    lead = SimpleNamespace(volume=Decimal('500'), estimated_total=json.dumps({'tax': existing_tax, 'taxableAmount': 250}) if existing_tax else None)
+    jobs = [SimpleNamespace(price=Decimal('1500'), section_discounts=[], charges=[SimpleNamespace(total_cost=Decimal('1500'), discount_amount=Decimal('100'))]),
+            SimpleNamespace(price=Decimal('200'), section_discounts=[], charges=[]),
+            SimpleNamespace(price=None, section_discounts=[], charges=[SimpleNamespace(total_cost=Decimal('82'), discount_amount=Decimal('0'))])]
     db = MagicMock(); db.get.return_value = lead
     db.query.return_value.filter.return_value.all.return_value = jobs
     scope = dict(BaseModel=BaseModel, ConfigDict=ConfigDict, Field=Field, Decimal=Decimal, InvalidOperation=InvalidOperation,
-                 HTTPException=HTTPException, json=json, Lead=object(), LeadJob=SimpleNamespace(lead_id='lead_id'))
+                 HTTPException=HTTPException, json=json, Lead=object(), LeadJob=SimpleNamespace(lead_id='lead_id'),
+                 _refresh_section_discounts=lambda lead, job, db: False, _price_job_from_lines=MagicMock())
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), scope)
-    scope['_refresh_lead_estimated_total']('lead-1', db)
+    # No discount changes here: each job's lines are its own (CRM) charges as saved.
+    import sys
+    from unittest.mock import patch
+    with patch.dict(sys.modules, {'rep_discounts': SimpleNamespace(apply=lambda job, charges, volume: False),
+                                  'price_source': SimpleNamespace(counted_charges=lambda lead, job: job.charges, job_price_source=lambda lead, job: 'crm')}):
+        scope['_refresh_lead_estimated_total']('lead-1', db)
     total = json.loads(lead.estimated_total)
     assert total['subtotal'] == 1882
     assert total['finalTotal'] == 1782 + existing_tax

@@ -5,6 +5,11 @@ import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'backend'))
 from extra_stops import StopRate, stop_price, ExtraStopsCard
 
+
+# A stand-in for routes.leads needs the setting keys the estimate approval check reads whenever a session flushes.
+ROUTE_KEYS = dict(JOB_DELIVERIES_SETTING_PREFIX='lead_job_deliveries:', JOB_PICKUPS_SETTING_PREFIX='lead_job_pickups:',
+                  JOB_STOPS_SETTING_PREFIX='lead_job_stops:')
+
 @pytest.mark.parametrize('miles,total',[(0,0),(8,0),(10,0),(11,55),(15,75),(20,100)])
 def test_pickup_allowance(miles,total):
     rule=StopRate(free_miles=10,stop_fee=50,per_mile=5)
@@ -39,7 +44,7 @@ def test_recalculation_uses_updated_zero_allowance_and_keeps_saved_stop(monkeypa
         {'id': stop_id, 'address': address, 'meters': 16093, 'revision': route_revision(origin,address)}]}}}
     card = ExtraStopsCard(enabled=True, pickup=StopRate(free_miles=10,stop_fee=50,per_mile=5),
                           delivery=StopRate(free_miles=5,stop_fee=50,per_mile=5))
-    monkeypatch.setitem(sys.modules, 'routes.leads', SimpleNamespace(_read_job_route=lambda *args: ('Pickup',[address],origin)))
+    monkeypatch.setitem(sys.modules, 'routes.leads', SimpleNamespace(_read_job_route=lambda *args: ('Pickup',[address],origin), **ROUTE_KEYS))
     engine = create_engine('sqlite://')
     models.Base.metadata.create_all(engine)
     with Session(engine) as db:

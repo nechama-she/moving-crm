@@ -59,8 +59,10 @@ def test_a_dry_run_sends_nothing_and_records_what_would_go(db, sent, monkeypatch
 
 
 def test_a_dry_run_fills_the_real_customer_link_as_live(db, sent, monkeypatch):
-    import routes.leads as leads
+    import importlib
     from models import AppSetting
+    # The module the welcome code reads (sys.modules), even when an earlier test loaded it again.
+    leads = importlib.import_module('routes.leads')
     monkeypatch.setenv('WELCOME_META_DRY_RUN', 'true')
     monkeypatch.setattr(leads, '_customer_link_value', lambda *args: {'customer_link': 'https://example.com/m/abc'})
     db.get(AppSetting, 'meta_system_default.welcome_meta').value = 'Your page: {customer_link}'

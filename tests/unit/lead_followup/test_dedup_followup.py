@@ -4,16 +4,25 @@ import sys
 import os
 from unittest.mock import MagicMock
 
-sys.modules["database"] = MagicMock()
-sys.modules["config"] = MagicMock()
-sys.modules["libs.aircall"] = MagicMock()
-sys.modules["libs.smartmoving"] = MagicMock()
+_STUBS = {name: MagicMock() for name in ('database', 'config', 'libs.aircall', 'libs.smartmoving')}
+_REAL = {name: sys.modules.get(name) for name in _STUBS}
+_PATH = list(sys.path)
+sys.modules.update(_STUBS)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "lead-followup"))
 
 import importlib
 import services.followup as mod
 importlib.reload(mod)
+
+# The real modules go back at once, so later test files never see these fakes; the conftest installs
+# the same fakes again while this file's tests run.
+for _name, _module in _REAL.items():
+    if _module is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _module
+sys.path[:] = _PATH
 
 mod.SMS_MESSAGE_TEMPLATE = "Hi {name}, {company} here"
 mod.SMS_DAY3_TEMPLATE = "Hi {name}, {company} day3"

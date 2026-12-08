@@ -98,8 +98,8 @@ def test_saved_estimate_and_address_changes(monkeypatch):
     spec=importlib.util.spec_from_file_location('delivery_pricing_test',BACKEND/'routes/pricing.py')
     api=importlib.util.module_from_spec(spec)
     mocks['delivery_pricing_test']=api
-    route=MagicMock(return_value=160934)
-    monkeypatch.setattr(fees,'driving_meters',route)
+    # The customer page measures the driving distance and saves it with the job; the server never looks it up.
+    measured=lambda address:json.dumps({'delivery_route':{'revision':fees.route_revision('20815',address),'meters':160934}})
     with patch.dict(sys.modules,mocks):
         spec.loader.exec_module(api)
         engine=create_engine('sqlite://')
@@ -107,7 +107,7 @@ def test_saved_estimate_and_address_changes(monkeypatch):
         with Session(engine) as db:
             db.add(models.Company(id='co',name='Test'))
             lead=models.Lead(id='lead',full_name='Test',company_id='co',volume='24')
-            job=models.LeadJob(id='job',lead_id='lead',company_id='co',pickup_zip='20850',delivery_zip='05401')
+            job=models.LeadJob(id='job',lead_id='lead',company_id='co',pickup_zip='20850',delivery_zip='05401',customer_packing_package=measured('05401'))
             plan=models.PricingPlan(id='plan',source_key='plan',company_id='co',company_name='Test',name='East',pickup_rows=[models.PricingPickupArea(state='MD')],active=True)
             fees.save_fee_card(plan, fees.DELIVERY_FEE_PREFIX, fees.DeliveryFeeCard(enabled=True, rules=[rule()]))
             plan.rates=[models.PricingRate(destination='VT',band_label='286+',cubic_feet_min=286,rate=5,minimum_price=1500)]
@@ -117,27 +117,26 @@ def test_saved_estimate_and_address_changes(monkeypatch):
             db.commit()
             assert api.calculate_and_save_lead_job_price(lead,job,db)==2000
             db.commit()
-            assert route.call_count==1
             charge=db.query(models.LeadJobCharge).filter_by(name='Destination fees').one()
             assert charge.total_cost==500 and '20815' in charge.description and '100.00 driving miles' in charge.description
             db.expunge(charge)
             job.delivery_zip='20815'
             api.sync_delivery_fee(lead,job,db);db.commit()
             assert job.price==1500 and db.query(models.LeadJobCharge).filter_by(name='Destination fees').count()==0
-            assert route.call_count==1
-            job.delivery_zip='05402'
+            job.delivery_zip='05402';job.customer_packing_package=measured('05402')
             api.sync_delivery_fee(lead,job,db);db.commit()
-            assert job.price==2000 and route.call_count==2
-            preview=api.compute_plan_calculation(plan,api.CalculationInput(destination='VT',delivery_address='05402',cubic_feet=24))
-            assert preview['total']==2000
-            assert len([c for c in preview['charges'] if c['id']=='delivery-mileage'])==1
-            monkeypatch.setattr(api,'_plan_or_404',lambda *args:plan)
-            with pytest.raises(HTTPException) as error:
-                api.calculate_pricing(plan.id,api.CalculationInput(destination='VT',cubic_feet=24),None,db)
-            assert error.value.status_code==422
-            job.delivery_zip='05403'
-            route.side_effect=HTTPException(502,'Routing unavailable')
-            with pytest.raises(HTTPException): api.calculate_and_save_lead_job_price(lead,job,db)
             assert job.price==2000
-            assert db.query(models.LeadJobCharge).filter_by(name='Destination fees').count()==1
+            preview=api.compute_plan_calculation(plan,api.CalculationInput(destination='VT',delivery_address='05402',cubic_feet=24))
+            # The Pricing page calculator has no measured distance: the destination fee shows as pending, not priced.
+            preview=api.compute_plan_calculation(plan,api.CalculationInput(destination='VT',delivery_address='05402',cubic_feet=24))
+            assert preview['total']==1500
+            assert [c['id'] for c in preview['charges'] if c.get('pending')]==['destination-services']
+            monkeypatch.setattr(api,'_plan_or_404',lambda *args:plan)
+            result=api.calculate_pricing(plan.id,api.CalculationInput(destination='VT',cubic_feet=24),None,db)
+            assert result['total']==1500
+            assert [c['id'] for c in result['charges'] if c.get('pending')]==['destination-fees']
+            # A new address not measured yet: the fee waits for the customer page to measure it.
+            job.delivery_zip='05403'
+            assert api.calculate_and_save_lead_job_price(lead,job,db)==1500
+            assert any(c.description.startswith('Calculation pending') for c in db.query(models.LeadJobCharge).filter_by(name='Destination fees'))
         engine.dispose()

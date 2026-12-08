@@ -110,26 +110,40 @@ def test_unauthorized_book_never_reads_settings(api):
     db.get.assert_not_called()
 
 
-@pytest.mark.parametrize('pickup,delivery,expected', [('20853', '21201', 'Local'), ('20853', '11223', 'Long Distance'), ('Unknown', '11223', '')])
-def test_job_context_selects_pricing_by_state(pickup, delivery, expected):
+@pytest.mark.parametrize('pickup,delivery,move_type,matched,serviceability', [
+    ('20853', '21201', 'Local', True, 'supported'), ('20853', '11223', 'Long Distance', True, 'supported'),
+    ('20853', '11223', 'Long Distance', False, 'unsupported_pickup')])
+def test_job_context_reports_the_matched_book_and_read_locations(pickup, delivery, move_type, matched, serviceability):
+    # The move type and book come from infer_job_move_type (its own tests); the context reports them with the
+    # pickup and delivery as the pricing address reader reads them.
     import ast
     import re
-    from zip_state import delivery_location
+    from pricing_addresses import pricing_location
     source = BACKEND / 'routes/pricing.py'
     node = next(node for node in ast.parse(source.read_text()).body if getattr(node, 'name', '') == 'get_job_pricing_context')
     node.decorator_list = []
     node.args.defaults = []
     for arg in node.args.args:
         arg.annotation = None
-    job = SimpleNamespace(lead_id='lead', company_id='company', pickup_zip=pickup, delivery_zip=delivery, to_dict=lambda: {'id': 'job'})
+    job = SimpleNamespace(id='job', lead_id='lead', company_id='company', pickup_zip=pickup, delivery_zip=delivery, to_dict=lambda: {'id': 'job'})
     lead = SimpleNamespace(id='lead', full_name='Customer', volume=1000, weight=None)
     db = MagicMock(); db.get.return_value = lead
     accessible = MagicMock()
     accessible.return_value.filter.return_value.order_by.return_value.all.return_value = []
-    scope = {'re': re, 'delivery_location': delivery_location, 'Lead': object(), 'PricingPlan': MagicMock(), '_accessible_query': accessible}
+    plan = SimpleNamespace(id='plan') if matched else None
+    scope = {'re': re, 'Lead': object(), 'PricingPlan': MagicMock(), '_accessible_query': accessible,
+             'job_location': lambda lead, job, db, address: pricing_location(address),
+             'infer_job_move_type': lambda lead, job, db: (move_type, plan), '_job_spark_inventory_items': lambda job_id, db: [],
+             '_plan_summary_rows': lambda plans, db: [], '_plan_destination_for_delivery': lambda *args: ''}
+    for name in ('customer_shuttle', 'customer_storage', 'customer_elevator', 'customer_long_carry', 'customer_stairs'):
+        scope[name] = lambda *args: None
     with patch.dict(sys.modules, {'routes.leads': SimpleNamespace(_get_job_or_404=MagicMock(return_value=job))}):
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), scope)
-        assert scope['get_job_pricing_context']('lead', 'job', object(), db)['move_type'] == expected
+        context = scope['get_job_pricing_context']('lead', 'job', object(), db)
+    assert context['move_type'] == move_type and context['serviceability'] == serviceability
+    assert (context['job']['pickup_state'], context['job']['pickup_zip_code']) == pricing_location(pickup)
+    assert (context['job']['delivery_state'], context['job']['delivery_zip_code']) == pricing_location(delivery)
+    assert context['recommended_plan_id'] == ('plan' if matched else '')
 
 
 def test_saving_settings_preserves_book_isolation(api):
@@ -271,49 +285,30 @@ def test_packing_is_added_to_manual_moving_hours_even_with_zero_packing_rate():
 
 
 @pytest.mark.parametrize('travel_fails', [False, True])
-def test_manual_and_report_use_identical_complete_calculation(api, travel_fails):
-    import ast
-    import re
-    from uuid import uuid4
+def test_book_calculation_measures_travel_and_marks_a_failed_lookup_pending(api, travel_fails):
+    # The calculator and the saved price both use calculate_book_price (the saved side: test_charge_updates).
     plan = SimpleNamespace(id='book', company_id='company', company_name='Gorilla Haulers', name='East', pickup_rows=[SimpleNamespace(state='MD', zip_code='')])
-    lead = SimpleNamespace(id='lead', company_id='company', volume=100, move_type='Local')
     job = SimpleNamespace(id='job', company_id='company', pickup_zip='pickup', delivery_zip='delivery', price=549)
     company = SimpleNamespace(office_address='office')
     db = MagicMock()
     db.get.side_effect = lambda model, key: company if model is api.Company else None
-    db.query.return_value.filter.return_value.order_by.return_value.all.return_value = [plan]
     api._plan_or_404.return_value = plan
     travel = MagicMock(return_value={'office_to_pickup_miles': Decimal('16.61'), 'delivery_to_office_miles': Decimal('40.48')})
     if travel_fails:
         travel.side_effect = HTTPException(502, 'Travel lookup unavailable')
-    source = BACKEND / 'routes/pricing.py'
-    node = next(n for n in ast.parse(source.read_text(encoding='utf-8')).body if getattr(n, 'name', '') == 'calculate_and_save_lead_job_price')
-    node.returns = None
-    for arg in node.args.args: arg.annotation = None
-    charge = MagicMock()
-    scope = {'Decimal': Decimal, 'PricingPlan': MagicMock(), 'LeadJobCharge': charge, 're': re, 'uuid4': uuid4,
-             'delivery_location': lambda address: ('MD', '20850')}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), scope)
-    modules = {'routes.local_pricing': api, 'travel_routes': SimpleNamespace(estimate_travel=travel),
-               'routes.leads': SimpleNamespace(_get_job_or_404=MagicMock(return_value=job), _refresh_lead_estimated_total=MagicMock())}
+    modules = {'travel_routes': SimpleNamespace(estimate_travel=travel),
+               'routes.leads': SimpleNamespace(_get_job_or_404=MagicMock(return_value=job))}
     body = api.BookCalculation(cubic_feet=100, lead_id='lead', job_id='job',
                               office_to_pickup_miles=0, delivery_to_office_miles=0)
     with patch.dict(sys.modules, modules):
-        if travel_fails:
-            with pytest.raises(HTTPException): api.calculate('book', body, object(), db)
-            with pytest.raises(HTTPException): scope['calculate_and_save_lead_job_price'](lead, job, db)
-            db.query.return_value.filter_by.return_value.delete.assert_not_called()
-            assert job.price == 549
-        else:
-            manual = api.calculate('book', body, object(), db)
-            saved_total = scope['calculate_and_save_lead_job_price'](lead, job, db)
-            assert manual['total'] == saved_total == 699
-            assert job.price == 699
-            saved_lines = [call.kwargs for call in charge.call_args_list]
-            assert [(line['name'], line['total_cost']) for line in saved_lines] == [(line['name'], line['totalCost']) for line in manual['charges']]
-        assert travel.call_count == 2
-        for call in travel.call_args_list:
-            assert call.args == ('office', 'pickup', 'delivery')
+        quote = api.calculate('book', body, object(), db)
+    travel.assert_called_once_with('office', 'pickup', 'delivery')
+    pending = [line['id'] for line in quote['charges'] if line.get('pending')]
+    if travel_fails:
+        # The move is still priced; only the travel fee waits, and the quote says it is incomplete.
+        assert pending == ['travel'] and quote['incomplete']
+    else:
+        assert pending == [] and quote['total'] == 699
 
 
 @pytest.mark.parametrize('hours,expected,label', [
