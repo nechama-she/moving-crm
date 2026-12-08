@@ -792,7 +792,7 @@ def move_section(section: Literal['move', 'inventory', 'media', 'volume', 'estim
                     pickup_window_end=job.pickup_window_end.isoformat() if job.pickup_window_end else '', pickup=pickup, delivery=delivery,
                     contacts=[row.to_dict() for row in lead.contacts],
                     stops=_typed_stops(job, stops), company=details['name'], company_details=details,
-                    unpicked=unpicked_addresses(job, db),
+                    unpicked=unpicked_addresses(lead, job, db),
                     link_sms=customer_link_sms_notice(access), link_email=customer_link_email_notice(access))
     state = _conversation_state(conversation, db)
     if section == 'inventory':
@@ -812,7 +812,7 @@ def move_section(section: Literal['move', 'inventory', 'media', 'volume', 'estim
     if section == 'volume':
         return {'spark': _report_status(state)}
     # No new price until the customer picks the addresses from Google's suggestions.
-    if _has_inventory_list(state, job.id, db) and not unpicked_addresses(job, db):
+    if _has_inventory_list(state, job.id, db) and not unpicked_addresses(lead, job, db):
         from price_validity import refresh_expired_price
         refresh_expired_price(lead, job, db)
     saved = lambda: (job.pricing_match_key, job.minimum_cuft)
