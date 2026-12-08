@@ -5,7 +5,7 @@ from inventory_edits import InventoryEdits, load_inventory_editor, save_inventor
 from manual_inventory import ManualInventoryInput
 from spark_history import archive_report_for_new_media, report_history
 from estimate_signature_history import attach_signatures, signed_estimates
-from pricing_addresses import with_job_locations
+from pricing_addresses import unpicked_addresses, with_job_locations
 from report_files import active_report_files, move_files, file_list, remove_report_file, preview_report_file
 import hmac
 import json
@@ -792,6 +792,7 @@ def move_section(section: Literal['move', 'inventory', 'media', 'volume', 'estim
                     pickup_window_end=job.pickup_window_end.isoformat() if job.pickup_window_end else '', pickup=pickup, delivery=delivery,
                     contacts=[row.to_dict() for row in lead.contacts],
                     stops=_typed_stops(job, stops), company=details['name'], company_details=details,
+                    unpicked=unpicked_addresses(job, db),
                     link_sms=customer_link_sms_notice(access), link_email=customer_link_email_notice(access))
     state = _conversation_state(conversation, db)
     if section == 'inventory':
@@ -810,7 +811,8 @@ def move_section(section: Literal['move', 'inventory', 'media', 'volume', 'estim
         return {'estimate': saved_estimate(access, lead, job, state, db, is_rep_request(access, request))}
     if section == 'volume':
         return {'spark': _report_status(state)}
-    if _has_inventory_list(state, job.id, db):
+    # No new price until the customer picks the addresses from Google's suggestions.
+    if _has_inventory_list(state, job.id, db) and not unpicked_addresses(job, db):
         from price_validity import refresh_expired_price
         refresh_expired_price(lead, job, db)
     saved = lambda: (job.pricing_match_key, job.minimum_cuft)
@@ -2614,8 +2616,9 @@ def update_customer_details(body: CustomerDetailsPatch, access: PublicMoveAccess
         job.delivery_zip = new_delivery
         _persist_job_route(db, job.id, new_pickup, current_stops, new_delivery)
 
+    # An address picked again from Google's suggestions, with the same text, also prices the move again.
     pricing_changed = (new_pickup != current_pickup or new_delivery != current_delivery
-                       or job.move_date != current_move_date)
+                       or job.move_date != current_move_date or bool(body.pricing_locations))
     selection = json.loads(job.customer_packing_package or '{}')
     if body.pricing_locations:
         incoming = {row.address.strip().lower(): row.model_dump() for row in body.pricing_locations}

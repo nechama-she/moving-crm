@@ -97,3 +97,23 @@ def test_pricing_does_not_fall_back_to_unrelated_rate(options, state, zip_code):
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), scope)
     plan = SimpleNamespace(rates=[SimpleNamespace(destination=value) for value in options])
     assert scope['_plan_destination_for_delivery'](plan, '', state, zip_code) == ''
+
+
+def test_local_route_uses_the_read_zip_and_a_whole_state_is_never_local():
+    from local_pricing import local_route_matches
+    assert local_route_matches(('VA', '20191'), ('MD', '20901'), 'VA(201XX-232XX)', 'MD')
+    assert not local_route_matches(('VA', '12157'), ('MD', '20901'), 'VA(201XX-232XX)', 'MD')
+    # A whole state picked: no ZIP, so it cannot be known to be local, even on a state-wide route.
+    assert not local_route_matches(('VA', ''), ('MD', '20901'), 'VA', 'MD')
+
+
+def test_unpicked_addresses_lists_text_without_a_google_pick_until_signed():
+    import json
+    from pricing_addresses import unpicked_addresses
+    job = SimpleNamespace(id='job-1', pickup_zip='12157 Captiva Court, Reston, VA 20191, USA', delivery_zip='Silver Spring, MD',
+                          customer_packing_package=json.dumps({'pricing_locations': [{'address': 'silver spring, md '}]}))
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = None
+    assert unpicked_addresses(job, db) == ['pickup']
+    db.query.return_value.filter.return_value.first.return_value = ('signature-1',)
+    assert unpicked_addresses(job, db) == []

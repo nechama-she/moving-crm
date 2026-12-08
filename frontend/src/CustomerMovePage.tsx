@@ -67,6 +67,8 @@ type Details = {
   item_questions?: ItemQuestion[];
   link_sms?: LinkSms | null;
   link_email?: LinkEmail | null;
+  // Pickup and delivery not picked from Google's suggestions (unsigned estimates): the customer picks them first.
+  unpicked?: ('pickup' | 'delivery')[];
   report_history?: ReportRun[];
   signature_status?: 'unsigned' | 'signed' | 'changed';
   // Rep pages only: the estimate is signed.
@@ -231,6 +233,10 @@ export default function CustomerMovePage() {
     if (photosRestored && data && session && !busy && !uploadLock.current && files.some(file => file.status === 'Ready')) void upload();
   }, [files, photosRestored, data, session, busy]);
   const [editingMove,setEditingMove]=useState(false);
+  const [picked,setPicked]=useState<string[]>([]);
+  // The customer picks unpicked addresses first, pickup then delivery; no price shows until then.
+  const pickAddresses = !repPage && !readOnly && !!data?.unpicked?.length;
+  const promptField = pickAddresses ? data?.unpicked?.find(field => !picked.includes(field)) : undefined;
   const addressDraft = useRef<{ pickup: string; delivery: string; pickup_place: SelectedAddress | null; delivery_place: SelectedAddress | null }>({ pickup: '', delivery: '', pickup_place: null, delivery_place: null });
   const [moveDraft,setMoveDraft]=useState({name:'',phone:'',email:'',move_date:'',pickup_window_end:'',pickup:'',delivery:''});
   const [contactsDraft,setContactsDraft]=useState<{kind:'phone'|'email';value:string}[]>([]);
@@ -1068,8 +1074,11 @@ export default function CustomerMovePage() {
     setContactsDraft(contacts);
     addressDraft.current = { pickup: data.pickup || '', delivery: data.delivery || '', pickup_place: null, delivery_place: null };
     setMoveErrors({});
+    setPicked([]);
     setEditingMove(true);
   }
+
+  useEffect(() => { if (pickAddresses && !editingMove) startEditMove(); }, [pickAddresses, editingMove]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The customer's extra phones or emails in the edit form, each removable, and one more to add.
   function contactInputs(kind: 'phone' | 'email') {
@@ -1108,15 +1117,21 @@ export default function CustomerMovePage() {
       }
       const contacts=contactsDraft.filter(row=>row.value.trim());
       if(JSON.stringify(contacts)!==contactsBaseline.current)changes.contacts=contacts;
+      // Every address that changed, or that the page asked for, is picked from Google's suggestions: none is read as text.
       const locationInputs:string[]=[];
+      const notPicked:Record<string,string>={};
       for(const field of ['pickup','delivery'] as const){
-        if(submittedAddresses[field] !== moveBaseline.current[field]){
-          changes[field]=submittedAddresses[field];changes[`${field}_place`]=submittedAddresses[`${field}_place`];
-          if(submittedAddresses[field])locationInputs.push(submittedAddresses[field]);
-        }
+        const changed=submittedAddresses[field] !== moveBaseline.current[field];
+        if(changed){changes[field]=submittedAddresses[field];changes[`${field}_place`]=submittedAddresses[`${field}_place`];}
+        const asked=pickAddresses && !!data?.unpicked?.includes(field);
+        if(!asked && (!changed || !submittedAddresses[field]))continue;
+        if(picked.includes(field))locationInputs.push(submittedAddresses[field]);
+        else notPicked[field]='Select the address from the suggestions.';
       }
-      if(!Object.keys(changes).length){setEditingMove(false);return;}
+      if(Object.keys(notPicked).length){setMoveErrors(notPicked);return;}
+      if(!Object.keys(changes).length && !locationInputs.length){setEditingMove(false);return;}
       const locations=await Promise.all(locationInputs.map(address=>browserPricingLocation(data?.google_maps_browser_key || '',address).catch(()=>null)));
+      if(locations.some(location=>!location)){setMoveErrors({form:'We could not confirm an address. Please select it from the suggestions again.'});return;}
       const result=await call('/details', { ...changes, ...(locations.some(Boolean)?{pricing_locations:locations.filter(location=>location!==null)}:{}) });
       // The reply is the move and its pricing; the rest of the page (inventory, media, history) is unchanged.
       setData(previous => ({...(previous || emptyDetails()), ...result}));
@@ -1449,10 +1464,13 @@ export default function CustomerMovePage() {
                       <input type="date" value={moveDraft.pickup_window_end} min={moveDraft.move_date || undefined} disabled={!moveDraft.move_date} aria-invalid={!!moveErrors.pickup_window_end} aria-describedby={moveErrors.pickup_window_end ? 'move-pickup_window_end-error' : undefined} onChange={e=>{clearMoveError('pickup_window_end');const value=e.target.value;setMoveDraft(prev=>({...prev,pickup_window_end:value}));}} />
                       {moveErrors.pickup_window_end && <small id="move-pickup_window_end-error" className="cm-field-error" role="alert">{moveErrors.pickup_window_end}</small>}
                     </label>
-                    <CustomerAddressInput label="Pickup address" error={moveErrors.pickup} apiKey={data.google_maps_browser_key || ''} initialValue={data.pickup || ''} disabled={busy}
-                      onChange={(text, place) => { clearMoveError('pickup'); addressDraft.current = { ...addressDraft.current, pickup: text, pickup_place: place }; }} />
-                    <CustomerAddressInput label="Delivery address" error={moveErrors.delivery} apiKey={data.google_maps_browser_key || ''} initialValue={data.delivery || ''} disabled={busy}
-                      onChange={(text, place) => { clearMoveError('delivery'); addressDraft.current = { ...addressDraft.current, delivery: text, delivery_place: place }; }} />
+                    {pickAddresses && <p role="status">Please select your addresses from the suggestions so we can price your move.</p>}
+                    <CustomerAddressInput label="Pickup address" error={moveErrors.pickup} apiKey={data.google_maps_browser_key || ''} initialValue={data.pickup || ''} disabled={busy} prompt={promptField === 'pickup'}
+                      onSelect={() => setPicked(previous => [...previous, 'pickup'])}
+                      onChange={(text, place) => { clearMoveError('pickup'); setPicked(previous => previous.filter(field => field !== 'pickup')); addressDraft.current = { ...addressDraft.current, pickup: text, pickup_place: place }; }} />
+                    <CustomerAddressInput label="Delivery address" error={moveErrors.delivery} apiKey={data.google_maps_browser_key || ''} initialValue={data.delivery || ''} disabled={busy} prompt={promptField === 'delivery'}
+                      onSelect={() => setPicked(previous => [...previous, 'delivery'])}
+                      onChange={(text, place) => { clearMoveError('delivery'); setPicked(previous => previous.filter(field => field !== 'delivery')); addressDraft.current = { ...addressDraft.current, delivery: text, delivery_place: place }; }} />
                     {data.stops.length > 0 && (
                       <ol aria-label="Saved additional stops">
                         {data.stops.map((stop, index) => (
@@ -1483,7 +1501,7 @@ export default function CustomerMovePage() {
                     <div className="cm-route-actions">
                       {moveErrors.form && <p className="cm-field-error" role="alert">{moveErrors.form}</p>}
                       <button type="submit" className="slds-button cm-save-btn" disabled={busy}>Save changes</button>
-                      <button type="button" className="slds-button cm-cancel-btn" disabled={busy} onClick={()=>setEditingMove(false)}>Cancel</button>
+                      {!pickAddresses && <button type="button" className="slds-button cm-cancel-btn" disabled={busy} onClick={()=>setEditingMove(false)}>Cancel</button>}
                     </div>
                   </form>
                 )}
@@ -1616,7 +1634,7 @@ export default function CustomerMovePage() {
               </dialog>
             </div>
 
-            <div className="cm-estimate cm-estimate-full">
+            {pickAddresses ? <div className="cm-estimate cm-estimate-full"><span className="cm-estimate-eyebrow">Your estimate</span><p>Select your pickup and delivery addresses above to see your estimate.</p></div> : <div className="cm-estimate cm-estimate-full">
               {sectionNotice('volume', 'volume')}
               <div className="cm-estimate-top">
                 <div className="cm-estimate-main-info" ref={estimateResult} aria-live="polite">
@@ -1821,7 +1839,7 @@ export default function CustomerMovePage() {
               <ReportHistory signatureStatus={data.signature_status} requiresResign={data.signature_status === 'changed'} reports={data.report_history || []} onSelect={selectReport} disabled={busy || calculatingPrice || answersSaving || reportState === 'running' || readOnly} fetchSignedPdf={fetchSignedPdf} fetchBillOfLadingPdf={fetchBillOfLadingPdf} />
               {!showQuestions && answersSaving && <p role="status">Saving your answers in the background...</p>}
               {!showQuestions && (packingError || termsError) && <p role="alert">{packingError || termsError} <button type="button" className="cm-secondary-btn" onClick={() => setShowQuestions(true)}>Review answers</button></p>}
-            </div>
+            </div>}
 
             {<ManualInventoryModal onTotals={setInventorySummary} readOnly={readOnly} visible={showInventoryList} reload={inventoryReload} key={`${accessId}:${data.spark?.id || 'draft'}:${inventoryVersion}`} loadInventory={() => call('/inventory/editor')} packing={data.packing_package ? { full: data.packing_package.selection.mode === 'full' } : undefined} itemPacking={readOnly ? undefined : itemPacking} imageEndpoint={`${base}/question-images`} linkKey={key} session={session} draftKey={`cm_inventory_${accessId}_${data.spark?.id||'draft'}`} searchCatalog={(text, ids = []) => call('/inventory-catalog/search?' + new URLSearchParams([['q', text], ...ids.map(id => ['ids', id])]).toString())} downloadPdf={async body => {
               const response = await fetch(base + '/inventory.pdf', {

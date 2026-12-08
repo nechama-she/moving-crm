@@ -249,7 +249,7 @@ def _match_job_move_type(
         .all()
     )
     for route in routes:
-        if local_route_matches(pickup_address, delivery_address, route.pickup, route.delivery):
+        if local_route_matches((pickup_state, pickup_zip), (delivery_state, delivery_zip), route.pickup, route.delivery):
             return "Local", matched_plan
 
     if pickup_state and delivery_state:

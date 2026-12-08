@@ -2,7 +2,7 @@
 from decimal import Decimal, ROUND_HALF_UP, ROUND_CEILING
 import re
 from pydantic import BaseModel, Field, field_validator, model_validator
-from zip_state import STATE_CODES, STATE_NAMES, delivery_location
+from zip_state import STATE_CODES, STATE_NAMES
 
 
 def parse_local_route_region(value: str) -> tuple[str, str | None, str | None]:
@@ -21,15 +21,6 @@ def parse_local_route_region(value: str) -> tuple[str, str | None, str | None]:
     if start_zip > end_zip:
         raise ValueError("ZIP range must be ascending")
     return match[1], start_zip, end_zip
-
-
-def extract_state_zip(address: str | None) -> tuple[str, str]:
-    raw = (address or "").strip()
-    if re.fullmatch(r"[A-Za-z]{2}", raw):
-        state = raw.upper()
-        if state in STATE_CODES:
-            return state, ""
-    return delivery_location(raw)
 
 
 def match_region_from_address(
@@ -90,10 +81,11 @@ def match_region_from_address(
     return next((option for option in state_options if not re.search(r'\d', option)), "")
 
 
-def local_route_matches(pickup_address: str | None, delivery_address: str | None, pickup_rule: str, delivery_rule: str) -> bool:
-    pickup_state, pickup_zip = extract_state_zip(pickup_address)
-    delivery_state, delivery_zip = extract_state_zip(delivery_address)
-    if not pickup_state or not delivery_state:
+def local_route_matches(pickup: tuple[str, str], delivery: tuple[str, str], pickup_rule: str, delivery_rule: str) -> bool:
+    """pickup and delivery are (state, ZIP) as the pricing address reader gives them. With no ZIP (a whole state was
+    picked), the move cannot be known to be local, so it is not."""
+    (pickup_state, pickup_zip), (delivery_state, delivery_zip) = pickup, delivery
+    if not pickup_state or not delivery_state or not pickup_zip or not delivery_zip:
         return False
 
     # No fallbacks: explicit state/ZIP rule match only.
@@ -104,15 +96,11 @@ def local_route_matches(pickup_address: str | None, delivery_address: str | None
         return False
 
     if pickup_start_zip and pickup_end_zip:
-        if not pickup_zip:
-            return False
         pickup_digits = re.sub(r"\D", "", pickup_zip)[:5]
         if len(pickup_digits) != 5 or not (pickup_start_zip <= pickup_digits <= pickup_end_zip):
             return False
 
     if delivery_start_zip and delivery_end_zip:
-        if not delivery_zip:
-            return False
         delivery_digits = re.sub(r"\D", "", delivery_zip)[:5]
         if len(delivery_digits) != 5 or not (delivery_start_zip <= delivery_digits <= delivery_end_zip):
             return False

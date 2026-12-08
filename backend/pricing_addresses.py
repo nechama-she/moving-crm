@@ -42,3 +42,14 @@ def pricing_location(value: str | None) -> tuple[str, str]:
 @with_job_locations
 def job_location(lead, job, db, address):
     return pricing_location(address)
+
+
+def unpicked_addresses(job, db):
+    """Which of pickup and delivery has no location picked from Google's suggestions, while the estimate is unsigned:
+    the customer page asks the customer to pick them before it shows a price."""
+    from models import EstimateSignature
+    if db.query(EstimateSignature.id).filter(EstimateSignature.job_id == job.id, EstimateSignature.signed_at.isnot(None)).first():
+        return []
+    saved = {row['address'].strip().lower() for row in json.loads(job.customer_packing_package or '{}').get('pricing_locations', [])}
+    return [field for field, address in (('pickup', job.pickup_zip), ('delivery', job.delivery_zip))
+            if (address or '').strip().lower() not in saved]

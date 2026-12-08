@@ -2,9 +2,11 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { browserSuggestions, type AddressSuggestion, type SelectedAddress } from './googlePlaces';
 import './CustomerAddressInput.css';
 
-export default function CustomerAddressInput({label, apiKey, initialValue, disabled, error, onChange, onSelect}: {
+export default function CustomerAddressInput({label, apiKey, initialValue, disabled, error, prompt, onChange, onSelect}: {
   label: string; apiKey: string; initialValue: string; disabled: boolean;
   error?: string;
+  // Asks for a pick: the input takes focus and shows Google's suggestions for the text in it.
+  prompt?: boolean;
   onSelect?: (address:string)=>void;
   onChange: (text: string, place: SelectedAddress | null) => void;
 }) {
@@ -15,7 +17,9 @@ export default function CustomerAddressInput({label, apiKey, initialValue, disab
   const [items,setItems] = useState<AddressSuggestion[]>([]);
   const [active,setActive] = useState(-1);
   const version = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
   useEffect(() => () => { version.current++;  }, []);
+  useEffect(() => { if (prompt) { input.current?.focus(); setQuery(input.current?.value || ''); } }, [prompt]);
   useEffect(() => {
     if (!focused || disabled || query.trim().length < 3) { setItems([]); return; }
     const controller = new AbortController();
@@ -37,7 +41,7 @@ export default function CustomerAddressInput({label, apiKey, initialValue, disab
   return <div className="cm-address-input">
     <label htmlFor={id}>{label}</label>
     <div className="cm-address-control">
-    <input id={id} role="combobox" aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} aria-autocomplete="list" aria-expanded={expanded} aria-controls={`${id}-options`}
+    <input ref={input} id={id} role="combobox" aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} aria-autocomplete="list" aria-expanded={expanded} aria-controls={`${id}-options`}
       aria-activedescendant={expanded && active >= 0 ? `${id}-${active}` : undefined}
       value={text} maxLength={200} autoComplete="off" placeholder="Street address or city, state"
       onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)}
