@@ -78,7 +78,8 @@ def test_ambiguous_branch_id_rejected(db):
 def update_route():
     source = Path(__file__).resolve().parents[2] / 'backend/routes/leads.py'
     tree = ast.parse(source.read_text(encoding='utf-8'))
-    node = next(n for n in tree.body if getattr(n, 'name', '') == '_apply_lead_update')
+    # The real update function and the real visibility rule it uses.
+    nodes = [n for n in tree.body if getattr(n, 'name', '') in {'_apply_lead_update', '_company_or_calendar_leads', '_drop_booked_dates_unless_booked'}]
     # Exercise the real update function with SQL; isolate unrelated outbound services.
     scope = dict(globals(), LeadUpdate=object,
                  logger=logging.getLogger('test'),
@@ -87,8 +88,11 @@ def update_route():
                  _get_or_create_primary_lead_job=lambda lead, db: db.get(LeadJob, 'job'),
                  _next_lead_job_order=lambda lead_id, db: (db.query(func.max(LeadJob.job_order)).filter(LeadJob.lead_id == lead_id).scalar() or 0) + 1,
                  _read_job_route=lambda db, job: ('', [], ''),
-                 _sync_smartmoving_job_details=lambda lead, db: None)
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), scope)
+                 _sync_smartmoving_job_details=lambda lead, db: None,
+                 DISPATCH_STATUSES={'booked', 'scheduled', 'completed'},
+                 is_booked=__import__('price_validity').is_booked,
+                 publish_realtime_event=lambda *args, **kwargs: None)
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), scope)
     fields = next(n for n in tree.body if getattr(n, 'name', '') == 'LeadUpdate')
     defaults = {n.target.id: None for n in fields.body if isinstance(n, ast.AnnAssign)}
     return scope['_apply_lead_update'], defaults

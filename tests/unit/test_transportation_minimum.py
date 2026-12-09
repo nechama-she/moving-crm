@@ -16,13 +16,24 @@ def pricing():
              if isinstance(node, ast.FunctionDef) and node.name in names]
     for node in nodes:
         node.decorator_list = []
-        node.args.defaults = []
+        # Keep plain constant defaults (like customer_price=False); drop ones naming things this scope lacks.
+        if not all(isinstance(default, ast.Constant) for default in node.args.defaults):
+            node.args.defaults = []
         node.returns = None
         for arg in node.args.args:
             arg.annotation = None
     scope = {"Decimal": Decimal, "math": math, "re": re,
              "_parsed_move_date": lambda *args: None,
-             "_packing_service_charges": lambda *args: [], "_bulky_item_charges": lambda *args: []}
+             "_packing_service_charges": lambda *args: [], "_bulky_item_charges": lambda *args: [],
+             # The book's optional cards and fees are not set up here: only transportation is priced.
+             "pending_line": __import__("charge_errors").pending_line, "_rule_charges": lambda *args: [],
+             "plan_storage_card": lambda plan: None, "plan_shuttle_card": lambda plan: None,
+             "plan_elevator_card": lambda plan: None, "plan_long_carry_card": lambda plan: None,
+             "plan_stairs_card": lambda plan: None, "delivery_fee": lambda *args, **kwargs: None,
+             "origin_fee": lambda *args, **kwargs: None, "delivery_location": lambda address: ("", ""),
+             "storage_quote": __import__("storage_pricing").storage_quote, "shuttle_option": __import__("shuttle").shuttle_option,
+             "elevator_quote": __import__("elevator_pricing").elevator_quote, "stairs_quote": __import__("stairs_pricing").stairs_quote,
+             "long_carry_quote": __import__("long_carry_pricing").long_carry_quote}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), scope)
     return scope
 
@@ -47,7 +58,7 @@ def rate(low, high, price="4.25", minimum="1692.80"):
     (285, 1692.80), (286, 1692.80), (500, 2125), (800, 3400), (801, 3204)])
 def test_calculator_and_quote_share_minimum_rule(pricing, volume, expected):
     plan = SimpleNamespace(rates=[rate(801, None, "4"), rate(286, 800)],
-                           fuel_percent=Decimal(13), admin_fee=None, services=[], rules=[])
+                           fuel_percent=Decimal(13), admin_fee=None, services=[], bulky_items=[], rules=[])
     body = SimpleNamespace(destination=" ny ", cubic_feet=volume, move_date=None,
                            quantities={}, bulky_items=[], selected_charges={}, manual_amounts={})
     result = pricing["compute_plan_calculation"](plan, body)
@@ -74,7 +85,7 @@ def test_below_band_requires_configured_minimum(pricing):
 def test_extra_services_use_destination_band_minimum(pricing, floor, volume, expected):
     other = rate(900, None)
     other.destination = "FL"
-    plan = SimpleNamespace(rates=[other, rate(floor, 800)], fuel_percent=None, admin_fee=None, services=[], rules=[])
+    plan = SimpleNamespace(rates=[other, rate(floor, 800)], fuel_percent=None, admin_fee=None, services=[SimpleNamespace(id="services", name="Services")], bulky_items=[], rules=[])
     charges = [
         {"id": kind, "name": kind, "description": "", "calculation_type": kind,
          "rate": 2, "default_selected": True, "applies": True, "automatic": False}
@@ -83,7 +94,11 @@ def test_extra_services_use_destination_band_minimum(pricing, floor, volume, exp
     pricing["_packing_service_charges"] = lambda *args: charges
     body = SimpleNamespace(destination="NY", cubic_feet=volume, move_date=None,
                            quantities={"per_cf_month": 2, "per_unit": 3}, bulky_items=[],
-                           selected_charges={}, manual_amounts={})
+                           selected_charges={}, manual_amounts={},
+                           # The rest of the calculator's input, left empty as a blank form sends it.
+                           pickup_address="", delivery_address="", available_date="", shuttle_access=None,
+                           pickup_elevator=None, delivery_elevator=None, pickup_carry_feet=None,
+                           delivery_carry_feet=None, pickup_flights=None, delivery_flights=None)
     result = pricing["compute_plan_calculation"](plan, body)
     amounts = {charge["id"]: charge["amount"] for charge in result["charges"]}
     assert amounts == {"per_cf": expected * 2, "per_cf_month": expected * 4, "fixed": 2, "per_unit": 6}

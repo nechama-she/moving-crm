@@ -4,17 +4,23 @@ import os
 import sys
 from unittest.mock import MagicMock, patch
 
-sys.modules["database"] = MagicMock()
-sys.modules["libs.smartmoving"] = MagicMock()
-sys.modules["libs.aircall"] = MagicMock()
-sys.modules["gspread"] = MagicMock()
-sys.modules["google"] = MagicMock()
-sys.modules["google.oauth2"] = MagicMock()
-sys.modules["google.oauth2.service_account"] = MagicMock()
+_STUBS = {name: MagicMock() for name in ('database', 'libs.smartmoving', 'libs.aircall', 'gspread', 'google', 'google.oauth2', 'google.oauth2.service_account')}
+_REAL = {name: sys.modules.get(name) for name in _STUBS}
+_PATH = list(sys.path)
+sys.modules.update(_STUBS)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "lead-followup"))
 
 import services.day3_export as mod
+
+# The real modules go back at once, so later test files never see these fakes; the conftest installs
+# the same fakes again while this file's tests run.
+for _name, _module in _REAL.items():
+    if _module is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _module
+sys.path[:] = _PATH
 
 
 class TestBuildRow:

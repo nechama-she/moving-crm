@@ -14,6 +14,14 @@ sys.modules.setdefault("auth", mock_auth)
 from routes import chats
 
 
+class FakeLead(SimpleNamespace):
+    """A lead row: hashable by identity, as SQLAlchemy rows are."""
+    __hash__ = object.__hash__
+
+    def __init__(self, **fields):
+        super().__init__(**{"contacts": [], **fields})  # Extra phones and emails: none unless given.
+
+
 class FakeQuery:
     def __init__(self, rows):
         self.rows = rows
@@ -89,7 +97,7 @@ def test_cursor_preserves_dynamodb_number_types():
 def test_reads_more_pages_until_unique_conversation_limit(monkeypatch):
     company = SimpleNamespace(name="Moving Co", aircall_number_id="company-number-1")
     leads = [
-        SimpleNamespace(
+        FakeLead(
             id=f"lead-{number}", company_id="company-1", assigned_to=None,
             full_name=f"Client {number}", phone="", facebook_user_id=f"meta-{number}",
             company=company, assignee=None, created_at=datetime(2026, 1, number),
@@ -120,7 +128,7 @@ def test_reads_more_pages_until_unique_conversation_limit(monkeypatch):
 def test_returns_all_conversations_from_final_full_batch(monkeypatch):
     company = SimpleNamespace(name="Moving Co")
     lead_rows = [
-        SimpleNamespace(
+        FakeLead(
             id=f"lead-{number}", company_id="company-1", assigned_to=None,
             full_name=f"Client {number}", phone="", facebook_user_id=f"meta-{number}",
             company=company, assignee=None, created_at=datetime(2026, 1, 1),
@@ -148,7 +156,7 @@ def test_returns_all_conversations_from_final_full_batch(monkeypatch):
 
 def test_keeps_meta_and_sms_sources_separate(monkeypatch):
     company = SimpleNamespace(name="Moving Co")
-    lead = SimpleNamespace(
+    lead = FakeLead(
         id="lead-1",
         company_id="company-1",
         assigned_to="rep-1",
@@ -208,7 +216,7 @@ def test_keeps_meta_and_sms_sources_separate(monkeypatch):
 
 
 def test_unmatched_sms_is_returned_without_a_lead_link(monkeypatch):
-    lead = SimpleNamespace(
+    lead = FakeLead(
         id="lead-sean", company_id="company-1", assigned_to="sean",
         full_name="Shared Client", phone="18046374931", facebook_user_id="",
         company=SimpleNamespace(name="Moving Co", aircall_number_id="company-number"),

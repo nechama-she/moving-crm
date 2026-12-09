@@ -2,6 +2,7 @@
 import ast
 import json
 import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -11,6 +12,10 @@ from botocore.exceptions import ClientError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+BACKEND = Path(__file__).resolve().parents[2] / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
 
 @pytest.fixture
 def setup(monkeypatch):
@@ -18,7 +23,7 @@ def setup(monkeypatch):
     monkeypatch.setenv("SSM_PREFIX", "/test/")
     source = Path(__file__).resolve().parents[2] / "backend/routes/liveswitch.py"
     tree = ast.parse(source.read_text(encoding="utf-8").split("# Lead conversation endpoints")[0])
-    tree.body = [node for node in tree.body if not (isinstance(node, ast.ImportFrom) and node.module in {"auth", "config", "models"})]
+    tree.body = [node for node in tree.body if not (isinstance(node, ast.ImportFrom) and node.module in {"auth", "config", "models", "spark_processing", "spark_history", "inventory_edits", "estimate_signature_history"})]
     admin = lambda: SimpleNamespace(id="admin-1")
     config = {"client_id": "client", "client_secret": "secret", "redirect_uri": "https://crm.example/api/liveswitch/oauth/callback"}
     store = {"/test/LIVESWITCH_OAUTH_CONFIG": json.dumps(config)}
@@ -130,7 +135,7 @@ def test_fetch_and_extract_spark_report(monkeypatch):
     functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                  and node.name in {"_safe_float", "fetch_and_extract_spark_report"}]
     scope = {"httpx": MagicMock(), "re": re}
-    exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"), scope)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=functions, type_ignores=[])), str(source), "exec"), scope)
     fetch_func = scope["fetch_and_extract_spark_report"]
 
     sample_data = {

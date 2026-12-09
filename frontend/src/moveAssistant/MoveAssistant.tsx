@@ -11,8 +11,8 @@ type Props = {
   move: AssistantMove;
   steps: AssistantStep[];
   headers: Record<string, string>;
-  // A screen of the page is open (inventory, questions, estimate, Bill of Lading): the window steps aside,
-  // and comes back when the screen closes if it was open.
+  // A screen of the page is open (inventory, questions, estimate, Bill of Lading), or the page asks for the addresses
+  // first: the window steps aside, and comes back when that ends if it was open.
   hidden: boolean;
   onScreen: (screen: PageScreen) => void;
   onBotAction: (action: BotAction) => void;

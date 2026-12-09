@@ -358,3 +358,5 @@
 /* Rep pages: the job's price sheet, opened in the CRM. */
 .cm-price-sheet{margin:0 0 12px;color:var(--cm-text-muted);font-size:13px}
 .cm-price-sheet a{color:var(--cm-primary);font-weight:600}
+/* The prompt to pick the move's addresses from the suggestions before it is priced. */
+.customer-move .cm-pick-addresses{color:#a12622;font-weight:600;border:2px solid #a12622;background:#fdf1f0;border-radius:6px;padding:10px 12px;margin:0}

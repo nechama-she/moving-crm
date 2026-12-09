@@ -2,6 +2,9 @@
 .cm-address-input > label { display: block; margin-bottom: 6px; }
 .cm-address-input input { width: 100%; box-sizing: border-box; font: inherit; border: 1px solid #dbc7c2; border-radius: 6px; padding: 12px; }
 .cm-address-control { position: relative; min-width: 0; }
+/* An address the customer still has to pick from the suggestions. */
+.cm-address-input.is-needs-pick > label { color: #a12622; font-weight: 600; }
+.cm-address-input.is-needs-pick input { border: 2px solid #a12622; background: #fdf1f0; }
 .cm-address-results { position: absolute; top: 100%; left: 0; right: 0; z-index: 50; box-sizing: border-box; text-align: left; background: white; border: 1px solid #dbc7c2; border-radius: 6px; box-shadow: 0 4px 12px #0001; margin-top: 4px; overflow: hidden; }
 .cm-address-results ul { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow-y: auto; }
 .cm-address-results li { display: block; margin: 0; border-left: 0; line-height: 1.5; padding: 12px; cursor: pointer; border-bottom: 1px solid #eee; overflow-wrap: anywhere; }

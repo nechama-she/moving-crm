@@ -37,14 +37,17 @@ def test_new_row_has_no_existing_match():
     assert prepare_row_updates([], [Row(id=None,title='New',description='New')], ('title',), ('description',))[0][0] is None
 
 
-def test_local_settings_update_never_touches_company_routes():
+def test_local_settings_update_never_touches_company_routes(monkeypatch):
+    import pricing_books
+    # Which version of the book a save goes into is pricing_books' own test; here the plan is the current one.
+    monkeypatch.setattr(pricing_books, 'book_to_edit', lambda db, plan, response: plan)
     source = BACKEND / 'routes/local_pricing.py'
     node = next(n for n in ast.parse(source.read_text()).body if getattr(n,'name','') == 'save_settings')
     node.decorator_list = []
     plan = Row(id='plan', company_id='company')
     scope = dict(LocalSettingsPayload=LocalSettings, User=models.User, Session=Session,
                  Depends=Depends, require_admin=lambda:None, get_db=lambda:None,
-                 _plan_and_company=lambda *args:plan, LocalSettings=LocalSettings, AppSetting=models.AppSetting,
+                 Response=object, _plan_or_404=lambda *args:plan, LocalSettings=LocalSettings, AppSetting=models.AppSetting,
                  load_routes=lambda company_id,db:db.query(models.LocalPricingRoute).filter_by(company_id=company_id).all())
     exec(compile(ast.Module(body=[node],type_ignores=[]),str(source),'exec'),scope)
     engine = create_engine('sqlite://')

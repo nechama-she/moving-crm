@@ -72,11 +72,12 @@ def test_saved_book_automatically_prices_matching_delivery_only():
             config = ShuttleCard(enabled=True,rate='1.50',access_distance_ft=450,
                                  areas=[ShuttleArea(state='NY',zip_codes=['111XX-12XXX','13544'])])
             plan = models.PricingPlan(id='plan',source_key='plan',company_id='company',company_name='Test',name='East',source_file='',source_sheet='',pickup_rows=[models.PricingPickupArea(state='MD')],active=True)
-            plan.services = [models.PricingService(name='Delivery shuttle',rate_text='',comments=SHUTTLE_PREFIX+config.model_dump_json())]
+            from shuttle import save_shuttle_card
+            save_shuttle_card(plan, config)  # Saved in pricing_shuttle and its areas.
             plan.rates = [models.PricingRate(destination='NY',band_label='286+',cubic_feet_min=286,rate=5,minimum_price=1500)]
             db.add_all([lead,job,plan]);db.commit();db.expire_all()
             # API validation and DB storage use the same config; no separate table needed.
-            api.ServiceInput(name='Delivery shuttle',comments=plan.services[0].comments)
+            api.ServiceInput(name='Delivery shuttle',comments=SHUTTLE_PREFIX+config.model_dump_json())
             invalid = config.model_dump(mode='json');invalid['areas'][0]['zip_codes']=['99999-10000']
             with pytest.raises(ValueError):
                 api.ServiceInput(name='Delivery shuttle',comments=SHUTTLE_PREFIX+json.dumps(invalid))
@@ -90,7 +91,8 @@ def test_saved_book_automatically_prices_matching_delivery_only():
             job.delivery_zip='13000'
             assert api.calculate_and_save_lead_job_price(lead,job,db) == 1500
             db.commit()
-            assert db.query(models.LeadJobCharge).filter_by(job_id=job.id,name='Delivery shuttle').count() == 0
+            # Repricing keeps the line at $0 so it keeps its identity (charge_updates).
+            assert db.query(models.LeadJobCharge).filter_by(job_id=job.id,name='Delivery shuttle').one().total_cost == 0
             assert api.customer_shuttle(lead,job,db)['answer'] is None
         engine.dispose()
 

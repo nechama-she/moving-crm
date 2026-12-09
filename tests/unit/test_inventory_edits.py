@@ -9,7 +9,11 @@ from sqlalchemy import event
 
 from test_public_moves import portal, manual_catalog
 import models
-from inventory_edits import InventoryEdits, load_inventory_editor, save_inventory_edits
+from inventory_edits import InventoryEdits, load_inventory_editor, save_inventory_edits, fill_inventory, list_rows, replace_report_items
+
+
+def items(db):
+    return db.query(models.InventoryEditItem).order_by(models.InventoryEditItem.sort_order).all()
 
 
 def setup_inventory(fixture, active=True):
@@ -17,12 +21,10 @@ def setup_inventory(fixture, active=True):
     rows = [dict(name='Chair',room='Bedroom',amount=1,cuft=10,unit_cuft=10,weight=70,catalog_item_id='chair'),
             dict(name='Chair',room='Bedroom',amount=1,cuft=10,unit_cuft=10,weight=70,catalog_item_id='chair')]
     rooms = [dict(name='Bedroom',room_type_id='bedroom',items=rows)]
-    details = dict(last_spark_id='report',last_spark_status='completed',spark_inventory_snapshot=rows,manual_rooms=rooms) if active else dict(inventory_draft=dict(rows=rows,rooms=rooms))
+    details = dict(last_spark_id='report',last_spark_status='completed') if active else {}
     saved = models.LeadLiveSwitch(lead_id=lead.id,details=json.dumps(details))
     db.add(saved)
-    if active:
-        for index,row in enumerate(rows):
-            db.add(models.LeadSparkInventoryItem(id=str(uuid4()),job_id=access.job_id,sort_order=index,name='Chair',amount=1,cuft=10))
+    fill_inventory(db.get(models.LeadJob,access.job_id),rows,rooms,'report' if active else None,None,db)
     db.commit()
     editor = load_inventory_editor(access,db)
     return db,lead,access,saved,editor
@@ -49,9 +51,7 @@ def test_set_pieces_keep_group_after_edit_delete_and_pdf_snapshot(manual_catalog
     editor = load_inventory_editor(access, db)
     pieces = [item for item in editor['rooms'][0]['custom_items'] if item.get('set_id') == group]
     assert len(pieces) == 1 and pieces[0]['quantity'] == 3
-    details = json.loads(saved.details)
-    snapshot = details['spark_inventory_snapshot'] if active else details['inventory_draft']['rows']
-    grouped = [row for row in snapshot if row.get('set_id') == group]
+    grouped = [row for row in list_rows(access.job_id, db)[0] if row.get('set_id') == group]
     assert len(grouped) == 1 and grouped[0]['amount'] == 3
     # The download uses the same custom-piece representation, without a second
     # parent row that could add volume a second time.
@@ -63,23 +63,20 @@ def test_set_pieces_keep_group_after_edit_delete_and_pdf_snapshot(manual_catalog
     assert volume == pieces[0]['cuft'] * 3
 
 
-@pytest.mark.parametrize('active', [True, False])
-def test_service_prices_use_configured_rate_quantity_and_default(manual_catalog, active):
+def test_service_prices_use_configured_rate_quantity_and_default(manual_catalog):
     from types import SimpleNamespace
     from item_selectors import ItemSelectorsInput, add_service_charges
     from charge_updates import ChargeUpdates
-    db, lead, access, saved, _ = setup_inventory(manual_catalog, active)
+    db, lead, access, saved, _ = setup_inventory(manual_catalog)
     job = db.get(models.LeadJob, access.job_id)
     config = ItemSelectorsInput(rows=[dict(id='service', item_id='chair', options=['Owner', 'Movers'],
                                          default='Owner', prices=[0, '73.25'])])
     plan = SimpleNamespace(item_selectors=json.dumps(config.model_dump(mode='json')['rows']))
-    details = json.loads(saved.details)
-    rows = details['spark_inventory_snapshot'] if active else details['inventory_draft']['rows']
-    rows[0].update(amount=2, selections={'service': 'Movers'})
-    rows[1].update(amount=3)  # Unselected items use the free default.
+    rows = items(db)
+    rows[0].quantity, rows[0].selections = 2, json.dumps({'service': 'Movers'})
+    rows[1].quantity = 3  # Unselected items use the free default.
 
     def calculate():
-        saved.details = json.dumps(details)
         db.flush()
         updates = ChargeUpdates(db, db.query(models.LeadJobCharge).filter_by(job_id=job.id).all())
         total = add_service_charges(lead, job, updates, plan)
@@ -92,19 +89,19 @@ def test_service_prices_use_configured_rate_quantity_and_default(manual_catalog,
     assert '73.25 per item' in charge.description
     assert calculate() == Decimal('146.50')
     assert db.query(models.LeadJobCharge).filter_by(job_id=job.id).one().id == charge_id
-    rows[0]['amount'] = 4
+    rows[0].quantity = 4
     assert calculate() == Decimal('293.00')
-    rows[0]['selections'] = {'service': {'Owner': 3, 'Movers': 1}}
+    rows[0].selections = json.dumps({'service': {'Owner': 3, 'Movers': 1}})
     assert calculate() == Decimal('73.25')
-    rows[0]['amount'] = 10
-    rows[0]['selections'] = {'service': {'Owner': 3, 'Movers': 7}}
+    rows[0].quantity = 10
+    rows[0].selections = json.dumps({'service': {'Owner': 3, 'Movers': 7}})
     assert calculate() == Decimal('512.75')
-    rows[0]['amount'] = 2
+    rows[0].quantity = 2
     assert calculate() == Decimal('146.50')
-    rows[0]['going'] = False
+    rows[0].going = False
     assert calculate() == 0
     assert db.query(models.LeadJobCharge).filter_by(job_id=job.id).count() == 0
-    rows[0].update(going=True, selections={'service': 'Owner'})
+    rows[0].going, rows[0].selections = True, json.dumps({'service': 'Owner'})
     assert calculate() == 0
     config.rows[0].default = 'Movers'
     plan.item_selectors = json.dumps(config.model_dump(mode='json')['rows'])
@@ -142,9 +139,8 @@ def test_reusable_service_attachments_share_options_and_prices(manual_catalog, m
     assert len(result['rows']) == 1
     assert result['rows'][0]['item_ids'] == ['chair','tv']
     assert inventory_selectors(access, db)['chair'] == inventory_selectors(access, db)['tv']
-    details = json.loads(saved.details)
-    details['spark_inventory_snapshot'][1].update(catalog_item_id='tv', name='TV', amount=2)
-    saved.details = json.dumps(details)
+    tv = items(db)[1]
+    tv.catalog_item_id, tv.quantity = 'tv', 2
     db.flush()
     def total():
         updates = ChargeUpdates(db, db.query(models.LeadJobCharge).filter_by(job_id=job.id).all())
@@ -166,7 +162,7 @@ def test_item_selectors_persist_per_row(manual_catalog, active, monkeypatch):
     import sys
     from types import SimpleNamespace
     from item_selectors import ItemSelectorsInput, save_selectors, selector_setup
-    from manual_inventory import catalog as inventory_catalog
+    from manual_inventory import search_catalog
     db, _, access, saved, editor = setup_inventory(manual_catalog, active)
     plan = models.PricingPlan(id='sheet', company_name='Test', name='Sheet', source_key='sheet')
     other = models.PricingPlan(id='other', company_name='Test', name='Other sheet', source_key='other')
@@ -176,7 +172,7 @@ def test_item_selectors_persist_per_row(manual_catalog, active, monkeypatch):
     monkeypatch.setitem(sys.modules, 'routes.pricing', SimpleNamespace(infer_job_move_type=lambda *args: ('Local', plan)))
     save_selectors(plan, ItemSelectorsInput(rows=[dict(id='service', item_id='chair', label='Service', options=['Owner', 'Movers'])]), db)
     assert selector_setup(other, db)['rows'] == []
-    assert next(row for row in inventory_catalog(db, access)['items'] if row['id'] == 'chair')['selectors'][0]['label'] == 'Service'
+    assert search_catalog(db, access, ids=['chair'])[0]['selectors'][0]['label'] == 'Service'
     editor = load_inventory_editor(access, db)
     first, second = editor['rooms'][0]['custom_items']
     assert first['selectors'][0]['label'] == 'Service'
@@ -188,13 +184,11 @@ def test_item_selectors_persist_per_row(manual_catalog, active, monkeypatch):
     db.commit()
     assert load_inventory_editor(access, db)['rooms'][0]['custom_items'][1]['selections'] == {'service': 'Owner'}
     save_inventory_edits(body(editor, update=[dict(id=first['id'], fields={'selections': {'service': 'Movers'}})]), access, db)
-    # Rebuild from the report/draft snapshot as well as reopening persisted rows.
-    db.get(models.InventoryEditState, access.job_id).source_hash = 'changed'
-    db.commit()
+    # Reopening keeps each row's own choice.
     editor = load_inventory_editor(access, db)
     rows = {row['id']: row for row in editor['rooms'][0]['custom_items']}
     assert rows[first['id']]['selections'] == {'service': 'Movers'}
-    assert rows[second['id']]['selections'] == {}
+    assert rows[second['id']]['selections'] == {'service': 'Owner'}
     plan.item_selectors = json.dumps([dict(id='service', item_id='chair', label='Service', options=['Owner'])])
     db.commit()
     with pytest.raises(HTTPException) as error:
@@ -204,7 +198,7 @@ def test_item_selectors_persist_per_row(manual_catalog, active, monkeypatch):
     save_inventory_edits(body(editor, update=[dict(id=first['id'], fields={'quantity': 2})]), access, db)
     assert json.loads(db.get(models.InventoryEditItem, first['id']).selections) == {'service': 'Movers'}
     monkeypatch.setitem(sys.modules, 'routes.pricing', SimpleNamespace(infer_job_move_type=lambda *args: ('Local', other)))
-    assert all(not row['selectors'] for row in inventory_catalog(db, access)['items'])
+    assert all(not row['selectors'] for row in search_catalog(db, access, 'chair'))
     assert all(not row['selectors'] for row in load_inventory_editor(access, db)['rooms'][0]['custom_items'])
 
 
@@ -229,8 +223,6 @@ def test_id_edit_targets_one_of_identical_items_and_joins_names(manual_catalog,a
     item_updates=[sql for sql in statements if sql.startswith('UPDATE inventory_edit_items')]
     assert len(item_updates)==1 and 'quantity=' in item_updates[0] and 'name=' not in item_updates[0]
     if active:
-        writes=[sql for sql in statements if sql.startswith('UPDATE lead_spark_inventory_items')]
-        assert len(writes)==1 and 'amount=' in writes[0] and 'name=' not in writes[0]
         assert lead.volume==50
     assert save_inventory_edits(request,access,db)==response
     db.get(models.InventoryCatalogItem,'chair').name='Updated chair'
@@ -250,7 +242,6 @@ def test_packing_and_room_rename_are_updates_not_delete_add(manual_catalog):
     assert loaded['rooms'][0]['name']=='Office'
     assert loaded['rooms'][0]['custom_items'][0]['id']==item['id']
     assert db.get(models.InventoryEditItem,item['id']).name is None
-    assert db.get(models.LeadSparkInventoryItem,item['id']) is not None
     assert loaded['revision']==response['revision']
 
 
@@ -276,30 +267,29 @@ def test_add_delete_going_and_custom_override(manual_catalog):
     room=editor['rooms'][0];new_id=str(uuid4())
     save_inventory_edits(body(editor,add=[dict(id=new_id,room_id=room['id'],catalog_item_id='chair',quantity=3)]),access,db)
     assert db.get(models.InventoryEditItem,new_id).name is None
-    assert db.get(models.LeadSparkInventoryItem,new_id).amount==3
+    assert db.get(models.InventoryEditItem,new_id).quantity==3
     current=load_inventory_editor(access,db)
     save_inventory_edits(body(current,update=[dict(id=new_id,fields={'going':False,'name':'My special chair'})]),access,db)
-    assert db.get(models.LeadSparkInventoryItem,new_id) is None
+    assert db.get(models.InventoryEditItem,new_id).going is False
     assert db.get(models.InventoryEditItem,new_id).name=='My special chair'
     current=load_inventory_editor(access,db)
     save_inventory_edits(body(current,update=[dict(id=new_id,fields={'going':True})]),access,db)
-    assert db.get(models.LeadSparkInventoryItem,new_id).name=='My special chair'
+    assert db.get(models.InventoryEditItem,new_id).going is True
     current=load_inventory_editor(access,db)
     save_inventory_edits(body(current,rooms={'delete':[room['id']]}),access,db)
     assert db.query(models.InventoryEditItem).count()==0
-    assert db.query(models.LeadSparkInventoryItem).count()==0
     assert lead.volume==0
     assert load_inventory_editor(access,db)['rooms']==[]
 
 
 def test_external_report_edit_invalidates_editor(manual_catalog):
     db,lead,access,saved,editor=setup_inventory(manual_catalog)
-    details=json.loads(saved.details)
-    details['spark_inventory_snapshot'][0]['amount']=8
-    saved.details=json.dumps(details);db.commit()
+    job=db.get(models.LeadJob,access.job_id)
+    replace_report_items(job,[dict(name='Chair',room='Bedroom',amount=8,unit_cuft=10,catalog_item_id='chair')],'report',None,db)
+    db.commit()
     with pytest.raises(HTTPException) as error: save_inventory_edits(body(editor,delete=[editor['rooms'][0]['custom_items'][0]['id']]),access,db)
-    assert 'snapshot changed outside this editor revision' in error.value.detail
-    assert 'editor revision mismatch' not in error.value.detail
+    assert error.value.status_code==409
+    assert 'editor revision mismatch' in error.value.detail
     db.rollback()
 
 
@@ -331,12 +321,8 @@ def test_fresh_draft_create_reload_and_partial_update(manual_catalog):
     assert loaded['rooms'][0]['id']==room_id
     assert loaded['rooms'][0]['custom_items'][0]['id']==item_id
     save_inventory_edits(body(loaded,update=[dict(id=item_id,fields={'quantity':7})]),access,db)
-    saved=db.get(models.LeadLiveSwitch,lead.id)
-    assert json.loads(saved.details)['inventory_draft']['cuft']==70
-    assert db.query(models.LeadSparkInventoryItem).count()==0
-    from manual_inventory import ManualInventoryInput,build_inventory
-    draft=json.loads(saved.details)['inventory_draft']
-    assert build_inventory(ManualInventoryInput.model_validate(draft['body']),db)[2]==70
+    rows=list_rows(access.job_id,db)[0]
+    assert len(rows)==1 and rows[0]['amount']==7 and rows[0]['cuft']==70
 
 
 def test_foreign_keys_and_duplicate_room_names_remain_distinct(manual_catalog):
@@ -351,11 +337,6 @@ def test_foreign_keys_and_duplicate_room_names_remain_distinct(manual_catalog):
              dict(id=i2,room_id=r2,name='Custom chair',quantity=1,cuft=3)]),access,db)
     loaded=load_inventory_editor(access,db)
     assert {room['id'] for room in loaded['rooms']}=={r1,r2}
-    # Simulate a legacy producer changing snapshot metadata and forcing re-import.
-    saved=db.get(models.LeadLiveSwitch,lead.id)
-    details=json.loads(saved.details);details['inventory_draft']['rows'][0]['weight']=2
-    saved.details=json.dumps(details);db.commit()
-    loaded=load_inventory_editor(access,db)
     assert {room['id'] for room in loaded['rooms']}=={r1,r2}
     assert {item['id'] for room in loaded['rooms'] for item in room['custom_items']}=={i1,i2}
 
@@ -379,7 +360,6 @@ def test_cuft_only_update_preserves_quantity_packing_and_sibling(manual_catalog)
     assert row.unit_cuft==12 and row.quantity==1 and row.going
     assert row.mover_pack is None and row.name is None
     assert db.get(models.InventoryEditItem,b['id']).unit_cuft==10
-    assert db.get(models.LeadSparkInventoryItem,a['id']).cuft==12
     assert lead.volume==22
 
 

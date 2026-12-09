@@ -36,6 +36,23 @@ class SectionSaveTests(unittest.TestCase):
         for key in ['EXTRA_STOPS', 'ELEVATOR', 'LONG_CARRY', 'STAIRS', 'STORAGE', 'ORIGIN_FEE', 'DELIVERY_FEE', 'SHUTTLE', 'PACKING_CARD']:
             self.scope[key + '_PREFIX'] = key + ':'
         self.scope['BULKY_ITEM_MARKER'] = 'BULKY:'
+        # Each section saves its card into its own tables; record what each save receives.
+        self.saved = []
+        card = lambda name: SimpleNamespace(model_validate_json=lambda text: (name, json.loads(text) if text.startswith(('{', '[')) else text))
+        for name in ['ExtraStopsCard', 'ElevatorCard', 'LongCarryCard', 'StairsCard', 'StorageCard', 'ShuttleCard', 'DeliveryFeeCard']:
+            self.scope[name] = card(name)
+        for name in ['save_stops_card', 'save_elevator_card', 'save_long_carry_card', 'save_stairs_card', 'save_storage_card', 'save_shuttle_card']:
+            self.scope[name] = lambda plan, value, name=name: self.saved.append((name, value))
+        self.scope['save_fee_card'] = lambda plan, prefix, value: self.saved.append(('save_fee_card', prefix, value))
+        self.scope['save_bulky_items'] = lambda plan, rows, first: self.saved.append(('save_bulky_items', [row.comments for row in rows]))
+        self.scope['is_bulky_row'] = lambda row: row.comments.startswith('BULKY:')
+        self.plan.bulky_items = []
+        self.packing = None
+        self.scope['plan_packing_card'] = lambda plan: self.packing
+        self.scope['PackingCard'] = SimpleNamespace(
+            model_validate_json=lambda text: SimpleNamespace(**{'partial': None, 'unpacking': None, 'materials': [], **json.loads(text)}),
+            model_construct=lambda **fields: SimpleNamespace(**fields))
+        self.scope['save_packing_card'] = lambda plan, value: setattr(self, 'packing', value)
         exec(compile(ast.Module(body=[future, handler], type_ignores=[]), 'section-handler', 'exec'), self.scope)
         self.db = Mock()
 
@@ -44,17 +61,23 @@ class SectionSaveTests(unittest.TestCase):
         with patch.dict(sys.modules, {'fastapi': SimpleNamespace(HTTPException=HttpError)}):
             self.scope['update_pricing_section']('plan', section, body, None, self.db)
 
-    def test_each_fee_section_preserves_other_services_and_plan_fields(self):
-        prefixes = {'extraStops': 'EXTRA_STOPS:', 'elevator': 'ELEVATOR:', 'longCarry': 'LONG_CARRY:',
-                    'stairs': 'STAIRS:', 'storage': 'STORAGE:', 'originFees': 'ORIGIN_FEE:',
-                    'deliveryFees': 'DELIVERY_FEE:', 'shuttle': 'SHUTTLE:', 'bulkyItems': 'BULKY:'}
+    def test_each_fee_section_saves_only_its_own_card(self):
+        expected = {'extraStops': ('save_stops_card', ('ExtraStopsCard', {'new': 1})), 'elevator': ('save_elevator_card', ('ElevatorCard', {'new': 1})),
+                    'longCarry': ('save_long_carry_card', ('LongCarryCard', {'new': 1})), 'stairs': ('save_stairs_card', ('StairsCard', {'new': 1})),
+                    'storage': ('save_storage_card', ('StorageCard', {'new': 1})), 'shuttle': ('save_shuttle_card', ('ShuttleCard', {'new': 1})),
+                    'originFees': ('save_fee_card', 'ORIGIN_FEE:', ('DeliveryFeeCard', {'new': 1})),
+                    'deliveryFees': ('save_fee_card', 'DELIVERY_FEE:', ('DeliveryFeeCard', {'new': 1})),
+                    'bulkyItems': ('save_bulky_items', ['BULKY:{"new": 1}'])}
+        prefixes = {'extraStops': 'EXTRA_STOPS:', 'elevator': 'ELEVATOR:', 'longCarry': 'LONG_CARRY:', 'stairs': 'STAIRS:', 'storage': 'STORAGE:',
+                    'originFees': 'ORIGIN_FEE:', 'deliveryFees': 'DELIVERY_FEE:', 'shuttle': 'SHUTTLE:', 'bulkyItems': 'BULKY:'}
         for section, prefix in prefixes.items():
             with self.subTest(section=section):
-                changed = Row(id='target', name='Target', comments=prefix+'old', rate_text='10', sort_order=0)
                 untouched = Row(id='other', name='Other', comments='other', rate_text='99', sort_order=1)
-                self.plan.services = [changed, untouched]
-                self.save(section, services=[Row(id='target', name='Target', comments=prefix+'new', rate_text='20')])
-                self.assertEqual(changed.rate_text, '20')
+                self.plan.services = [untouched]
+                self.saved.clear()
+                self.save(section, services=[Row(id='target', name='Target', comments=prefix+'{"new": 1}', rate_text='20')])
+                self.assertEqual(self.saved, [expected[section]])
+                self.assertEqual(self.plan.services, [untouched])
                 self.assertEqual(vars(untouched), dict(id='other', name='Other', comments='other', rate_text='99', sort_order=1))
                 self.assertEqual(self.plan.pickup_rows, ['original'])
                 self.assertEqual(self.plan.fuel_percent, 13)
@@ -86,12 +109,11 @@ class SectionSaveTests(unittest.TestCase):
             self.save('services', services=[], rules=[discount])
 
     def test_materials_and_packing_do_not_overwrite_each_other(self):
-        for section, expected in [('materials', {'full':'2', 'materials':['new']}), ('packing', {'full':'8', 'materials':['old']})]:
+        for section, expected in [('materials', ('2', ['new'])), ('packing', ('8', ['old']))]:
             with self.subTest(section=section):
-                row = Row(id='pack', name='Packing', rate_text='', comments='PACKING_CARD:'+json.dumps({'full':'2','materials':['old']}), sort_order=0)
-                self.plan.services = [row]
+                self.packing = SimpleNamespace(full='2', partial=None, unpacking=None, materials=['old'])
                 self.save(section, services=[Row(id='pack', name='Packing', rate_text='', comments='PACKING_CARD:'+json.dumps({'full':'8','materials':['new']}))])
-                self.assertEqual(json.loads(row.comments.split(':', 1)[1]), expected)
+                self.assertEqual((self.packing.full, self.packing.materials), expected)
 
     def test_rates_leave_services_unchanged(self):
         service = Row(id='service', comments='unchanged')
