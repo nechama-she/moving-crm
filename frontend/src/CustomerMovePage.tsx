@@ -1420,7 +1420,7 @@ export default function CustomerMovePage() {
             <CompanyHeader details={data.company_details} fallbackName={data.company} />
             {assistant && sections.move.ready && (
               <MoveAssistant key={session} config={assistant} audience={repPage ? 'rep' : 'customer'} headers={headers} steps={assistantSteps}
-                hidden={showInventoryList || showQuestions || estimateViewerOpen || billOfLadingOpen} waitToOpen={pickAddresses}
+                hidden={showInventoryList || showQuestions || estimateViewerOpen || billOfLadingOpen || pickAddresses}
                 onScreen={assistantScreen} onBotAction={assistantBotAction} onReplied={() => { if (updatesUnavailable) void refreshDetails(true); }}
                 onSessionEnded={() => expireCustomerSession(session)} onReverify={assistantReverify}
                 move={{

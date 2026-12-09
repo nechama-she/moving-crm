@@ -11,11 +11,9 @@ type Props = {
   move: AssistantMove;
   steps: AssistantStep[];
   headers: Record<string, string>;
-  // A screen of the page is open (inventory, questions, estimate, Bill of Lading): the window steps aside,
-  // and comes back when the screen closes if it was open.
+  // A screen of the page is open (inventory, questions, estimate, Bill of Lading), or the page asks for the addresses
+  // first: the window steps aside, and comes back when that ends if it was open.
   hidden: boolean;
-  // The page asks for something first (the addresses): the window stays closed until then; its button still opens it.
-  waitToOpen?: boolean;
   onScreen: (screen: PageScreen) => void;
   onBotAction: (action: BotAction) => void;
   // After every answer: BoxBot may have saved something. The page's live updates bring BoxBot's saves; without them
@@ -87,7 +85,7 @@ function fitInput(box: HTMLTextAreaElement) {
   box.style.height = `${Math.min(120, box.scrollHeight)}px`;
 }
 
-export default function MoveAssistant({ config, audience, move, steps, headers, hidden, waitToOpen, onScreen, onBotAction, onReplied, onSessionEnded, onReverify }: Props) {
+export default function MoveAssistant({ config, audience, move, steps, headers, hidden, onScreen, onBotAction, onReplied, onSessionEnded, onReverify }: Props) {
   const rep = audience === 'rep';
   // Open when the page was refreshed with the window open; closing it (not a page screen covering it) clears this.
   const openKey = `cm_assistant_open_${move.accessId}`;
@@ -151,10 +149,10 @@ export default function MoveAssistant({ config, audience, move, steps, headers, 
   // and not over one of the page's screens: it then waits until the screen closes. Not on phones (600px and less,
   // as MoveAssistant.css), where it fills the whole screen: there it opens only from its button.
   useEffect(() => {
-    if (open || hidden || waitToOpen || shown.current || window.matchMedia('(max-width: 600px)').matches) return;
+    if (open || hidden || shown.current || window.matchMedia('(max-width: 600px)').matches) return;
     const timer = window.setTimeout(() => setOpen(true), 5000);
     return () => clearTimeout(timer);
-  }, [open, hidden, waitToOpen]);
+  }, [open, hidden]);
 
   useEffect(() => {
     if (!open) return;

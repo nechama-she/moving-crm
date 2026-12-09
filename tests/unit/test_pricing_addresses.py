@@ -111,7 +111,7 @@ def test_unpicked_addresses_lists_text_without_a_google_pick_until_signed():
     import json
     from datetime import datetime, timezone
     from pricing_addresses import unpicked_addresses
-    lead = SimpleNamespace(created_at=datetime(2026, 12, 9, 5, tzinfo=timezone.utc))
+    lead = SimpleNamespace(created_at=datetime(2026, 12, 9, 2, 35, tzinfo=timezone.utc))
     job = SimpleNamespace(id='job-1', pickup_zip='12157 Captiva Court, Reston, VA 20191, USA', delivery_zip='Silver Spring, MD',
                           customer_packing_package=json.dumps({'pricing_locations': [{'address': 'silver spring, md '}]}))
     db = MagicMock()
@@ -121,12 +121,12 @@ def test_unpicked_addresses_lists_text_without_a_google_pick_until_signed():
     assert unpicked_addresses(lead, job, db) == []
 
 
-def test_unpicked_addresses_leaves_leads_created_before_december_9():
+def test_unpicked_addresses_leaves_leads_created_before_december_8_935_pm():
     from datetime import datetime, timezone
     from pricing_addresses import unpicked_addresses
     job = SimpleNamespace(id='job-1', pickup_zip='Ashland, NE', delivery_zip='Gastonia, NC', customer_packing_package=None)
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = None
-    for created in (None, datetime(2026, 12, 9, 4, 59, tzinfo=timezone.utc)):
+    for created in (None, datetime(2026, 12, 9, 2, 34, 59, tzinfo=timezone.utc)):
         assert unpicked_addresses(SimpleNamespace(created_at=created), job, db) == []
-    assert unpicked_addresses(SimpleNamespace(created_at=datetime(2026, 12, 9, 5, tzinfo=timezone.utc)), job, db) == ['pickup', 'delivery']
+    assert unpicked_addresses(SimpleNamespace(created_at=datetime(2026, 12, 9, 2, 35, tzinfo=timezone.utc)), job, db) == ['pickup', 'delivery']

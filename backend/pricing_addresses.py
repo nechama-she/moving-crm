@@ -46,8 +46,8 @@ def job_location(lead, job, db, address):
     return pricing_location(address)
 
 
-# Leads created from this day on are asked; older pages are left as they are (picking again could clear their answers).
-ASK_FROM = datetime(2026, 12, 9, tzinfo=ZoneInfo('America/New_York'))
+# Leads created from this time on are asked; older pages are left as they are (picking again could clear their answers).
+ASK_FROM = datetime(2026, 12, 8, 21, 35, tzinfo=ZoneInfo('America/New_York'))
 
 
 def unpicked_addresses(lead, job, db):
