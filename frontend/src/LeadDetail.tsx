@@ -1874,6 +1874,7 @@ export default function LeadDetail() {
         repPhone={lead.assigned_rep_phone ? String(lead.assigned_rep_phone) : ""}
         companyName={lead.company_name ? String(lead.company_name) : ""}
         emailCount={Number(lead.email_count) || 0}
+        messengerChatEnabled={lead.messenger_chat_enabled !== false}
       />
     ) : (
       <p style={{ color: "#706e6b", fontSize: 13 }}>No conversation available for this lead.</p>

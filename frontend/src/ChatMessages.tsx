@@ -36,6 +36,8 @@ interface Props {
   companyName: string;
   // How many emails the lead has (from the lead), shown on the Email tab before its emails are read.
   emailCount?: number;
+  // The lead's Messenger chat switch (off: meta-webhook does not call the chat for its Messenger messages).
+  messengerChatEnabled?: boolean;
 }
 
 const TABS = [
@@ -48,8 +50,33 @@ const TABS = [
   { key: "customer_page_bot", label: "Customer page bot" },
 ] as const;
 
-export default function ChatMessages({ leadId, userId, userName, phoneNumber, inboxUrl, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0 }: Props) {
+export default function ChatMessages({ leadId, userId, userName, phoneNumber, inboxUrl, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0, messengerChatEnabled = true }: Props) {
   const { token, user } = useAuth();
+  const [chatEnabled, setChatEnabled] = useState(messengerChatEnabled);
+  const [chatSwitchSaving, setChatSwitchSaving] = useState(false);
+  const [chatSwitchError, setChatSwitchError] = useState("");
+  const toggleMessengerChat = async () => {
+    if (chatSwitchSaving) return;
+    const enabled = !chatEnabled;
+    setChatSwitchSaving(true);
+    setChatSwitchError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/leads/${encodeURIComponent(leadId)}/messenger-chat`, {
+        method: "PUT",
+        headers: { ...authHeaders(token), "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      setChatEnabled(enabled);
+    } catch (err: unknown) {
+      setChatSwitchError(err instanceof Error ? err.message : "Could not save");
+    } finally {
+      setChatSwitchSaving(false);
+    }
+  };
   const [connectChannel, setConnectChannel] = useState<"messenger" | "instagram" | null>(null);
   const [connectedUserId, setConnectedUserId] = useState("");
   const [chatLinks, setChatLinks] = useState<{ channel: string; client_identifier: string; company_identifier: string }[]>([]);
@@ -548,11 +575,24 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
       )}
 
       {/* External link bar — sticky above messages */}
-      {activeTab === "messenger" && messengerInboxLinks.length > 0 && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 16, padding: "8px 12px", background: "#e3f2fd", border: "1px solid #e0e0e0", borderTop: "none", fontSize: 13 }}>
+      {activeTab === "messenger" && (
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 16, padding: "8px 12px", background: "#e3f2fd", border: "1px solid #e0e0e0", borderTop: "none", fontSize: 13 }}>
           {messengerInboxLinks.map((url, index) => <a key={url} href={url} target="_blank" rel="noopener noreferrer" style={{ color: "#1976d2", fontWeight: 600 }}>
             Open in Facebook Inbox{messengerInboxLinks.length > 1 ? ` (${index + 1})` : ""} →
           </a>)}
+          {/* The lead's Messenger chat switch: on, each Messenger message from the customer goes to the chat. */}
+          <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
+            {chatSwitchError && <span role="alert" style={{ fontSize: 12, color: "#ba0517" }}>{chatSwitchError}</span>}
+            <button type="button" role="switch" aria-checked={chatEnabled} disabled={chatSwitchSaving}
+              onClick={() => void toggleMessengerChat()}
+              title={chatEnabled ? "Messenger messages go to the chat. Click to turn it off." : "Messenger messages do not go to the chat. Click to turn it on."}
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: 0, border: "none", background: "none", cursor: chatSwitchSaving ? "default" : "pointer", color: "#3e3e3c", fontSize: 13, fontWeight: 600 }}>
+              <span aria-hidden="true" style={{ position: "relative", width: 32, height: 18, borderRadius: 9, background: chatEnabled ? "#1976d2" : "#b0adab", transition: "background 0.15s" }}>
+                <span style={{ position: "absolute", top: 2, left: chatEnabled ? 16 : 2, width: 14, height: 14, borderRadius: "50%", background: "#fff", transition: "left 0.15s" }} />
+              </span>
+              {chatEnabled ? "Chat on" : "Chat off"}
+            </button>
+          </span>
         </div>
       )}
 
