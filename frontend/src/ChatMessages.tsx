@@ -25,7 +25,9 @@ interface Message {
 
 interface Props {
   leadId: string;
+  // The lead's Messenger id (facebook_user_id) and Instagram id (instagram_user_id): the only link to its chats.
   userId: string;
+  instagramUserId?: string;
   userName: string;
   phoneNumber: string;
   inboxUrl: string;
@@ -50,7 +52,7 @@ const TABS = [
   { key: "customer_page_bot", label: "Customer page bot" },
 ] as const;
 
-export default function ChatMessages({ leadId, userId, userName, phoneNumber, inboxUrl, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0, messengerChatEnabled = true }: Props) {
+export default function ChatMessages({ leadId, userId, instagramUserId = "", userName, phoneNumber, inboxUrl, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0, messengerChatEnabled = true }: Props) {
   const { token, user } = useAuth();
   const [chatEnabled, setChatEnabled] = useState(messengerChatEnabled);
   const [chatSwitchSaving, setChatSwitchSaving] = useState(false);
@@ -78,8 +80,9 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
     }
   };
   const [connectChannel, setConnectChannel] = useState<"messenger" | "instagram" | null>(null);
-  const [connectedUserId, setConnectedUserId] = useState("");
-  const [chatLinks, setChatLinks] = useState<{ channel: string; client_identifier: string; company_identifier: string }[]>([]);
+  // The lead's ids, changed by Connect and Disconnect.
+  const [messengerId, setMessengerId] = useState(userId);
+  const [instagramId, setInstagramId] = useState(instagramUserId);
   const [disconnecting, setDisconnecting] = useState(false);
   const [connectionError, setConnectionError] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -143,23 +146,18 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
   useEffect(() => {
     const fetches: Promise<void>[] = [];
 
-    if (userId) {
-      fetches.push(
-        fetch(`${API_BASE}/api/meta/messenger/${encodeURIComponent(userId)}`, { headers: authHeaders(token) })
-          .then((res) => {
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            return res.json();
-          })
-          .then((data) => setMessages((prev) => [...prev, ...(data.messages || [])]))
-      );
-      fetches.push(
-        fetch(`${API_BASE}/api/meta/instagram/${encodeURIComponent(userId)}`, { headers: authHeaders(token) })
-          .then((res) => {
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            return res.json();
-          })
-          .then((data) => setMessages((prev) => [...prev, ...(data.messages || [])]))
-      );
+    // Each of the lead's ids: its Messenger and its Instagram messages (each tab shows its own platform's).
+    for (const metaId of new Set([userId, instagramUserId].filter(Boolean))) {
+      for (const platform of ["messenger", "instagram"]) {
+        fetches.push(
+          fetch(`${API_BASE}/api/meta/${platform}/${encodeURIComponent(metaId)}`, { headers: authHeaders(token) })
+            .then((res) => {
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              return res.json();
+            })
+            .then((data) => setMessages((prev) => [...prev, ...(data.messages || [])]))
+        );
+      }
     }
 
     if (phoneNumber && aircallNumberId) {
@@ -206,36 +204,7 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
     Promise.all(fetches)
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, [leadId, userId, phoneNumber, companyName, companyPhone, repPhone, aircallNumberId, repAircallNumberId, token]);
-
-  useEffect(() => {
-    if (user?.role !== "admin") return;
-    const controller = new AbortController();
-    void (async () => {
-      try {
-        const linksResponse = await fetch(`${API_BASE}/api/communication-associations/lead-meta-links?lead_id=${encodeURIComponent(leadId)}`, { headers: authHeaders(token), signal: controller.signal });
-        if (!linksResponse.ok) throw new Error("Could not load connected chats");
-        const links = await linksResponse.json();
-        if (!controller.signal.aborted) setChatLinks(links.items || []);
-        for (const link of links.items || []) {
-          let cursor = "";
-          const history: Message[] = [];
-          do {
-            const params = new URLSearchParams({ lead_id: leadId, channel: link.channel, client_identifier: link.client_identifier, cursor });
-            const response = await fetch(`${API_BASE}/api/communication-associations/meta-preview?${params}`, { headers: authHeaders(token), signal: controller.signal });
-            if (!response.ok) throw new Error("Could not load connected conversation");
-            const body = await response.json();
-            history.push(...(body.messages || []));
-            cursor = body.next_cursor || "";
-          } while (cursor && !controller.signal.aborted);
-          if (controller.signal.aborted) return;
-          setMessages(previous => [...new Map([...previous, ...history].map(message => [message.message_id, message])).values()]);
-          if (link.channel === "messenger") setConnectedUserId(link.client_identifier);
-        }
-      } catch (reason) { if (!controller.signal.aborted) setConnectionError(reason instanceof Error ? reason.message : "Could not load connected chats"); }
-    })();
-    return () => controller.abort();
-  }, [leadId, token, user?.role]);
+  }, [leadId, userId, instagramUserId, phoneNumber, companyName, companyPhone, repPhone, aircallNumberId, repAircallNumberId, token]);
 
   useEffect(() => {
     if (user?.role !== "admin") return;
@@ -347,18 +316,19 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
     setDownloading(false);
   }
 
-  async function disconnectChat(link: typeof chatLinks[number]) {
+  // Disconnect clears the lead's id for the channel; its messages leave the lead's chat.
+  async function disconnectChat(channel: "messenger" | "instagram") {
+    const clientId = channel === "messenger" ? messengerId : instagramId;
     setDisconnecting(true); setConnectionError("");
     try {
       const response = await fetch(`${API_BASE}/api/communication-associations`, {
         method: "DELETE", headers: { ...authHeaders(token), "Content-Type": "application/json" },
-        body: JSON.stringify({ ...link, lead_id: leadId }),
+        body: JSON.stringify({ channel, client_identifier: clientId, company_identifier: "", lead_id: leadId }),
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.detail || "Could not disconnect chat");
-      setChatLinks(previous => previous.filter(item => !(item.channel === link.channel && item.client_identifier === link.client_identifier && item.company_identifier === link.company_identifier)));
-      setMessages(previous => previous.filter(message => !(message.platform === link.channel && (!message.user_id || message.user_id === link.client_identifier) && (!message.page_id || message.page_id === link.company_identifier))));
-      if (link.channel === "messenger" && connectedUserId === link.client_identifier) setConnectedUserId("");
+      setMessages(previous => previous.filter(message => message.user_id !== clientId));
+      if (channel === "messenger") setMessengerId(""); else setInstagramId("");
     } catch (reason) { setConnectionError(reason instanceof Error ? reason.message : "Could not disconnect chat"); }
     finally { setDisconnecting(false); }
   }
@@ -366,8 +336,7 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
   // Count per platform for badge
   const messengerInboxLinks = [...new Set([
     inboxUrl,
-    ...chatLinks.filter(link => link.channel === "messenger")
-      .map(link => `https://www.facebook.com/latest/${encodeURIComponent(link.client_identifier)}`),
+    messengerId ? `https://www.facebook.com/latest/${encodeURIComponent(messengerId)}` : "",
   ].filter(Boolean))];
 
   const counts: Record<string, number> = {};
@@ -379,12 +348,11 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
 
   // Determine if reply is possible on the active tab
   const canReply =
-    (activeTab === "messenger" && !!(connectedUserId || userId)) ||
+    (activeTab === "messenger" && !!messengerId) ||
     (activeTab === "messages" && !!phoneNumber && !!(smsNumberTab === "company" ? aircallNumberId : repAircallNumberId));
 
-  // Use the page belonging to the manually connected recipient for replies.
-  const messengerPageId = chatLinks.find(link => link.channel === "messenger" && link.client_identifier === connectedUserId)?.company_identifier
-    || messages.find((m) => m.platform === "messenger" && m.page_id)?.page_id || "";
+  // Replies go from the page the lead's Messenger chat is on.
+  const messengerPageId = messages.find((m) => m.platform === "messenger" && m.user_id === messengerId && m.page_id)?.page_id || "";
 
   // A picked template fills the reply box (asking first when it already has text), ready to edit and send.
   const pickTemplate = (text: string) => {
@@ -423,7 +391,7 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
       }
       const endpoint = activeTab === "messages"
         ? `${API_BASE}/api/sms/${encodeURIComponent(phoneNumber)}`
-        : `${API_BASE}/api/meta/messenger/${encodeURIComponent(connectedUserId || userId)}`;
+        : `${API_BASE}/api/meta/messenger/${encodeURIComponent(messengerId)}`;
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { ...authHeaders(token), "Content-Type": "application/json" },
@@ -471,16 +439,21 @@ export default function ChatMessages({ leadId, userId, userName, phoneNumber, in
   return (
     <div>
       {connectChannel && <ConnectChatModal leadId={leadId} channel={connectChannel} token={token} onClose={() => setConnectChannel(null)} onConnected={(client, history, company) => {
-        setChatLinks(previous => [...previous, { channel: connectChannel, client_identifier: client, company_identifier: company }]);
-        setMessages(previous => [...previous.filter(message => message.platform !== connectChannel), ...history.map(message => ({ ...message, text: message.text || "", message_id: message.message_id || `${message.timestamp}`, user_id: client, page_id: company, platform: connectChannel }))]);
-        if (connectChannel === "messenger") setConnectedUserId(client);
+        // The chat's id replaces the lead's id for the channel: the replaced chat's messages leave the lead's chat.
+        const replaced = connectChannel === "messenger" ? messengerId : instagramId;
+        const kept = connectChannel === "messenger" ? instagramId : messengerId;
+        setMessages(previous => [
+          ...previous.filter(message => !(replaced && replaced !== kept && message.user_id === replaced) && message.user_id !== client),
+          ...history.map(message => ({ ...message, text: message.text || "", message_id: message.message_id || `${message.timestamp}`, user_id: client, page_id: company, platform: connectChannel })),
+        ]);
+        if (connectChannel === "messenger") setMessengerId(client); else setInstagramId(client);
         setConnectChannel(null);
       }} />}
       {user?.role === "admin" && (activeTab === "messenger" || activeTab === "instagram") && <div className="crm-chat-connections">
-        {chatLinks.filter(link => link.channel === activeTab).map(link => <div className="crm-chat-connection" key={`${link.channel}:${link.client_identifier}:${link.company_identifier}`}>
-          <span className="crm-chat-connection-label" title={link.client_identifier}>Connected chat {chatLinks.filter(item => item.channel === activeTab).length > 1 ? `...${link.client_identifier.slice(-4)}` : ''}</span>
-          <button type="button" className="slds-button" aria-label={`Disconnect ${activeTab} chat ${link.client_identifier}`} disabled={disconnecting} onClick={() => void disconnectChat(link)}>{disconnecting ? "Disconnecting..." : "Disconnect"}</button>
-        </div>)}
+        {(activeTab === "messenger" ? messengerId : instagramId) && <div className="crm-chat-connection">
+          <span className="crm-chat-connection-label" title={activeTab === "messenger" ? messengerId : instagramId}>Connected chat</span>
+          <button type="button" className="slds-button" aria-label={`Disconnect ${activeTab} chat`} disabled={disconnecting} onClick={() => void disconnectChat(activeTab as "messenger" | "instagram")}>{disconnecting ? "Disconnecting..." : "Disconnect"}</button>
+        </div>}
         <button type="button" className="slds-button slds-button_neutral" disabled={disconnecting} onClick={() => setConnectChannel(activeTab as "messenger" | "instagram")}>Connect {activeTab === "messenger" ? "Messenger" : "Instagram"}</button>
       </div>}
       {connectionError && <p role="alert">{connectionError}</p>}

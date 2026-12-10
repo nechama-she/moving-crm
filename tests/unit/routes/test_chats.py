@@ -17,6 +17,7 @@ from routes import chats
 class FakeLead(SimpleNamespace):
     """A lead row: hashable by identity, as SQLAlchemy rows are."""
     __hash__ = object.__hash__
+    instagram_user_id = None
 
     def __init__(self, **fields):
         super().__init__(**{"contacts": [], **fields})  # Extra phones and emails: none unless given.
@@ -305,6 +306,7 @@ def _website_message(text, timestamp, role="user", **extra):
 class _HashableLead(SimpleNamespace):
     """A lead stand-in the route can de-duplicate like a model instance (it keys leads in a dict)."""
     __hash__ = object.__hash__
+    instagram_user_id = None
 
 
 def test_website_chat_links_the_whole_conversation_to_its_lead(monkeypatch):

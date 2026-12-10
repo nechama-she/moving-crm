@@ -18,7 +18,7 @@ import { useAuth, authHeaders } from "./AuthContext";
 import { getUiMode } from "./aurora/uiMode";
 import AuroraLeadRail from "./aurora/AuroraLeadRail";
 
-const HIDDEN_FIELDS = new Set(["entry_id", "inbox_url", "estimatedTotal", "estimated_total", "payments"]);
+const HIDDEN_FIELDS = new Set(["entry_id", "inbox_url", "estimatedTotal", "estimated_total", "payments", "instagram_user_id"]);
 
 type CompanyOption = {
   id: string;
@@ -1227,6 +1227,7 @@ export default function LeadDetail() {
   const inboxUrl = lead.inbox_url ? String(lead.inbox_url) : "";
   const urlMatch = inboxUrl.match(/\/latest\/(\d+)/);
   const chatUserId = urlMatch ? urlMatch[1] : (lead.user_id ? String(lead.user_id) : "");
+  const instagramUserId = lead.instagram_user_id ? String(lead.instagram_user_id) : "";
   const messengerInboxUrl = inboxUrl || (chatUserId ? `https://www.facebook.com/latest/${chatUserId}` : "");
 
   const allKeys = Object.keys(lead).filter((k) => !HIDDEN_FIELDS.has(k));
@@ -1860,11 +1861,12 @@ export default function LeadDetail() {
     },
   ];
   const conversationPanel = (
-    user?.role === "admin" || chatUserId || lead.phone_number ? (
+    user?.role === "admin" || chatUserId || instagramUserId || lead.phone_number ? (
       <ChatMessages
         key={leadId}
         leadId={leadId!}
         userId={chatUserId}
+        instagramUserId={instagramUserId}
         userName={String(lead.full_name || "Client")}
         phoneNumber={lead.phone_number ? String(lead.phone_number) : ""}
         inboxUrl={messengerInboxUrl}

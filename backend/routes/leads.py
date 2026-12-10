@@ -1571,6 +1571,7 @@ def get_leads(
             # Any id, pasted whole: the lead's, its Facebook id, or one of its jobs' (each indexed).
             | (Lead.id == search.strip())
             | (Lead.facebook_user_id == search.strip())
+            | (Lead.instagram_user_id == search.strip())
             # Standalone (correlate(None)): the visibility filter of dispatch and foremen also reads lead_jobs.
             | Lead.id.in_(db.query(LeadJob.lead_id).filter(LeadJob.id == search.strip()).correlate(None))
         )
@@ -1720,16 +1721,9 @@ def get_lead(lead_id: str, user: User = Depends(get_current_user), db: Session =
     from models import EmailLead
     result['email_count'] = db.query(EmailLead).filter(EmailLead.lead_id == lead.id).count()
     result['messenger_chat_enabled'] = lead.messenger_chat_enabled is not False
-    channels ={row[0] for row in db.query(CommunicationAssociation.channel).filter(
-        CommunicationAssociation.lead_id == lead.id,
-        CommunicationAssociation.client_identifier == lead.facebook_user_id,
-        CommunicationAssociation.channel.in_(['messenger', 'instagram']),
-    ).all()} if lead.facebook_user_id else set()
-    if len(channels) == 1:
-        result['meta_platform'] = 'instagram' if 'instagram' in channels else 'facebook'
-    else:
-        source = (lead.source or '').strip().lower()
-        result['meta_platform'] = 'instagram' if source == 'instagram' else 'facebook' if source in ('facebook', 'messenger') else ''
+    result['instagram_user_id'] = lead.instagram_user_id or ''
+    source = (lead.source or '').strip().lower()
+    result['meta_platform'] = 'instagram' if source == 'instagram' else 'facebook' if source in ('facebook', 'messenger') else ''
     return result
 
 
