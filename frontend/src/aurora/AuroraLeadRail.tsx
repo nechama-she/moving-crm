@@ -17,17 +17,18 @@ const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: "log", label: "Log", icon: "history" },
 ];
 
-export default function AuroraLeadRail({ leadId, status, phone, email, tasksRequested, chat, tasks, log, actions = [] }: {
-  leadId: string; status: string; phone: string; email: string; tasksRequested: boolean;
+export default function AuroraLeadRail({ leadId, status, phone, email, requested, chat, tasks, log, actions = [] }: {
+  // The panel a link asked for (Tasks, or the chat of a new message's notice): it opens on it.
+  leadId: string; status: string; phone: string; email: string; requested?: Tab;
   chat: ReactNode; tasks: ReactNode; log: ReactNode; actions?: LeadSideAction[];
 }) {
-  const [tab, setTab] = useState<Tab>(tasksRequested ? "tasks" : "chat");
-  useEffect(() => { if (tasksRequested) setTab("tasks"); }, [tasksRequested]);
+  const [tab, setTab] = useState<Tab>(requested || "chat");
+  useEffect(() => { if (requested) setTab(requested); }, [requested]);
   const content = { chat, tasks, log }[tab];
   const narrow = useMediaQuery(NARROW);
   const [open, setOpen] = useState(false);
   useEffect(() => { if (!narrow) setOpen(false); }, [narrow]);
-  useEffect(() => { if (tasksRequested && narrow) setOpen(true); }, [tasksRequested, narrow]);
+  useEffect(() => { if (requested && narrow) setOpen(true); }, [requested, narrow]);
   const show = (next: Tab) => { setTab(next); setOpen(true); };
 
   const cards = <>

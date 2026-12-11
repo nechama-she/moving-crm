@@ -53,6 +53,37 @@ def test_broadcast_never_crosses_customer_or_staff_boundaries(sockets, target, e
     assert [c.kwargs['ConnectionId'] for c in client.post_to_connection.call_args_list] == expected
 
 
+@pytest.mark.parametrize('payload,expected', [
+    # A lead's message: only the users named, never a customer or report page.
+    ({'type':'lead_message','user_ids':['rep-1','admin-1']}, ['admin', 'rep']),
+    # Any other staff event: admins only (a row without a role is an admin's).
+    ({'type':'staff_event'}, ['admin', 'old-admin']),
+])
+def test_staff_events_reach_their_users_only(sockets, payload, expected):
+    table, client = sockets
+    expiry = int(time.time())+60
+    table.scan.return_value = {'Items':[
+        {'connection_id':'admin','user_id':'admin-1','role':'admin','expires_at':expiry},
+        {'connection_id':'old-admin','user_id':'admin-2','expires_at':expiry},
+        {'connection_id':'rep','user_id':'rep-1','role':'sales_rep','expires_at':expiry},
+        {'connection_id':'other-rep','user_id':'rep-2','role':'sales_rep','expires_at':expiry},
+        {'connection_id':'customer','user_id':'rep-1','customer_lead_id':'lead-1','expires_at':expiry},
+    ]}
+    realtime_handler.handler({'action':'broadcast','payload':payload}, None)
+    assert [c.kwargs['ConnectionId'] for c in client.post_to_connection.call_args_list] == expected
+    # The users named are not sent to the browsers.
+    assert 'user_ids' not in json.loads(client.post_to_connection.call_args.kwargs['Data'])
+
+
+def test_sales_rep_connects_with_role(sockets):
+    table, _ = sockets
+    token = jwt.encode({'sub':'rep-1', 'role':'sales_rep', 'iss':'moving-crm', 'exp':int(time.time())+60},
+        'testing-secret-at-least-thirty-two-characters', algorithm='HS256')
+    event = {'requestContext':{'routeKey':'$connect','connectionId':'c'}, 'queryStringParameters':{'token':token}}
+    assert realtime_handler.handler(event, None)['statusCode'] == 200
+    assert table.put_item.call_args.kwargs['Item']['role'] == 'sales_rep'
+
+
 @pytest.fixture
 def monitor(monkeypatch):
     state = {'last_spark_id':'report-1','last_spark_status':'queued',

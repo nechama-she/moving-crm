@@ -14,17 +14,18 @@ const OPEN_DELAY = 180;
 const CLOSE_DELAY = 350;
 
 // The drawer tabs need communications access; the action buttons (estimate, files) open their own dialogs.
-export default function LeadSidePanel({ active, onSelect, tasksRequested, showTabs = true, actions = [], children }: {
+export default function LeadSidePanel({ active, onSelect, requested, showTabs = true, actions = [], children }: {
   active: 'conversations' | 'activity' | 'logs'; onSelect: (tab: 'conversations' | 'activity') => void;
-  tasksRequested: boolean; showTabs?: boolean; actions?: LeadSideAction[]; children?: ReactNode;
+  requested: boolean; showTabs?: boolean; actions?: LeadSideAction[]; children?: ReactNode;
 }) {
-  const [open, setOpen] = useState(showTabs && tasksRequested);
-  const [pinned, setPinned] = useState(showTabs && tasksRequested);
+  // A link asked for the panel (its Tasks or its chat): it opens.
+  const [open, setOpen] = useState(showTabs && requested);
+  const [pinned, setPinned] = useState(showTabs && requested);
   const [previewAction, setPreviewAction] = useState<LeadSideAction | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionButtons = useRef<Record<string, HTMLButtonElement | null>>({});
   const cancel = () => { if (timer.current) clearTimeout(timer.current); };
-  useEffect(() => { if (showTabs && tasksRequested) { setOpen(true); setPinned(true); } }, [showTabs, tasksRequested]);
+  useEffect(() => { if (showTabs && requested) { setOpen(true); setPinned(true); } }, [showTabs, requested]);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   function close() { cancel(); setOpen(false); setPinned(false); }
   // Hover previews only where the drawer floats beside the page; on narrow or touch screens it
