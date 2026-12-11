@@ -3,6 +3,8 @@ import ToggleSwitch from "./ToggleSwitch";
 import { useEffect, useState, useRef } from "react";
 import { API_BASE } from "./apiConfig";
 import { useAuth, authHeaders } from "./AuthContext";
+import { useSearchParams } from "react-router-dom";
+import { openLeadChats, useRealtimeUpdates } from "./useRealtimeUpdates";
 import MessageAttachments, { MessageAttachment, attachmentUrl } from "./MessageAttachments";
 
 interface Message {
@@ -100,7 +102,10 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
   const [pageBotError, setPageBotError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [activeTab, setActiveTab] = useState<string>("messenger");
+  // A notice of a new message opens the lead on its chat's tab (?chat=messenger, instagram or messages).
+  const [searchParams] = useSearchParams();
+  const askedTab = TABS.find((tab) => tab.key === searchParams.get("chat"))?.key;
+  const [activeTab, setActiveTab] = useState<string>(askedTab || "messenger");
   // The lead's emails (its company's Gmail): read the first time the Email tab opens.
   const emailsLoaded = useRef("");
   useEffect(() => {
@@ -143,7 +148,24 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
     box.style.height = "auto";
     box.style.height = `${Math.min(box.scrollHeight, 200)}px`;
   }, [replyText, activeTab]);
-  const tabPickedRef = useRef(false);
+  const tabPickedRef = useRef(!!askedTab);
+
+  // Live: each new message of the lead (the customer's, a rep's or the chat's) shows in its tab as it comes, and no
+  // notice is shown for it while this chat box is open.
+  useEffect(() => {
+    openLeadChats.add(leadId);
+    return () => { openLeadChats.delete(leadId); };
+  }, [leadId]);
+  useRealtimeUpdates(token, (event) => {
+    if (event.type !== "lead_message" || event.lead_id !== leadId) return;
+    const message = event.message as Message;
+    const upsert = (list: Message[]) => list.some((m) => m.message_id === message.message_id)
+      ? list.map((m) => m.message_id === message.message_id ? message : m)
+      : [...list, message];
+    if (event.channel !== "sms") setMessages(upsert);
+    else if (String(message.number_id) === aircallNumberId) setCompanySmsMessages(upsert);
+    else if (String(message.number_id) === repAircallNumberId) setRepSmsMessages(upsert);
+  });
 
   useEffect(() => {
     const fetches: Promise<void>[] = [];

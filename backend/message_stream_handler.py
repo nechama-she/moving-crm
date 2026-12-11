@@ -6,12 +6,13 @@ from datetime import datetime, timezone
 
 import boto3
 from boto3.dynamodb.types import TypeDeserializer
-from sqlalchemy import case, delete, func, or_, select
+from sqlalchemy import and_, case, delete, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import joinedload
 
 from database import SessionLocal
-from models import AppSetting, Company, CustomerPageState, Lead, LeadContact, MessageState, MissedCallState, User
+from models import (AppSetting, Company, CustomerPageState, Lead, LeadContact, MessageState, MissedCallState, User,
+                    UserCompany)
 import customer_page_states
 from communication_associations import find_association
 from meta_attachment_archiver import archive_meta_attachments
@@ -368,18 +369,7 @@ def _process_record(db, record: dict, event_id: str) -> tuple[bool, dict | None]
 
     channel = _channel(record, item)
     direction = _direction(channel, item)
-    if direction == "ignored":
-        logger.info("Ignoring automated %s message role=%s", channel, item.get("role"))
-        return True, None
     client_identifier, company_identifier = _conversation_identifiers(channel, item)
-    if not client_identifier or not company_identifier:
-        logger.warning("Skipping %s message without complete conversation identifiers", channel)
-        return False, None
-
-    if channel == "sms" and _is_ignored(db, client_identifier, company_identifier):
-        logger.info("Ignoring SMS with configured number client=%s destination=%s", client_identifier, company_identifier)
-        return True, None
-
     lead_id = _valid_explicit_lead_id(db, item.get("lead_id"))
     if not lead_id and channel == "sms":
         association = find_association(db, channel, client_identifier, company_identifier)
@@ -387,6 +377,20 @@ def _process_record(db, record: dict, event_id: str) -> tuple[bool, dict | None]
     if not lead_id:
         # A Messenger or Instagram chat's lead: the one with its id (facebook_user_id or instagram_user_id).
         lead_id = _resolve_sms_lead_id(db, item) if channel == "sms" else _resolve_meta_lead_id(db, item)
+    # Every message of a lead (the customer's, a rep's or the chat's) goes live to its chat box (handler).
+    if lead_id:
+        db.info["lead_message"] = (lead_id, channel, direction == "inbound" and record.get("eventName") == "INSERT", item)
+
+    if direction == "ignored":
+        logger.info("Ignoring automated %s message role=%s", channel, item.get("role"))
+        return True, None
+    if not client_identifier or not company_identifier:
+        logger.warning("Skipping %s message without complete conversation identifiers", channel)
+        return False, None
+
+    if channel == "sms" and _is_ignored(db, client_identifier, company_identifier):
+        logger.info("Ignoring SMS with configured number client=%s destination=%s", client_identifier, company_identifier)
+        return True, None
 
     if channel in {"messenger", "instagram"} and item.get("attachments"):
         archived = archive_meta_attachments(
@@ -502,6 +506,26 @@ def _process_record(db, record: dict, event_id: str) -> tuple[bool, dict | None]
     }
 
 
+def _publish_lead_message(db, lead_id: str, channel: str, notify: bool, item: dict) -> None:
+    """A lead's new message, to the users who can open the lead's chat, as the lead page lets them (admins of its
+    company or of every company, and its company's sales reps): their open chat box shows it, else, for the customer's
+    new message (notify), it is a notice. One query: the users and the lead's name."""
+    in_company = exists().where(UserCompany.user_id == User.id, UserCompany.company_id == Lead.company_id)
+    every_company = ~exists().where(UserCompany.user_id == User.id)
+    rows = (
+        db.query(User.id, Lead.full_name)
+        .join(Lead, Lead.id == lead_id)
+        .filter(or_(
+            and_(User.role == "admin", or_(Lead.company_id.is_(None), in_company, every_company)),
+            and_(User.role == "sales_rep", in_company),
+        ))
+        .all()
+    )
+    if rows:
+        publish_realtime_event({"type": "lead_message", "user_ids": [row[0] for row in rows], "lead_id": lead_id,
+                                "client": rows[0][1] or "", "channel": channel, "notify": notify, "message": item})
+
+
 def handler(event, context):
     db = SessionLocal()
     processed = 0
@@ -547,10 +571,14 @@ def handler(event, context):
                     processed += 1
                     if realtime_event:
                         realtime_events.append(realtime_event)
+                lead_message = db.info.pop("lead_message", None)
+                if lead_message and was_processed:
+                    _publish_lead_message(db, *lead_message)
             except Exception:
                 db.rollback()
                 db.info.pop('followup_tasks_changed', None)
                 db.info.pop('customer_page_cleared', None)
+                db.info.pop('lead_message', None)
                 logger.exception("Failed message stream record %s", event_id)
                 failures.append({"itemIdentifier": event_id})
         if realtime_events:

@@ -149,8 +149,8 @@ function ProtectedRoutes() {
           <Route path="*" element={<Navigate to={isDispatchUser || isForemanUser ? "/dispatch" : "/"} replace />} />
         </Routes>
   );
-  // Admins see each new Customer Activity event as a notice, on every page.
-  const activityNotice = user?.role === "admin" && token ? <CustomerActivityNotice token={token} /> : null;
+  // Admins and sales reps see their notices (a new Customer Activity event, a customer's new message...) on every page.
+  const activityNotice = (user?.role === "admin" || user?.role === "sales_rep") && token ? <CustomerActivityNotice token={token} /> : null;
   const impersonationBanner = isImpersonating ? <div className="impersonation-banner"><span>Viewing CRM as <strong>{user?.name}</strong> ({user?.role}).</span><button className="slds-button" type="button" onClick={() => { stopImpersonating(); window.location.assign("/settings/impersonate"); }}>Return to {previousUser?.name || "Previous User"}</button></div> : null;
   if (aurora) return <AuroraShell banner={impersonationBanner} bell={activityNotice}>{routes}</AuroraShell>;
   return (

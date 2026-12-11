@@ -13,10 +13,19 @@ def handler(event, context):
     if event.get("action") == "broadcast":
         table = boto3.resource("dynamodb").Table(os.environ["REALTIME_CONNECTIONS_TABLE"])
         client = boto3.client("apigatewaymanagementapi", endpoint_url=os.environ["REALTIME_MANAGEMENT_ENDPOINT"])
-        data = json.dumps(event.get("payload") or {}, separators=(",", ":")).encode()
+        payload = dict(event.get("payload") or {})
+        # An event for named users only (a lead's message: the users who can open the lead) goes to them alone; every
+        # other staff event goes to admins only (a connection without a role is an admin's, from before roles were kept).
+        user_ids = set(payload.pop("user_ids", None) or [])
+        data = json.dumps(payload, separators=(",", ":")).encode()
         response = table.scan()
         while True:
             for row in response.get("Items", []):
+                if user_ids:
+                    if row.get("user_id") not in user_ids or row.get("customer_lead_id") or row.get("report_lead_id"):
+                        continue
+                elif row.get("role", "admin") != "admin":
+                    continue
                 # Customer sockets must never receive staff broadcasts or another move's events.
                 target = event.get('payload', {}).get('customer_lead_id')
                 report_target = event.get('payload', {}).get('report_lead_id')
@@ -57,7 +66,7 @@ def handler(event, context):
                 issuer=os.getenv("JWT_ISSUER", "moving-crm"),
                 options={"require": ["exp", "sub"]},
             )
-            if payload.get("role") not in ("admin", "customer_updates", "report_updates"):
+            if payload.get("role") not in ("admin", "sales_rep", "customer_updates", "report_updates"):
                 return {"statusCode": 403}
             if payload.get('role') == 'report_updates' and (payload.get('purpose') != 'report_updates' or not payload.get('lead_id')):
                 return {'statusCode': 403}
@@ -70,6 +79,8 @@ def handler(event, context):
             "user_id": payload["sub"],
             "expires_at": int(payload['exp']),
         }
+        if payload.get("role") in ("admin", "sales_rep"):
+            item["role"] = payload["role"]
         if payload.get('role') == 'customer_updates':
             item['customer_lead_id'] = payload['lead_id']
         if payload.get('role') == 'report_updates':

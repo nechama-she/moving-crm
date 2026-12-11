@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router-dom";
 import { authHeaders } from "./AuthContext";
 import { refreshMenuCounts } from "./menuCounts";
-import { RealtimeEvent, useRealtimeUpdates } from "./useRealtimeUpdates";
+import { openLeadChats, RealtimeEvent, useRealtimeUpdates } from "./useRealtimeUpdates";
 import { activityActor, activityLabel, type ActivityRow } from "./customerActivity";
 import { appointment } from "./meetingTime";
 import { CUSTOMER_PAGE_EVENT, customerPageQueueTab, customerPageStateLabel, type CustomerPageRow } from "./customerPageStates";
@@ -47,7 +47,17 @@ const emailNotice = (row: NewEmail): Notice => ({
   to: `/sales-work-queue?queue=emails&email=${encodeURIComponent(row.id)}`,
 });
 
-/** For admins, on every page: each new Customer Activity event, each new or moved Customer Page / Customer Chat
+// A customer's new Messenger, Instagram or text message, while the lead's chat box is not open: "Sandta McClain",
+// "Messenger · Hello! I filled out...". One notice per conversation (its newest message); opens the lead on that chat.
+const CHANNEL_TAB: Record<string, [string, string]> = { messenger: ["Messenger", "messenger"], instagram: ["Instagram", "instagram"], sms: ["Text", "messages"] };
+type LeadMessage = { lead_id: string; client: string; channel: string; message: { text?: string } };
+const leadMessageNotice = (row: LeadMessage): Notice => ({
+  key: `message:${row.lead_id}:${row.channel}`, client: row.client || "Unnamed lead", icon: "message", jobNumber: "",
+  line: [CHANNEL_TAB[row.channel]?.[0], row.message?.text].filter(Boolean).join(" · "),
+  to: `/leads/${encodeURIComponent(row.lead_id)}?chat=${CHANNEL_TAB[row.channel]?.[1] || "messenger"}`,
+});
+
+/** For admins and sales reps (each sees the events sent to them), on every page: each new Customer Activity event, each new or moved Customer Page / Customer Chat
  *  row, each meeting request and each new lead, as a notice until closed. They wait under the side menu's bell (its
  *  number counts them); clicking one opens where it is handled. */
 export default function CustomerActivityNotice({ token }: { token: string }) {
@@ -76,6 +86,7 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
     const newLead = event.type === "lead_activity_changed" && event.action === "created" && event.lead_id ? event as unknown as NewLead : null;
     if (newLead) show(newLeadNotice(newLead));
     if (event.type === "email_state_changed") ((event.emails || []) as NewEmail[]).forEach((email) => show(emailNotice(email)));
+    if (event.type === "lead_message" && event.notify && !openLeadChats.has(String(event.lead_id))) show(leadMessageNotice(event as unknown as LeadMessage));
     // A meeting or a lead's New stage changed: the side menu's numbers follow.
     if (newLead || ["meeting_requested", "meetings_changed", "lead_status_changed"].includes(event.type)) refreshMenuCounts(authHeaders(token));
   };
