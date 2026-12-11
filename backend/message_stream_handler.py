@@ -508,7 +508,8 @@ def _process_record(db, record: dict, event_id: str) -> tuple[bool, dict | None]
 
 
 def _text_chat_leads(db, item: dict) -> list[str]:
-    """The leads whose chat box shows a text, as it reads them: its phone, on its company's or its rep's Aircall line."""
+    """The leads whose chat box shows a text, as it reads them: its phone, on its company's or its rep's Aircall line.
+    The newest lead first (the one its notice is for)."""
     phone, number_id = _digits(item.get("phone_number")), str(item.get("number_id") or "").strip()
     if not phone or not number_id:
         return []
@@ -518,6 +519,7 @@ def _text_chat_leads(db, item: dict) -> list[str]:
         .outerjoin(Company, Company.id == Lead.company_id)
         .outerjoin(User, User.id == Lead.assigned_to)
         .filter(lead_phone == phone, or_(Company.aircall_number_id == number_id, User.aircall_number_id == number_id))
+        .order_by(Lead.created_at.desc())
         .all()
     )
     return [row[0] for row in rows]
@@ -526,7 +528,8 @@ def _text_chat_leads(db, item: dict) -> list[str]:
 def _publish_lead_message(db, lead_ids: list[str], channel: str, notify: bool, item: dict) -> None:
     """A new message, for each lead whose chat box shows it, to the users who can open the lead's chat, as the lead page
     lets them (admins of its company or of every company, and its company's sales reps): their open chat box shows it,
-    else, for the customer's new message (notify), it is a notice. One query: the leads' names and users."""
+    else, for the customer's new message (notify), it is a notice: for the first lead only (a text on several leads:
+    the newest). One query: the leads' names and users."""
     in_company = exists().where(UserCompany.user_id == User.id, UserCompany.company_id == Lead.company_id)
     every_company = ~exists().where(UserCompany.user_id == User.id)
     rows = (
@@ -543,7 +546,7 @@ def _publish_lead_message(db, lead_ids: list[str], channel: str, notify: bool, i
         leads.setdefault(lead_id, (name or "", []))[1].append(user_id)
     for lead_id, (name, user_ids) in leads.items():
         publish_realtime_event({"type": "lead_message", "user_ids": user_ids, "lead_id": lead_id, "client": name,
-                                "channel": channel, "notify": notify, "message": item})
+                                "channel": channel, "notify": notify and lead_id == lead_ids[0], "message": item})
 
 
 def handler(event, context):

@@ -1,6 +1,7 @@
 """A lead's new message goes live to the users who can open the lead's chat: the open chat box shows it, else a notice."""
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -33,9 +34,11 @@ def db():
         session.add_all([UserCompany(user_id="gorilla-admin", company_id="gorilla"), UserCompany(user_id="wilson-admin", company_id="wilson"),
                          UserCompany(user_id="gorilla-rep", company_id="gorilla"), UserCompany(user_id="wilson-rep", company_id="wilson"),
                          UserCompany(user_id="gorilla-dispatch", company_id="gorilla")])
-        session.add_all([Lead(id="lead-1", full_name="Sandta McClain", company_id="gorilla", facebook_user_id="meta-1", phone="(240) 555-0188"),
+        session.add_all([Lead(id="lead-1", full_name="Sandta McClain", company_id="gorilla", facebook_user_id="meta-1", phone="(240) 555-0188",
+                              created_at=datetime(2026, 12, 1, tzinfo=timezone.utc)),
                          # The same phone on another lead of the texted line, and on a lead of another line.
-                         Lead(id="lead-2", full_name="Test lead", company_id="gorilla", phone="2405550188"),
+                         Lead(id="lead-2", full_name="Test lead", company_id="gorilla", phone="2405550188",
+                              created_at=datetime(2026, 12, 11, tzinfo=timezone.utc)),
                          Lead(id="lead-3", full_name="Wilson lead", company_id="wilson", phone="2405550188")])
         session.commit()
         yield session
@@ -74,10 +77,12 @@ def test_a_text_goes_live_to_every_lead_whose_chat_box_shows_it(db, monkeypatch)
     monkeypatch.setattr(message_stream_handler, "publish_realtime_event", published.append)
     item = {"phone_number": "+12405550188", "company_number": "+12405550100", "number_id": 111, "message_id": "sms-1",
             "timestamp": 1795000000000, "text": "Hi", "direction": "received", "record_type": "message"}
-    # Its phone on the texted Aircall line (the company's): both Gorilla leads, not the Wilson one.
-    assert sorted(message_stream_handler._text_chat_leads(db, item)) == ["lead-1", "lead-2"]
-    message_stream_handler._publish_lead_message(db, ["lead-1", "lead-2"], "sms", True, item)
-    assert sorted((event["lead_id"], event["client"], sorted(event["user_ids"])) for event in published) == [
-        ("lead-1", "Sandta McClain", ["all-admin", "gorilla-admin", "gorilla-rep"]),
-        ("lead-2", "Test lead", ["all-admin", "gorilla-admin", "gorilla-rep"]),
+    # Its phone on the texted Aircall line (the company's): both Gorilla leads, the newest first; not the Wilson one.
+    lead_ids = message_stream_handler._text_chat_leads(db, item)
+    assert lead_ids == ["lead-2", "lead-1"]
+    message_stream_handler._publish_lead_message(db, lead_ids, "sms", True, item)
+    # Both chat boxes get it; only the newest lead's is a notice.
+    assert sorted((event["lead_id"], event["client"], sorted(event["user_ids"]), event["notify"]) for event in published) == [
+        ("lead-1", "Sandta McClain", ["all-admin", "gorilla-admin", "gorilla-rep"], False),
+        ("lead-2", "Test lead", ["all-admin", "gorilla-admin", "gorilla-rep"], True),
     ]
