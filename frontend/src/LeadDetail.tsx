@@ -1223,12 +1223,10 @@ export default function LeadDetail() {
   const canEditLead = !isDispatchUser && !isForemanUser;
   const canEditJobs = !isDispatchUser && !isForemanUser;
 
-  // Extract user_id from inbox_url for chat lookup
+  // The lead's chat: its Facebook ID (facebook_user_id). The saved inbox_url is not used.
   const inboxUrl = lead.inbox_url ? String(lead.inbox_url) : "";
-  const urlMatch = inboxUrl.match(/\/latest\/(\d+)/);
-  const chatUserId = urlMatch ? urlMatch[1] : (lead.user_id ? String(lead.user_id) : "");
+  const chatUserId = lead.user_id ? String(lead.user_id) : "";
   const instagramUserId = lead.instagram_user_id ? String(lead.instagram_user_id) : "";
-  const messengerInboxUrl = inboxUrl || (chatUserId ? `https://www.facebook.com/latest/${chatUserId}` : "");
 
   const allKeys = Object.keys(lead).filter((k) => !HIDDEN_FIELDS.has(k));
   const categorized = new Set([...USER_FIELDS, ...MOVE_FIELDS, ...META_FIELDS]);
@@ -1416,7 +1414,7 @@ export default function LeadDetail() {
     if (isInbox && !String(val).trim().startsWith("http")) return null;
     return (
       <tr key={key}>
-        <td style={cellLabel}>{key === "user_id" ? (lead?.meta_platform === "instagram" ? "Instagram ID" : lead?.meta_platform === "facebook" ? "Facebook ID" : "Meta ID") : isQuoteNumber ? "SmartMoving Quote Number" : formatLabel(key)}</td>
+        <td style={cellLabel}>{key === "user_id" ? "Meta ID" : isQuoteNumber ? "SmartMoving Quote Number" : formatLabel(key)}</td>
         <td style={cellValue}>
           {isInbox ? (
             <a href={String(val)} target="_blank" rel="noopener noreferrer">
@@ -1869,7 +1867,7 @@ export default function LeadDetail() {
         instagramUserId={instagramUserId}
         userName={String(lead.full_name || "Client")}
         phoneNumber={lead.phone_number ? String(lead.phone_number) : ""}
-        inboxUrl={messengerInboxUrl}
+        inboxUrl={inboxUrl}
         aircallNumberId={lead.aircall_number_id ? String(lead.aircall_number_id) : ""}
         repAircallNumberId={lead.assigned_rep_aircall_number_id ? String(lead.assigned_rep_aircall_number_id) : ""}
         companyPhone={lead.company_phone ? String(lead.company_phone) : ""}

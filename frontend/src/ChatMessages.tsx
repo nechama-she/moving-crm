@@ -30,6 +30,7 @@ interface Props {
   instagramUserId?: string;
   userName: string;
   phoneNumber: string;
+  // The lead's saved inbox URL: kept, not used (the inbox link is built from the Facebook ID).
   inboxUrl: string;
   aircallNumberId: string;
   repAircallNumberId: string;
@@ -52,7 +53,7 @@ const TABS = [
   { key: "customer_page_bot", label: "Customer page bot" },
 ] as const;
 
-export default function ChatMessages({ leadId, userId, instagramUserId = "", userName, phoneNumber, inboxUrl, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0, messengerChatEnabled = true }: Props) {
+export default function ChatMessages({ leadId, userId, instagramUserId = "", userName, phoneNumber, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0, messengerChatEnabled = true }: Props) {
   const { token, user } = useAuth();
   const [chatEnabled, setChatEnabled] = useState(messengerChatEnabled);
   const [chatSwitchSaving, setChatSwitchSaving] = useState(false);
@@ -334,10 +335,8 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
   }
 
   // Count per platform for badge
-  const messengerInboxLinks = [...new Set([
-    inboxUrl,
-    messengerId ? `https://www.facebook.com/latest/${encodeURIComponent(messengerId)}` : "",
-  ].filter(Boolean))];
+  // The Facebook Inbox link: the base URL and the lead's Facebook ID.
+  const messengerInboxLinks = messengerId ? [`https://www.facebook.com/latest/${encodeURIComponent(messengerId)}`] : [];
 
   const counts: Record<string, number> = {};
   for (const m of allMessages) {
