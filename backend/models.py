@@ -223,6 +223,8 @@ class Company(Base):
     is_default_company = Column(Boolean, nullable=False, default=False, server_default="false")
     # "mover" moves the jobs; "broker" only quotes: its leads go to the movers set in broker_routes.
     company_type = Column(String(10), nullable=False, default="mover", server_default="mover")
+    # Off: meta-webhook does not call the chat for the Messenger and Instagram messages to this company's page.
+    messenger_chat_enabled = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     created_at = Column(DateTime(timezone=True), default=_now)
 
     users = relationship("UserCompany", back_populates="company")
@@ -256,6 +258,7 @@ class Company(Base):
             "timezone": self.timezone or "America/New_York",
             "is_default_company": bool(self.is_default_company),
             "company_type": self.company_type or "mover",
+            "messenger_chat_enabled": self.messenger_chat_enabled is not False,
             "created_at": self.created_at.isoformat() if self.created_at else "",
         }
 
@@ -344,6 +347,9 @@ class User(Base):
     must_change_password = Column(Boolean, nullable=False, default=False)
     # When set, this rep's leads keep CRM priority and follow-up tasks; SmartMoving updates skip both.
     crm_managed_followups = Column(Boolean, nullable=False, default=False)
+    # Off: meta-webhook does not call the chat for the Messenger and Instagram messages of the leads assigned to this user. Each user
+    # sets their own (Settings > Messenger & Instagram chat).
+    messenger_chat_enabled = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     # roles: admin, sales_rep, dispatch, foreman, system_user
     created_at = Column(DateTime(timezone=True), default=_now)
 
@@ -461,7 +467,7 @@ class Lead(Base):
     facebook_user_id = Column(String(100), index=True)
     # A lead with both a Messenger and an Instagram chat: the Instagram id (the Messenger one is facebook_user_id).
     instagram_user_id = Column(String(100))
-    # Off: meta-webhook does not call the chat for this lead's Messenger messages (the switch in the lead's chat).
+    # Off: meta-webhook does not call the chat for this lead's Messenger and Instagram messages (the switch in the lead's chat).
     messenger_chat_enabled = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     leadgen_id = Column(String(100), index=True)
     quote_number = Column(String(100), nullable=True)

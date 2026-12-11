@@ -1734,7 +1734,7 @@ class MessengerChatSwitch(BaseModel):
 @router.put("/leads/{lead_id}/messenger-chat")
 def set_messenger_chat(lead_id: str, body: MessengerChatSwitch, user: User = Depends(get_current_user),
                        db: Session = Depends(get_db)):
-    """The lead's Messenger chat switch: off, meta-webhook does not call the chat for its Messenger messages. Only the
+    """The lead's chat switch: off, meta-webhook does not call the chat for its Messenger and Instagram messages. Only the
     switch changes (the lead's last-updated time stays)."""
     lead = _get_visible_lead_or_404(lead_id, user, db)
     db.query(Lead).filter(Lead.id == lead.id).update(

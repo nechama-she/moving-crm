@@ -67,9 +67,10 @@ def migrate() -> None:
         from models import DispatchTrip, DispatchTripJob, TripLocation
         for model in (TripLocation, DispatchTrip, DispatchTripJob):
             model.__table__.create(connection, checkfirst=True)
-    # The Messenger chat switch on each lead (every existing lead starts on). Remove after a deploy ran it.
+    # The Messenger chat switch on each lead, company and user (all start on). Remove after a deploy ran it.
     with engine.begin() as connection:
-        add_column(connection, 'leads', 'messenger_chat_enabled', "BOOLEAN NOT NULL DEFAULT TRUE")
+        for table in ('leads', 'companies', 'users'):
+            add_column(connection, table, 'messenger_chat_enabled', "BOOLEAN NOT NULL DEFAULT TRUE")
     # Messenger and Instagram chats connected in the CRM: their customer ids go on the lead. Remove after a deploy ran it.
     with engine.begin() as connection:
         add_column(connection, 'leads', 'instagram_user_id', "VARCHAR(100)")

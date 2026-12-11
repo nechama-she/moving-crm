@@ -49,9 +49,11 @@ export default function SettingsPage() {
       entry("Message templates", "/settings/message-templates", "Messages to pick from when texting a lead, per company."),
       entry("Ignored numbers", "/settings/ignored-call-numbers", "Exclude numbers from the sales work queue."),
       entry("Customer page embedding", "/settings/embed-sites", "Websites allowed to show the customer page inside them."),
+      entry("Messenger & Instagram chat", "/settings/messenger-chat", "Whether the chat answers Messenger and Instagram messages: all of them, leads with no rep and your own leads."),
     ] : [] },
     { title: "My account", items: [
       entry("Change password", "/change-password", "Update your account password."),
+      ...(user?.role === "admin" ? [] : [entry("Messenger & Instagram chat", "/settings/messenger-chat", "Whether the chat answers your clients on Messenger and Instagram.")]),
     ] },
   ];
   const query = search.trim().toLowerCase();
