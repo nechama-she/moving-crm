@@ -1,4 +1,5 @@
 import CompanyLogoEditor from './CompanyLogoEditor';
+import ToggleSwitch from './ToggleSwitch';
 import BrokerRoutesCard, { type BrokerRoute } from './BrokerRoutesCard';
 import "./CompaniesPage.css";
 import { useEffect, useMemo, useState } from "react";
@@ -27,6 +28,8 @@ type Company = {
   timezone?: string;
   is_default_company?: boolean;
   company_type?: string;
+  // Off: the chat does not answer the Messenger and Instagram messages to the company's page.
+  messenger_chat_enabled?: boolean;
   mail_provider?: string;
   gmail_client_id?: string;
   has_gmail_client_secret?: boolean;
@@ -99,6 +102,8 @@ export default function CompaniesPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savingDefault, setSavingDefault] = useState(false);
+  // The company whose chat switch is being saved.
+  const [savingChatId, setSavingChatId] = useState("");
   const [error, setError] = useState("");
   // Back from Connect Gmail: Google's answer, as the CRM read it.
   const [info, setInfo] = useState(() => {
@@ -313,6 +318,29 @@ export default function CompaniesPage() {
     }
   }
 
+  async function setCompanyChat(company: Company, enabled: boolean) {
+    setSavingChatId(company.id);
+    setError("");
+    setInfo("");
+    try {
+      const res = await fetch(`${API_BASE}/api/companies/${company.id}/messenger-chat`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...authHeaders(token) },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+        throw new Error(err.detail || "Failed to update the chat");
+      }
+      const saved = await res.json() as Pick<Company, "messenger_chat_enabled">;
+      setCompanies(previous => previous.map(c => c.id === company.id ? { ...c, messenger_chat_enabled: saved.messenger_chat_enabled } : c));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to update the chat");
+    } finally {
+      setSavingChatId("");
+    }
+  }
+
   async function deleteCompany(company: Company) {
     const ok = window.confirm(`Delete company ${company.name}? This cannot be undone.`);
     if (!ok) return;
@@ -428,6 +456,10 @@ export default function CompaniesPage() {
                 />
                 Default company
               </label>
+              <ToggleSwitch checked={company.messenger_chat_enabled !== false} disabled={savingChatId === company.id || saving}
+                onChange={enabled => void setCompanyChat(company, enabled)}
+                label={company.messenger_chat_enabled !== false ? "Chat on" : "Chat off"}
+                title="Off: the chat does not answer the Messenger and Instagram messages to this company's page." />
               <dl className="company-facts">
                 <Fact label="Phone" value={company.phone} />
                 <Fact label="Office" value={company.office_address} />

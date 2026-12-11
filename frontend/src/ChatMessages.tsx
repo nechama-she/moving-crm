@@ -1,4 +1,5 @@
 import ConnectChatModal from "./ConnectChatModal";
+import ToggleSwitch from "./ToggleSwitch";
 import { useEffect, useState, useRef } from "react";
 import { API_BASE } from "./apiConfig";
 import { useAuth, authHeaders } from "./AuthContext";
@@ -39,7 +40,7 @@ interface Props {
   companyName: string;
   // How many emails the lead has (from the lead), shown on the Email tab before its emails are read.
   emailCount?: number;
-  // The lead's Messenger chat switch (off: meta-webhook does not call the chat for its Messenger messages).
+  // The lead's chat switch (off: meta-webhook does not call the chat for its Messenger and Instagram messages).
   messengerChatEnabled?: boolean;
 }
 
@@ -454,12 +455,10 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
         const connectedId = channel === "messenger" ? messengerId : instagramId;
         const name = channel === "messenger" ? "Messenger" : "Instagram";
         return <div className="crm-chat-link-row">
-          <button type="button" role="switch" aria-checked={!!connectedId} className="crm-chat-link-switch" disabled={disconnecting}
+          <ToggleSwitch checked={!!connectedId} disabled={disconnecting}
             title={connectedId ? `Connected to ${connectedId}. Click to disconnect.` : `Click to connect a ${name} chat.`}
-            onClick={() => { if (connectedId) void disconnectChat(channel); else setConnectChannel(channel); }}>
-            <span aria-hidden="true" className="crm-chat-link-track"><span className="crm-chat-link-thumb" /></span>
-            {disconnecting ? "Disconnecting..." : connectedId ? `${name} connected` : `${name} not connected`}
-          </button>
+            onChange={() => { if (connectedId) void disconnectChat(channel); else setConnectChannel(channel); }}
+            label={disconnecting ? "Disconnecting..." : connectedId ? `${name} connected` : `${name} not connected`} />
           {connectedId && <button type="button" className="crm-chat-link-change" disabled={disconnecting} onClick={() => setConnectChannel(channel)}>Change chat</button>}
         </div>;
       })()}
@@ -555,23 +554,17 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
       )}
 
       {/* External link bar — sticky above messages */}
-      {activeTab === "messenger" && (
+      {(activeTab === "messenger" || activeTab === "instagram") && (
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 16, padding: "8px 12px", background: "#e3f2fd", border: "1px solid #e0e0e0", borderTop: "none", fontSize: 13 }}>
-          {messengerInboxLinks.map((url, index) => <a key={url} href={url} target="_blank" rel="noopener noreferrer" style={{ color: "#1976d2", fontWeight: 600 }}>
+          {activeTab === "messenger" && messengerInboxLinks.map((url, index) => <a key={url} href={url} target="_blank" rel="noopener noreferrer" style={{ color: "#1976d2", fontWeight: 600 }}>
             Open in Facebook Inbox{messengerInboxLinks.length > 1 ? ` (${index + 1})` : ""} →
           </a>)}
-          {/* The lead's Messenger chat switch: on, each Messenger message from the customer goes to the chat. */}
+          {/* The lead's chat switch: on, each Messenger and Instagram message from the customer goes to the chat. */}
           <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
             {chatSwitchError && <span role="alert" style={{ fontSize: 12, color: "#ba0517" }}>{chatSwitchError}</span>}
-            <button type="button" role="switch" aria-checked={chatEnabled} disabled={chatSwitchSaving}
-              onClick={() => void toggleMessengerChat()}
-              title={chatEnabled ? "Messenger messages go to the chat. Click to turn it off." : "Messenger messages do not go to the chat. Click to turn it on."}
-              style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: 0, border: "none", background: "none", cursor: chatSwitchSaving ? "default" : "pointer", color: "#3e3e3c", fontSize: 13, fontWeight: 600 }}>
-              <span aria-hidden="true" style={{ position: "relative", width: 32, height: 18, borderRadius: 9, background: chatEnabled ? "#1976d2" : "#b0adab", transition: "background 0.15s" }}>
-                <span style={{ position: "absolute", top: 2, left: chatEnabled ? 16 : 2, width: 14, height: 14, borderRadius: "50%", background: "#fff", transition: "left 0.15s" }} />
-              </span>
-              {chatEnabled ? "Chat on" : "Chat off"}
-            </button>
+            <ToggleSwitch checked={chatEnabled} disabled={chatSwitchSaving} onChange={() => void toggleMessengerChat()}
+              title={chatEnabled ? "Messenger and Instagram messages go to the chat. Click to turn it off." : "Messenger and Instagram messages do not go to the chat. Click to turn it on."}
+              label={chatEnabled ? "Chat on" : "Chat off"} />
           </span>
         </div>
       )}

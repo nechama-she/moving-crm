@@ -1,0 +1,7 @@
+.toggle-switch { display: inline-flex; align-items: center; gap: 8px; padding: 0; border: none; background: none; color: #3e3e3c; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.toggle-switch-track { position: relative; flex: none; width: 32px; height: 18px; border-radius: 9px; background: #b0adab; transition: background .15s; }
+.toggle-switch-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .15s; }
+.toggle-switch[aria-checked="true"] .toggle-switch-track { background: #1976d2; }
+.toggle-switch[aria-checked="true"] .toggle-switch-thumb { left: 16px; }
+.toggle-switch:focus-visible { outline: 2px solid #0070d2; outline-offset: 2px; border-radius: 4px; }
+.toggle-switch:disabled { opacity: .5; cursor: default; }

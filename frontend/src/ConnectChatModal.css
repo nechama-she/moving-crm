@@ -41,15 +41,10 @@
 .crm-chat-connections button:focus-visible { outline: 2px solid #0070d2; outline-offset: 2px; }
 .crm-chat-connections button:disabled { opacity: .5; cursor: default; }
 .crm-chat-link-row { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; padding: 8px 2px; }
-.crm-chat-link-switch { display: inline-flex; align-items: center; gap: 8px; padding: 0; border: none; background: none; color: #3e3e3c; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
-.crm-chat-link-track { position: relative; flex: none; width: 32px; height: 18px; border-radius: 9px; background: #b0adab; transition: background .15s; }
-.crm-chat-link-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .15s; }
-.crm-chat-link-switch[aria-checked="true"] .crm-chat-link-track { background: #1976d2; }
-.crm-chat-link-switch[aria-checked="true"] .crm-chat-link-thumb { left: 16px; }
 .crm-chat-link-change { padding: 0; border: none; background: none; color: #0070d2; font: inherit; font-size: 13px; cursor: pointer; }
 .crm-chat-link-change:hover:not(:disabled) { text-decoration: underline; }
-.crm-chat-link-switch:focus-visible, .crm-chat-link-change:focus-visible { outline: 2px solid #0070d2; outline-offset: 2px; border-radius: 4px; }
-.crm-chat-link-switch:disabled, .crm-chat-link-change:disabled { opacity: .5; cursor: default; }
+.crm-chat-link-change:focus-visible { outline: 2px solid #0070d2; outline-offset: 2px; border-radius: 4px; }
+.crm-chat-link-change:disabled { opacity: .5; cursor: default; }
 @media (max-width: 640px) {
  .crm-chat-picker { width: calc(100vw - 16px); height: calc(100dvh - 16px); max-height: calc(100dvh - 16px); border-radius: 8px; }
  .crm-chat-picker-header { padding: 14px 16px; gap: 8px; }

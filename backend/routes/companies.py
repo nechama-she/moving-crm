@@ -358,6 +358,22 @@ def set_default_company(company_id: str, body: CompanyDefaultUpdate, user: User 
     return [c.to_dict() for c in db.query(Company).order_by(Company.name).all()]
 
 
+class CompanyMessengerChat(BaseModel):
+    enabled: bool
+
+
+@router.patch("/{company_id}/messenger-chat")
+def set_company_messenger_chat(company_id: str, body: CompanyMessengerChat, user: User = Depends(require_admin),
+                               db: Session = Depends(get_db)):
+    """The company's chat switch: off, meta-webhook does not call the chat for its page's Messenger and Instagram messages."""
+    updated = db.query(Company).filter(Company.id == company_id).update(
+        {Company.messenger_chat_enabled: body.enabled}, synchronize_session=False)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Company not found")
+    db.commit()
+    return {"messenger_chat_enabled": body.enabled}
+
+
 @router.delete("/{company_id}")
 def delete_company(company_id: str, user: User = Depends(require_admin), db: Session = Depends(get_db)):
     company = db.query(Company).filter(Company.id == company_id).first()

@@ -164,7 +164,7 @@ html.aur-dark .crm-chat-picker-error { color: var(--aur-red-fg); background-colo
 html.aur-dark .crm-chat-connection { border: 1px solid var(--aur-line-strong); background-color: var(--aur-subtle); }
 html.aur-dark .crm-chat-connections button { border: 1px solid var(--aur-line-strong); background-color: var(--aur-surface); color: var(--aur-accent-ink); }
 html.aur-dark .crm-chat-connections button:hover:not(:disabled) { background-color: var(--aur-subtle); }
-html.aur-dark .crm-chat-link-switch { color: var(--aur-ink); }
+html.aur-dark .toggle-switch { color: var(--aur-ink); }
 html.aur-dark .crm-chat-link-change { color: var(--aur-accent-ink); }
 
 /* CustomerAddressInput.css */
