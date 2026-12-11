@@ -448,13 +448,21 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
         if (connectChannel === "messenger") setMessengerId(client); else setInstagramId(client);
         setConnectChannel(null);
       }} />}
-      {user?.role === "admin" && (activeTab === "messenger" || activeTab === "instagram") && <div className="crm-chat-connections">
-        {(activeTab === "messenger" ? messengerId : instagramId) && <div className="crm-chat-connection">
-          <span className="crm-chat-connection-label" title={activeTab === "messenger" ? messengerId : instagramId}>Connected chat</span>
-          <button type="button" className="slds-button" aria-label={`Disconnect ${activeTab} chat`} disabled={disconnecting} onClick={() => void disconnectChat(activeTab as "messenger" | "instagram")}>{disconnecting ? "Disconnecting..." : "Disconnect"}</button>
-        </div>}
-        <button type="button" className="slds-button slds-button_neutral" disabled={disconnecting} onClick={() => setConnectChannel(activeTab as "messenger" | "instagram")}>Connect {activeTab === "messenger" ? "Messenger" : "Instagram"}</button>
-      </div>}
+      {user?.role === "admin" && (activeTab === "messenger" || activeTab === "instagram") && (() => {
+        // Connection switch: on = the lead has a chat id for the channel. Turning it on opens the chat picker; turning it off disconnects.
+        const channel = activeTab;
+        const connectedId = channel === "messenger" ? messengerId : instagramId;
+        const name = channel === "messenger" ? "Messenger" : "Instagram";
+        return <div className="crm-chat-link-row">
+          <button type="button" role="switch" aria-checked={!!connectedId} className="crm-chat-link-switch" disabled={disconnecting}
+            title={connectedId ? `Connected to ${connectedId}. Click to disconnect.` : `Click to connect a ${name} chat.`}
+            onClick={() => { if (connectedId) void disconnectChat(channel); else setConnectChannel(channel); }}>
+            <span aria-hidden="true" className="crm-chat-link-track"><span className="crm-chat-link-thumb" /></span>
+            {disconnecting ? "Disconnecting..." : connectedId ? `${name} connected` : `${name} not connected`}
+          </button>
+          {connectedId && <button type="button" className="crm-chat-link-change" disabled={disconnecting} onClick={() => setConnectChannel(channel)}>Change chat</button>}
+        </div>;
+      })()}
       {connectionError && <p role="alert">{connectionError}</p>}
       {/* Tabs */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 0, borderBottom: "2px solid #e0e0e0", marginBottom: 0 }}>
