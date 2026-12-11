@@ -114,9 +114,29 @@ def send_messenger_message(user_id: str, req: MessengerSendRequest):
     return {"ok": True}
 
 
+SEND_TOKEN_SSM_PREFIX = "/meta-webhook/messenger-send-token/"
+
+
+def _get_send_page_token(page_id: str) -> str:
+    """The page's token for sending messages to clients: saved by hand in Parameter Store, one entry per page
+    (SEND_TOKEN_SSM_PREFIX + page id). Read on every send and never written or deleted here; nothing else uses it."""
+    name = f"{SEND_TOKEN_SSM_PREFIX}{page_id}"
+    try:
+        token = boto3.client("ssm", region_name=os.getenv("AWS_REGION", "us-east-1")).get_parameter(
+            Name=name, WithDecryption=True)["Parameter"]["Value"].strip()
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "ParameterNotFound":
+            logger.error("Could not read %s: %s", name, exc)
+            raise HTTPException(status_code=502, detail="Could not read the page's sending token") from exc
+        token = ""
+    if not token:
+        raise HTTPException(status_code=500, detail=f"No sending token is saved for page {page_id} ({name})")
+    return token
+
+
 def send_meta_message(user_id: str, message: str, page_id: str) -> None:
-    """Send a message from the page to a Messenger or Instagram user."""
-    token = _get_page_token(page_id)
+    """Send a message from the page to a Messenger or Instagram user, with the page's sending token."""
+    token = _get_send_page_token(page_id)
     url = f"{GRAPH_API_URL}/me/messages?access_token={token}"
     payload = {
         "recipient": {"id": user_id},
@@ -135,9 +155,8 @@ def send_meta_message(user_id: str, message: str, page_id: str) -> None:
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         logger.error("Messenger send error %s: %s", exc.code, body)
-        # Retry once with fresh token
-        _page_token_cache.pop(page_id, None)
-        token = _get_page_token(page_id)
+        # Retry once, with the sending token read again
+        token = _get_send_page_token(page_id)
         url = f"{GRAPH_API_URL}/me/messages?access_token={token}"
         http_req2 = urllib.request.Request(
             url, data=data,
