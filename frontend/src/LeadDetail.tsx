@@ -408,7 +408,9 @@ export default function LeadDetail() {
   useEffect(() => { if (leadName) setPageTitle(leadName); }, [leadName]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [activeTab, setActiveTab] = useState<"conversations" | "activity" | "logs">(() => location.hash === '#tasks' ? 'activity' : 'conversations');
+  // The side panel a link asks to open: Tasks (#tasks), or the chat (?chat=..., a new message's notice).
+  const requestedPanel = location.hash === "#tasks" ? "tasks" : new URLSearchParams(location.search).has("chat") ? "chat" : undefined;
+  const [activeTab, setActiveTab] = useState<"conversations" | "activity" | "logs">(() => requestedPanel === "tasks" ? 'activity' : 'conversations');
   const tasksSection = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (location.hash === '#tasks') setActiveTab('activity');
@@ -3877,7 +3879,7 @@ export default function LeadDetail() {
 
       {canViewLeadCommunications && !aurora ? (
         <>
-        <LeadSidePanel key={leadId} active={activeTab} onSelect={setActiveTab} tasksRequested={location.hash === '#tasks'} actions={sideActions}>
+        <LeadSidePanel key={leadId} active={activeTab} onSelect={setActiveTab} requested={!!requestedPanel} actions={sideActions}>
           <div style={{ display: "none", borderBottom: "1px solid #dddbda", background: "#f3f2f2" }}>
             <button className="slds-button"
               onClick={() => setActiveTab("conversations")}
@@ -3941,13 +3943,13 @@ export default function LeadDetail() {
         </section>
         </>
       ) : !canViewLeadCommunications ? (
-        <LeadSidePanel key={leadId} active={activeTab} onSelect={setActiveTab} tasksRequested={false} showTabs={false} actions={sideActions} />
+        <LeadSidePanel key={leadId} active={activeTab} onSelect={setActiveTab} requested={false} showTabs={false} actions={sideActions} />
       ) : null}
       {liveSwitchOpen && leadId && <LiveSwitchPanel key={leadId} leadId={leadId} hasCustomerPage={lead?.has_customer_page === true} onClose={() => setLiveSwitchOpen(false)} onUploaded={() => { void loadAllJobAttachments(); void loadLead(); }} />}
       </div>
       {canViewLeadCommunications && aurora ? (
         <AuroraLeadRail leadId={leadId!} status={String(lead.status || "")} phone={lead.phone_number ? String(lead.phone_number) : ""}
-          email={lead.email ? String(lead.email) : ""} tasksRequested={location.hash === "#tasks"}
+          email={lead.email ? String(lead.email) : ""} requested={requestedPanel}
           chat={conversationPanel} tasks={tasksPanel} log={<LeadLogsPanel leadId={leadId!} token={token} />} actions={sideActions} />
       ) : null}
       </div>
