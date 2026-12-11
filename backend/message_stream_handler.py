@@ -377,9 +377,10 @@ def _process_record(db, record: dict, event_id: str) -> tuple[bool, dict | None]
     if not lead_id:
         # A Messenger or Instagram chat's lead: the one with its id (facebook_user_id or instagram_user_id).
         lead_id = _resolve_sms_lead_id(db, item) if channel == "sms" else _resolve_meta_lead_id(db, item)
-    # Every message of a lead (the customer's, a rep's or the chat's) goes live to its chat box (handler).
-    if lead_id:
-        db.info["lead_message"] = (lead_id, channel, direction == "inbound" and record.get("eventName") == "INSERT", item)
+    # Every message (the customer's, a rep's or the chat's) goes live to the chat boxes that show it (handler).
+    live_leads = _text_chat_leads(db, item) if channel == "sms" else [lead_id] if lead_id else []
+    if live_leads:
+        db.info["lead_message"] = (live_leads, channel, direction == "inbound" and record.get("eventName") == "INSERT", item)
 
     if direction == "ignored":
         logger.info("Ignoring automated %s message role=%s", channel, item.get("role"))
@@ -506,24 +507,43 @@ def _process_record(db, record: dict, event_id: str) -> tuple[bool, dict | None]
     }
 
 
-def _publish_lead_message(db, lead_id: str, channel: str, notify: bool, item: dict) -> None:
-    """A lead's new message, to the users who can open the lead's chat, as the lead page lets them (admins of its
-    company or of every company, and its company's sales reps): their open chat box shows it, else, for the customer's
-    new message (notify), it is a notice. One query: the users and the lead's name."""
+def _text_chat_leads(db, item: dict) -> list[str]:
+    """The leads whose chat box shows a text, as it reads them: its phone, on its company's or its rep's Aircall line."""
+    phone, number_id = _digits(item.get("phone_number")), str(item.get("number_id") or "").strip()
+    if not phone or not number_id:
+        return []
+    lead_phone = func.right(func.regexp_replace(Lead.phone, r"\D", "", "g"), 10)
+    rows = (
+        db.query(Lead.id)
+        .outerjoin(Company, Company.id == Lead.company_id)
+        .outerjoin(User, User.id == Lead.assigned_to)
+        .filter(lead_phone == phone, or_(Company.aircall_number_id == number_id, User.aircall_number_id == number_id))
+        .all()
+    )
+    return [row[0] for row in rows]
+
+
+def _publish_lead_message(db, lead_ids: list[str], channel: str, notify: bool, item: dict) -> None:
+    """A new message, for each lead whose chat box shows it, to the users who can open the lead's chat, as the lead page
+    lets them (admins of its company or of every company, and its company's sales reps): their open chat box shows it,
+    else, for the customer's new message (notify), it is a notice. One query: the leads' names and users."""
     in_company = exists().where(UserCompany.user_id == User.id, UserCompany.company_id == Lead.company_id)
     every_company = ~exists().where(UserCompany.user_id == User.id)
     rows = (
-        db.query(User.id, Lead.full_name)
-        .join(Lead, Lead.id == lead_id)
-        .filter(or_(
+        db.query(Lead.id, Lead.full_name, User.id)
+        .join(User, or_(
             and_(User.role == "admin", or_(Lead.company_id.is_(None), in_company, every_company)),
             and_(User.role == "sales_rep", in_company),
         ))
+        .filter(Lead.id.in_(lead_ids))
         .all()
     )
-    if rows:
-        publish_realtime_event({"type": "lead_message", "user_ids": [row[0] for row in rows], "lead_id": lead_id,
-                                "client": rows[0][1] or "", "channel": channel, "notify": notify, "message": item})
+    leads: dict[str, tuple[str, list[str]]] = {}
+    for lead_id, name, user_id in rows:
+        leads.setdefault(lead_id, (name or "", []))[1].append(user_id)
+    for lead_id, (name, user_ids) in leads.items():
+        publish_realtime_event({"type": "lead_message", "user_ids": user_ids, "lead_id": lead_id, "client": name,
+                                "channel": channel, "notify": notify, "message": item})
 
 
 def handler(event, context):
