@@ -378,14 +378,15 @@ def get_all_chats(
         if number_id:
             sms_number_ids.add(number_id)
 
-    association_clients = set(meta_user_ids) | set(sms_phones)
+    # Phone connections only: a Messenger or Instagram chat's lead is the one with its id (facebook_user_id or
+    # instagram_user_id).
+    association_clients = set(sms_phones)
     association_companies = {
         _phone(message.get("company_number")) for message in sms_messages if _phone(message.get("company_number"))
-    } | {
-        str(message.get("page_id") or "").strip() for message in facebook_messages if str(message.get("page_id") or "").strip()
     }
     associations = (
         db.query(CommunicationAssociation).filter(
+            CommunicationAssociation.channel == "phone",
             CommunicationAssociation.client_identifier.in_(association_clients),
             CommunicationAssociation.company_identifier.in_(association_companies),
         ).all()
@@ -419,6 +420,7 @@ def get_all_chats(
     match_conditions = []
     if meta_user_ids:
         match_conditions.append(Lead.facebook_user_id.in_(meta_user_ids))
+        match_conditions.append(Lead.instagram_user_id.in_(meta_user_ids))
     if sms_phones:
         normalized_lead_phone = func.right(
             func.regexp_replace(Lead.phone, r"\D", "", "g"),
@@ -447,10 +449,10 @@ def get_all_chats(
     leads_by_id = {lead.id: lead for lead in leads}
     sms_phone_leads: dict[str, list[Lead]] = {}
     for lead in leads:
-        if lead.facebook_user_id:
-            current = meta_leads.get(lead.facebook_user_id)
+        for meta_id in {lead.facebook_user_id, lead.instagram_user_id} - {None, ""}:
+            current = meta_leads.get(meta_id)
             if current is None or _lead_time(lead) > _lead_time(current):
-                meta_leads[lead.facebook_user_id] = lead
+                meta_leads[meta_id] = lead
         for number in [lead.phone, *(row.value for row in lead.contacts if row.kind == "phone")]:
             phone = normalize_digits(number or "")
             if len(phone) == 11 and phone.startswith("1"):
@@ -507,8 +509,7 @@ def get_all_chats(
         if platform in BOT_PLATFORMS:
             lead = leads_by_id.get(website_leads.get(user_id, ""))
         else:
-            associated_lead_id = association_by_key.get((platform, user_id, page_id))
-            lead = leads_by_id.get(associated_lead_id) if associated_lead_id else meta_leads.get(user_id)
+            lead = meta_leads.get(user_id)
         if lead:
             add_message(lead, platform, message)
         else:

@@ -107,10 +107,20 @@ def candidates(
     }
 
 
+META_ID_FIELDS = {"messenger": "facebook_user_id", "instagram": "instagram_user_id"}
+
+
+def _leads_with_meta_id(db: Session, client_identifier: str, company_ids: set[str]):
+    """The leads (in these companies) connected to the Messenger or Instagram chat: the ones with its id."""
+    return db.query(Lead).filter(Lead.company_id.in_(company_ids), or_(
+        Lead.facebook_user_id == client_identifier, Lead.instagram_user_id == client_identifier))
+
+
 @router.put("")
 def connect(body: ConnectRequest, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """Connect the chat to the lead. A Messenger or Instagram chat not connected before (to no lead, and no lead's
-    Facebook id) gets the welcome message."""
+    """Connect the chat to the lead. Messenger or Instagram: the chat's id goes in the lead's field for the channel
+    (facebook_user_id, instagram_user_id), as on a lead that came with it. A chat no lead had gets the welcome message.
+    Phone: the connection is saved in communication_associations."""
     key = normalized_key(body.channel, body.client_identifier, body.company_identifier)
     if not all(key):
         raise HTTPException(status_code=400, detail="Complete communication identifiers are required")
@@ -121,17 +131,21 @@ def connect(body: ConnectRequest, admin: User = Depends(require_admin), db: Sess
     lead = lead_query.first()
     if not lead:
         raise HTTPException(status_code=400, detail="The selected lead does not match the communication destination")
-    # Connected before: to a lead by a connection, or as a lead's Facebook id (a lead from an ad, or created from it).
-    newly_connected = key[0] in {"messenger", "instagram"} and not db.query(or_(
-        db.query(CommunicationAssociation.lead_id).filter(
-            CommunicationAssociation.channel == key[0], CommunicationAssociation.client_identifier == key[1],
-            CommunicationAssociation.company_identifier == key[2]).exists(),
-        db.query(Lead.id).filter(Lead.facebook_user_id == key[1], Lead.company_id.in_(company_ids)).exists(),
-    )).scalar()
-    if body.only_if_unconnected:
-        legacy = db.query(Lead).filter(Lead.facebook_user_id == key[1], Lead.company_id.in_(company_ids)).first()
-        if legacy:
+    if key[0] in META_ID_FIELDS:
+        others = _leads_with_meta_id(db, key[1], company_ids).filter(Lead.id != lead.id).all()
+        if body.only_if_unconnected and others:
             raise HTTPException(409, 'This chat is already connected to a lead')
+        newly_connected = not others and key[1] not in (lead.facebook_user_id, lead.instagram_user_id)
+        setattr(lead, META_ID_FIELDS[key[0]], key[1])
+        from models import MessageState
+        db.query(MessageState).filter(MessageState.channel == key[0], MessageState.client_identifier == key[1],
+                                      MessageState.company_identifier == key[2]).update(
+            {MessageState.lead_id: lead.id}, synchronize_session=False)
+        db.commit()
+        if newly_connected:
+            from routes.leads import send_welcome_meta_on_connect
+            send_welcome_meta_on_connect(lead, key[1], db)
+        return {"ok": True, "lead": {"id": lead.id, "name": lead.full_name, "company": lead.company.name if lead.company else "", "rep": lead.assignee.name if lead.assignee else ""}}
     statement = insert(CommunicationAssociation).values(
         channel=key[0], client_identifier=key[1], company_identifier=key[2],
         lead_id=lead.id, company_id=lead.company_id, created_by=admin.id,
@@ -153,15 +167,9 @@ def connect(body: ConnectRequest, admin: User = Depends(require_admin), db: Sess
         db.execute(statement)
     # Existing work-queue rows immediately inherit the manual association.
     from models import MessageState, MissedCallState
-    if key[0] == "phone":
-        db.query(MessageState).filter(MessageState.channel == "sms", MessageState.client_identifier == key[1], MessageState.company_identifier == key[2]).update({MessageState.lead_id: lead.id}, synchronize_session=False)
-        db.query(MissedCallState).filter(MissedCallState.client_identifier == key[1], MissedCallState.company_identifier == key[2]).update({MissedCallState.lead_id: lead.id}, synchronize_session=False)
-    else:
-        db.query(MessageState).filter(MessageState.channel == key[0], MessageState.client_identifier == key[1], MessageState.company_identifier == key[2]).update({MessageState.lead_id: lead.id}, synchronize_session=False)
+    db.query(MessageState).filter(MessageState.channel == "sms", MessageState.client_identifier == key[1], MessageState.company_identifier == key[2]).update({MessageState.lead_id: lead.id}, synchronize_session=False)
+    db.query(MissedCallState).filter(MissedCallState.client_identifier == key[1], MissedCallState.company_identifier == key[2]).update({MissedCallState.lead_id: lead.id}, synchronize_session=False)
     db.commit()
-    if newly_connected:
-        from routes.leads import send_welcome_meta_on_connect
-        send_welcome_meta_on_connect(lead, key[1], db)
     return {"ok": True, "lead": {"id": lead.id, "name": lead.full_name, "company": lead.company.name if lead.company else "", "rep": lead.assignee.name if lead.assignee else ""}}
 
 
@@ -224,10 +232,10 @@ def unconnected_meta(lead_id: str, channel: str = Query(..., pattern='^(messenge
         return {'items': [], 'next_cursor': '', 'has_more': False}
     start, _ = _decode_cursor(cursor)
     messages, next_key = _query_meta_page(start, 100)
-    linked = {row[0] for row in db.query(CommunicationAssociation.client_identifier).filter(
-        CommunicationAssociation.channel == channel, CommunicationAssociation.company_identifier == page_id).all()}
-    linked.update(row[0] for row in db.query(Lead.facebook_user_id).join(Company, Company.id == Lead.company_id).filter(
-        Company.facebook_page_id == page_id, Lead.facebook_user_id.isnot(None)).all())
+    # Connected chats: the ids on the page's leads.
+    linked = {meta_id for row in db.query(Lead.facebook_user_id, Lead.instagram_user_id).join(Company, Company.id == Lead.company_id)
+              .filter(Company.facebook_page_id == page_id, or_(Lead.facebook_user_id.isnot(None), Lead.instagram_user_id.isnot(None)))
+              for meta_id in row if meta_id}
     items = {}
     needle = search.strip().casefold()
     for message in messages:
@@ -267,32 +275,20 @@ def meta_preview(lead_id: str, client_identifier: str,
     return {'messages': result.get('Items', []), 'next_cursor': _encode_cursor(next_key, None) if next_key else ''}
 
 
-@router.get('/lead-meta-links')
-def lead_meta_links(lead_id: str, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    from routes.leads import _get_visible_lead_or_404
-    lead = _get_visible_lead_or_404(lead_id, admin, db)
-    return {'items': [{'channel': row.channel, 'client_identifier': row.client_identifier, 'company_identifier': row.company_identifier}
-        for row in db.query(CommunicationAssociation).filter(CommunicationAssociation.lead_id == lead.id,
-            CommunicationAssociation.channel.in_(['messenger', 'instagram'])).all()]}
-
-
 @router.delete('')
 def disconnect(body: ConnectRequest, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Disconnect the lead's Messenger or Instagram chat: its field for the channel is cleared."""
     from routes.leads import _get_visible_lead_or_404
     from models import MessageState
     lead = _get_visible_lead_or_404(body.lead_id, admin, db)
-    key = normalized_key(body.channel, body.client_identifier, body.company_identifier)
-    if key[0] not in ('messenger', 'instagram') or not all(key):
+    channel, client = str(body.channel or '').strip().lower(), str(body.client_identifier or '').strip()
+    if channel not in META_ID_FIELDS or not client:
         raise HTTPException(400, 'A Messenger or Instagram connection is required')
-    row = db.query(CommunicationAssociation).filter(
-        CommunicationAssociation.channel == key[0], CommunicationAssociation.client_identifier == key[1],
-        CommunicationAssociation.company_identifier == key[2], CommunicationAssociation.lead_id == lead.id,
-    ).with_for_update().first()
-    if not row:
+    field = META_ID_FIELDS[channel]
+    if getattr(lead, field) != client:
         raise HTTPException(404, 'This chat connection no longer exists')
-    db.delete(row)
-    db.query(MessageState).filter(MessageState.channel == key[0], MessageState.client_identifier == key[1],
-        MessageState.company_identifier == key[2], MessageState.lead_id == lead.id).update(
-        {MessageState.lead_id: None}, synchronize_session=False)
+    setattr(lead, field, None)
+    db.query(MessageState).filter(MessageState.channel == channel, MessageState.client_identifier == client,
+        MessageState.lead_id == lead.id).update({MessageState.lead_id: None}, synchronize_session=False)
     db.commit()
     return {'ok': True}

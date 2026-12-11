@@ -67,6 +67,69 @@ def migrate() -> None:
         from models import DispatchTrip, DispatchTripJob, TripLocation
         for model in (TripLocation, DispatchTrip, DispatchTripJob):
             model.__table__.create(connection, checkfirst=True)
+    # The Messenger chat switch on each lead (every existing lead starts on). Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'leads', 'messenger_chat_enabled', "BOOLEAN NOT NULL DEFAULT TRUE")
+    # Messenger and Instagram chats connected in the CRM: their customer ids go on the lead. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'leads', 'instagram_user_id', "VARCHAR(100)")
+        connected_chat_ids_to_leads(connection)
+
+
+# Per lead, its Messenger and Instagram chats connected in the CRM (communication_associations).
+CONNECTED_CHATS = (
+    "SELECT a.lead_id,"
+    " COUNT(DISTINCT a.client_identifier) AS ids, MIN(a.client_identifier) AS client_id,"
+    " COUNT(DISTINCT a.client_identifier) FILTER (WHERE a.channel = 'messenger') AS messenger_ids,"
+    " MIN(a.client_identifier) FILTER (WHERE a.channel = 'messenger') AS messenger_id,"
+    " COUNT(DISTINCT a.client_identifier) FILTER (WHERE a.channel = 'instagram') AS instagram_ids,"
+    " MIN(a.client_identifier) FILTER (WHERE a.channel = 'instagram') AS instagram_id"
+    " FROM communication_associations a WHERE a.channel IN ('messenger', 'instagram') GROUP BY a.lead_id"
+)
+ONE_CHAT = "chats.ids = 1"
+BOTH_CHATS = "chats.ids = 2 AND chats.messenger_ids = 1 AND chats.instagram_ids = 1"
+
+
+def _free(value: str) -> str:
+    """The id fits the column and belongs to this lead alone: no other lead has it, nor is it connected to another."""
+    return (f"({value} <> '' AND LENGTH({value}) <= 100"
+            f" AND NOT EXISTS (SELECT 1 FROM leads other WHERE other.id <> leads.id"
+            f" AND (other.facebook_user_id = {value} OR other.instagram_user_id = {value}))"
+            f" AND NOT EXISTS (SELECT 1 FROM communication_associations link WHERE link.client_identifier = {value}"
+            f" AND link.channel IN ('messenger', 'instagram') AND link.lead_id <> leads.id))")
+
+
+def connected_chat_ids_to_leads(connection) -> None:
+    """Each lead's Messenger or Instagram chat connected in the CRM: its customer id goes on the lead, as on a lead that
+    came with it. One chat: its id in facebook_user_id. One Messenger and one Instagram chat: the Messenger id in
+    facebook_user_id, the Instagram id in instagram_user_id. Only empty fields are filled (an id already on a lead never
+    changes), and only with an id that is this lead's alone. Every other lead with connected chats is left as it is and
+    listed in the log. The lead's last-updated time stays. Running it again changes nothing already done."""
+    one = connection.execute(text(
+        f"UPDATE leads SET facebook_user_id = chats.client_id FROM ({CONNECTED_CHATS}) chats"
+        f" WHERE leads.id = chats.lead_id AND {ONE_CHAT} AND COALESCE(leads.facebook_user_id, '') = ''"
+        f" AND {_free('chats.client_id')}"
+        " RETURNING leads.id")).scalars().all()
+    both = connection.execute(text(
+        f"UPDATE leads SET facebook_user_id = chats.messenger_id, instagram_user_id = chats.instagram_id"
+        f" FROM ({CONNECTED_CHATS}) chats WHERE leads.id = chats.lead_id AND {BOTH_CHATS}"
+        " AND COALESCE(leads.facebook_user_id, '') IN ('', chats.messenger_id)"
+        " AND COALESCE(leads.instagram_user_id, '') = ''"
+        f" AND {_free('chats.messenger_id')} AND {_free('chats.instagram_id')}"
+        " RETURNING leads.id")).scalars().all()
+    logger.info("Connected chat ids put on %s leads with one chat and %s leads with a Messenger and an Instagram chat",
+                len(one), len(both))
+    left = connection.execute(text(
+        "SELECT leads.id, leads.facebook_user_id, leads.instagram_user_id,"
+        " (SELECT STRING_AGG(link.channel || ' ' || link.client_identifier, ', ') FROM communication_associations link"
+        " WHERE link.lead_id = leads.id AND link.channel IN ('messenger', 'instagram'))"
+        f" FROM leads JOIN ({CONNECTED_CHATS}) chats ON chats.lead_id = leads.id"
+        f" WHERE NOT ({ONE_CHAT} AND COALESCE(leads.facebook_user_id, '') = chats.client_id)"
+        f" AND NOT ({BOTH_CHATS} AND COALESCE(leads.facebook_user_id, '') = chats.messenger_id"
+        " AND COALESCE(leads.instagram_user_id, '') = chats.instagram_id)")).all()
+    for lead_id, facebook_id, instagram_id, connected in left:
+        logger.warning("Lead %s left as it is: Facebook id %r, Instagram id %r, connected chats %s",
+                       lead_id, facebook_id or "", instagram_id or "", connected)
 
 
 if __name__ == "__main__":

@@ -73,7 +73,7 @@ def _queue_lead_options(relationship=None):
     return (
         lead.load_only(Lead.id, Lead.full_name, Lead.phone, Lead.status,
                        Lead.priority, Lead.created_at, Lead.created_time,
-                       Lead.facebook_user_id, Lead.company_id, Lead.assigned_to),
+                       Lead.facebook_user_id, Lead.instagram_user_id, Lead.company_id, Lead.assigned_to),
         lead.joinedload(Lead.company).load_only(
             Company.name, Company.phone, Company.timezone,
             Company.aircall_number_id, Company.facebook_page_id),

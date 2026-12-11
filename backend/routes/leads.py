@@ -1571,6 +1571,7 @@ def get_leads(
             # Any id, pasted whole: the lead's, its Facebook id, or one of its jobs' (each indexed).
             | (Lead.id == search.strip())
             | (Lead.facebook_user_id == search.strip())
+            | (Lead.instagram_user_id == search.strip())
             # Standalone (correlate(None)): the visibility filter of dispatch and foremen also reads lead_jobs.
             | Lead.id.in_(db.query(LeadJob.lead_id).filter(LeadJob.id == search.strip()).correlate(None))
         )
@@ -1719,17 +1720,27 @@ def get_lead(lead_id: str, user: User = Depends(get_current_user), db: Session =
     # The Email tab's number before its emails are read (email_leads is indexed by lead).
     from models import EmailLead
     result['email_count'] = db.query(EmailLead).filter(EmailLead.lead_id == lead.id).count()
-    channels = {row[0] for row in db.query(CommunicationAssociation.channel).filter(
-        CommunicationAssociation.lead_id == lead.id,
-        CommunicationAssociation.client_identifier == lead.facebook_user_id,
-        CommunicationAssociation.channel.in_(['messenger', 'instagram']),
-    ).all()} if lead.facebook_user_id else set()
-    if len(channels) == 1:
-        result['meta_platform'] = 'instagram' if 'instagram' in channels else 'facebook'
-    else:
-        source = (lead.source or '').strip().lower()
-        result['meta_platform'] = 'instagram' if source == 'instagram' else 'facebook' if source in ('facebook', 'messenger') else ''
+    result['messenger_chat_enabled'] = lead.messenger_chat_enabled is not False
+    result['instagram_user_id'] = lead.instagram_user_id or ''
+    source = (lead.source or '').strip().lower()
+    result['meta_platform'] = 'instagram' if source == 'instagram' else 'facebook' if source in ('facebook', 'messenger') else ''
     return result
+
+
+class MessengerChatSwitch(BaseModel):
+    enabled: bool
+
+
+@router.put("/leads/{lead_id}/messenger-chat")
+def set_messenger_chat(lead_id: str, body: MessengerChatSwitch, user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """The lead's Messenger chat switch: off, meta-webhook does not call the chat for its Messenger messages. Only the
+    switch changes (the lead's last-updated time stays)."""
+    lead = _get_visible_lead_or_404(lead_id, user, db)
+    db.query(Lead).filter(Lead.id == lead.id).update(
+        {Lead.messenger_chat_enabled: body.enabled, Lead.updated_at: Lead.updated_at}, synchronize_session=False)
+    db.commit()
+    return {"ok": True, "messenger_chat_enabled": body.enabled}
 
 
 def _smartmoving_reconnect_id(lead, db):

@@ -242,10 +242,11 @@ def calculate_followup_rows(leads_with_created_at, calls, messages, now):
             message_times.update(sms_by_phone_destination.get((client_phone, destination), []))
         for number_id in {company_number_id, rep_number_id} - {""}:
             message_times.update(sms_by_phone_number_id.get((client_phone, number_id), []))
-        facebook_user_id = str(lead.facebook_user_id or "").strip()
         facebook_page_id = str(lead.company.facebook_page_id or "").strip() if lead.company else ""
-        if facebook_user_id and facebook_page_id:
-            message_times.update(meta_by_user_page.get((facebook_user_id, facebook_page_id), []))
+        # The lead's Messenger and Instagram chats: its ids (facebook_user_id, instagram_user_id).
+        for meta_id in {str(lead.facebook_user_id or "").strip(), str(lead.instagram_user_id or "").strip()} - {""}:
+            if facebook_page_id:
+                message_times.update(meta_by_user_page.get((meta_id, facebook_page_id), []))
         message_attempts = _required_message_attempts(created_at, timezone_name, sorted(message_times), now)
         timeline = [*attempts, *(attempt for attempt in message_attempts if attempt["status"] != "not_sent")]
         # The UI presents each requirement by its deadline, so order the

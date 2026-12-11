@@ -3141,20 +3141,16 @@ class ImportChatFilesRequest(BaseModel):
 
 @router.post('/api/leads/{lead_id}/customer-page/import-chat-files')
 def import_chat_files(lead_id: str, body: ImportChatFilesRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    from models import CommunicationAssociation
     from db import conversations_table
     from boto3.dynamodb.conditions import Key
     from meta_attachment_archiver import archive_meta_attachments
     lead, access = staff_access(lead_id, user, db)
-    conversations = {(row.channel, row.client_identifier, row.company_identifier) for row in db.query(CommunicationAssociation).filter(
-        CommunicationAssociation.lead_id == lead_id, CommunicationAssociation.channel.in_(['messenger', 'instagram'])).all()}
-    if lead.facebook_user_id and lead.company and lead.company.facebook_page_id:
-        for channel in ('messenger', 'instagram'):
-            # Explicit links to another lead take precedence over a shared Facebook ID.
-            page = lead.company.facebook_page_id
-            association = db.query(CommunicationAssociation).filter_by(channel=channel, client_identifier=lead.facebook_user_id, company_identifier=page).first()
-            if not association or association.lead_id == lead_id:
-                conversations.add((channel, lead.facebook_user_id, page))
+    # The lead's chats: its ids (facebook_user_id, instagram_user_id), each one's Messenger and Instagram messages.
+    conversations = set()
+    if lead.company and lead.company.facebook_page_id:
+        for meta_id in {lead.facebook_user_id, lead.instagram_user_id} - {None, ''}:
+            for channel in ('messenger', 'instagram'):
+                conversations.add((channel, meta_id, lead.company.facebook_page_id))
     conversations = sorted(conversations)
     if body.conversation >= len(conversations):
         return {'done': True, 'imported': 0, 'failed': 0}

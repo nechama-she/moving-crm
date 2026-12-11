@@ -171,7 +171,7 @@ def _resolve_meta_lead_id(db, item: dict) -> str | None:
     rows = (
         db.query(Lead.id)
         .join(Company, Company.id == Lead.company_id)
-        .filter(Lead.facebook_user_id == user_id, Company.facebook_page_id == page_id)
+        .filter(or_(Lead.facebook_user_id == user_id, Lead.instagram_user_id == user_id), Company.facebook_page_id == page_id)
         .limit(2)
         .all()
     )
@@ -381,10 +381,11 @@ def _process_record(db, record: dict, event_id: str) -> tuple[bool, dict | None]
         return True, None
 
     lead_id = _valid_explicit_lead_id(db, item.get("lead_id"))
-    if not lead_id:
+    if not lead_id and channel == "sms":
         association = find_association(db, channel, client_identifier, company_identifier)
         lead_id = association.lead_id if association else None
     if not lead_id:
+        # A Messenger or Instagram chat's lead: the one with its id (facebook_user_id or instagram_user_id).
         lead_id = _resolve_sms_lead_id(db, item) if channel == "sms" else _resolve_meta_lead_id(db, item)
 
     if channel in {"messenger", "instagram"} and item.get("attachments"):

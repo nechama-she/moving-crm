@@ -23,7 +23,8 @@ def test_picker_searches_message_text_and_excludes_other_platforms_companies_and
     node.decorator_list = []
     node.args.defaults = []
     for arg in node.args.args: arg.annotation = None
-    namespace = dict(Company=Company, Lead=Lead, CommunicationAssociation=CommunicationAssociation)
+    from sqlalchemy import or_
+    namespace = dict(Company=Company, Lead=Lead, CommunicationAssociation=CommunicationAssociation, or_=or_)
     exec(compile(ast.Module(body=[node], type_ignores=[]), '<picker>', 'exec'), namespace)
     engine = create_engine('sqlite://')
     Base.metadata.create_all(engine)
@@ -32,7 +33,9 @@ def test_picker_searches_message_text_and_excludes_other_platforms_companies_and
         db.add(company)
         lead = Lead(id='target', full_name='Target', company_id='company')
         db.add_all([lead, Lead(id='linked', full_name='Linked', company_id='company', facebook_user_id='legacy')])
-        db.add(CommunicationAssociation(channel='messenger', client_identifier='connected', company_identifier='page', lead_id='linked', company_id='company', created_by='admin'))
+        # A chat is connected only by a lead's id (either field); a row in the old table connects nothing.
+        db.add(Lead(id='connected-lead', full_name='Connected', company_id='company', instagram_user_id='connected'))
+        db.add(CommunicationAssociation(channel='messenger', client_identifier='old', company_identifier='page', lead_id='linked', company_id='company', created_by='admin'))
         db.commit()
         rows = [dict(user_id=client, page_id=page, platform=platform, timestamp=stamp, text=text)
             for client, page, platform, stamp, text in [
@@ -62,22 +65,24 @@ def connection_functions():
     from sqlalchemy.dialects.postgresql import insert
     from communication_associations import normalized_key
     namespace = dict(Company=Company, Lead=Lead, CommunicationAssociation=CommunicationAssociation,
-                     datetime=datetime, timezone=timezone, HTTPException=HTTPException,
+                     datetime=datetime, timezone=timezone, HTTPException=HTTPException, Session=Session,
                      insert=insert, normalized_key=normalized_key, or_=or_,
                      _destination_scope=lambda db, channel, page: ({'company'}, set(), 'Test'))
     tree = ast.parse((BACKEND / 'routes/communication_associations.py').read_text())
     for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name in ('connect', 'disconnect', 'lead_meta_links'):
-            node.decorator_list = []
-            node.args.defaults = []
-            node.returns = None
-            for arg in node.args.args:
-                arg.annotation = None
+        names = [target.id for target in getattr(node, 'targets', []) if isinstance(target, ast.Name)]
+        if isinstance(node, ast.FunctionDef) and node.name in ('connect', 'disconnect', '_leads_with_meta_id') or 'META_ID_FIELDS' in names:
+            if isinstance(node, ast.FunctionDef):
+                node.decorator_list = []
+                node.args.defaults = []
+                node.returns = None
+                for arg in node.args.args:
+                    arg.annotation = None
             exec(compile(ast.Module(body=[node], type_ignores=[]), '<connection>', 'exec'), namespace)
     return namespace
 
 
-def test_connect_persists_link_rejects_reassignment_and_disconnects():
+def test_connect_saves_the_id_on_the_lead_and_disconnect_clears_it():
     from datetime import datetime, timezone
     import pytest
     from fastapi import HTTPException
@@ -86,9 +91,9 @@ def test_connect_persists_link_rejects_reassignment_and_disconnects():
     engine = create_engine('sqlite://')
     Base.metadata.create_all(engine)
     with Session(engine) as db:
-        lead = Lead(id='target', full_name='Target', company_id='company')
-        db.add_all([Company(id='company', name='Test', facebook_page_id='page'), lead,
-                    Lead(id='other', full_name='Other', company_id='company')])
+        lead = Lead(id='target', full_name='Target', company_id='company', facebook_user_id='old-chat')
+        other = Lead(id='other', full_name='Other', company_id='company')
+        db.add_all([Company(id='company', name='Test', facebook_page_id='page'), lead, other])
         state = MessageState(channel='messenger', message_id='message', client_identifier='client',
                              company_identifier='page', direction='inbound', occurred_at=datetime.now(timezone.utc))
         db.add(state)
@@ -100,30 +105,43 @@ def test_connect_persists_link_rejects_reassignment_and_disconnects():
         leads_module = SimpleNamespace(send_welcome_meta_on_connect=lambda lead, user_id, db: welcomed.append((lead.id, user_id)), **ROUTE_KEYS)
         with patch.dict(sys.modules, {'routes.leads': leads_module}):
             assert functions['connect'](body, admin, db)['ok']
-            assert welcomed == [('target', 'client')]  # A newly connected chat gets the welcome message.
+            assert lead.facebook_user_id == 'client'  # The new chat replaces the lead's Messenger id.
+            assert welcomed == [('target', 'client')]  # A chat no lead had gets the welcome message.
             body.only_if_unconnected = False
             assert functions['connect'](body, admin, db)['ok']
-            assert welcomed == [('target', 'client')]  # Connected before: not sent again.
-            body.only_if_unconnected = True
-        db.refresh(state)
-        assert state.lead_id == 'target'
-        body.lead_id = 'other'
-        with pytest.raises(HTTPException) as error:
-            functions['connect'](body, admin, db)
-        assert error.value.status_code == 409
-        assert db.query(CommunicationAssociation).one().lead_id == 'target'
-        body.lead_id = 'target'
-        with patch.dict(sys.modules, {'routes.leads': SimpleNamespace(_get_visible_lead_or_404=lambda *args: lead, **ROUTE_KEYS)}):
-            assert functions['lead_meta_links']('target', admin, db)['items'] == [
-                dict(channel='messenger', client_identifier='client', company_identifier='page')]
+            assert welcomed == [('target', 'client')]  # Already the lead's: not sent again.
+            db.refresh(state)
+            assert state.lead_id == 'target'
+            # Another lead's chat: refused when only an unconnected chat may be connected.
+            body.lead_id, body.only_if_unconnected = 'other', True
+            with pytest.raises(HTTPException) as error:
+                functions['connect'](body, admin, db)
+            assert error.value.status_code == 409
+            assert lead.facebook_user_id == 'client'
+            # Otherwise the id goes on this lead; the lead that had it keeps it, as any lead with an id does.
+            body.only_if_unconnected = False
+            assert functions['connect'](body, admin, db)['ok']
+            assert (other.facebook_user_id, lead.facebook_user_id) == ('client', 'client')
+            # Instagram: its own field.
+            instagram = SimpleNamespace(channel='instagram', client_identifier='ig-chat', company_identifier='page',
+                                        lead_id='other', only_if_unconnected=False)
+            assert functions['connect'](instagram, admin, db)['ok']
+            assert (other.facebook_user_id, other.instagram_user_id) == ('client', 'ig-chat')
+        with patch.dict(sys.modules, {'routes.leads': SimpleNamespace(_get_visible_lead_or_404=lambda *args: other, **ROUTE_KEYS)}):
             assert functions['disconnect'](body, admin, db)['ok']
+            assert (other.facebook_user_id, other.instagram_user_id) == (None, 'ig-chat')
+            assert functions['disconnect'](instagram, admin, db)['ok']
+            assert other.instagram_user_id is None
+            with pytest.raises(HTTPException) as error:  # Nothing left to disconnect.
+                functions['disconnect'](instagram, admin, db)
+            assert error.value.status_code == 404
         db.refresh(state)
         assert state.lead_id is None
-        assert db.query(CommunicationAssociation).count() == 0
+        assert db.query(CommunicationAssociation).count() == 0  # Messenger and Instagram never use the old table.
     engine.dispose()
 
 
-def test_connect_rejects_wrong_company_and_legacy_link():
+def test_connect_rejects_wrong_company_and_a_chat_another_lead_has():
     import pytest
     from fastapi import HTTPException
     functions = connection_functions()

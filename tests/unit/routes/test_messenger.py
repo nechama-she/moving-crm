@@ -46,7 +46,7 @@ class TestGetMessengerMessages:
 
 class TestPostMessengerMessage:
 
-    @patch("routes.meta.messenger._get_page_token", return_value="fake-token")
+    @patch("routes.meta.messenger._get_send_page_token", return_value="fake-token")
     @patch("routes.meta.messenger.urllib.request.urlopen")
     def test_send_success(self, mock_urlopen, mock_token, messenger_client):
         mock_resp = MagicMock()
@@ -75,7 +75,7 @@ class TestPostMessengerMessage:
         )
         assert resp.status_code == 422
 
-    @patch("routes.meta.messenger._get_page_token", return_value="fake-token")
+    @patch("routes.meta.messenger._get_send_page_token", return_value="fake-token")
     @patch("routes.meta.messenger.urllib.request.urlopen")
     def test_send_retries_on_http_error(self, mock_urlopen, mock_token, messenger_client):
         import urllib.error
@@ -96,3 +96,34 @@ class TestPostMessengerMessage:
             json={"message": "retry test", "page_id": "page123"},
         )
         assert resp.status_code == 200
+
+    @patch("routes.meta.messenger._get_page_token")
+    @patch("routes.meta.messenger.urllib.request.urlopen")
+    @patch("routes.meta.messenger.boto3.client")
+    def test_send_uses_the_page_sending_token(self, mock_boto_client, mock_urlopen, mock_old_token, messenger_client):
+        mock_boto_client.return_value.get_parameter.return_value = {"Parameter": {"Value": "send-token\n"}}
+        mock_resp = MagicMock()
+        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        mock_urlopen.return_value = mock_resp
+
+        resp = messenger_client.post("/api/meta/messenger/u1", json={"message": "hi", "page_id": "page123"})
+
+        assert resp.status_code == 200
+        mock_boto_client.return_value.get_parameter.assert_called_once_with(
+            Name="/meta-webhook/messenger-send-token/page123", WithDecryption=True)
+        assert mock_urlopen.call_args[0][0].full_url.endswith("access_token=send-token")
+        mock_old_token.assert_not_called()
+
+    @patch("routes.meta.messenger.urllib.request.urlopen")
+    @patch("routes.meta.messenger.boto3.client")
+    def test_send_without_a_sending_token_names_the_page(self, mock_boto_client, mock_urlopen, messenger_client):
+        from botocore.exceptions import ClientError
+        mock_boto_client.return_value.get_parameter.side_effect = ClientError(
+            {"Error": {"Code": "ParameterNotFound", "Message": "missing"}}, "GetParameter")
+
+        resp = messenger_client.post("/api/meta/messenger/u1", json={"message": "hi", "page_id": "page123"})
+
+        assert resp.status_code == 500
+        assert "page123" in resp.json()["detail"]
+        mock_urlopen.assert_not_called()

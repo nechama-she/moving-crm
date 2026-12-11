@@ -459,6 +459,10 @@ class Lead(Base):
     source = Column(String(50), default="facebook")
     # sources: facebook, website, referral, manual
     facebook_user_id = Column(String(100), index=True)
+    # A lead with both a Messenger and an Instagram chat: the Instagram id (the Messenger one is facebook_user_id).
+    instagram_user_id = Column(String(100))
+    # Off: meta-webhook does not call the chat for this lead's Messenger messages (the switch in the lead's chat).
+    messenger_chat_enabled = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     leadgen_id = Column(String(100), index=True)
     quote_number = Column(String(100), nullable=True)
     # The lead's own number (generate_lead_number); its jobs are numbered from it (job_number).
