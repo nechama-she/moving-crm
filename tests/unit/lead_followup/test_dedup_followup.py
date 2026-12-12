@@ -127,3 +127,43 @@ class TestDay2Day3Dedup:
         mod.record_sent_message.assert_called_once_with("opp-2", "day_2", "aircall")
         assert result["results"][0]["sms"]["skipped"] is True
         assert result["results"][1]["sms"]["sent"] is True
+
+    def test_lead_without_smartmoving_is_sent_once_by_its_own_id(self):
+        _setup(leads=[_lead_row(id="lead-1", smartmoving_id=None, created_time=None)])
+        mod.get_company_template = MagicMock(return_value="Hi {first_name}, {company_name} here")
+        result = mod.run(days_back=1, dry_run=False)
+
+        mod.get_opportunity.assert_not_called()
+        mod.was_already_sent.assert_called_with("lead-1", "day_2", "aircall")
+        mod.record_sent_message.assert_called_with("lead-1", "day_2", "aircall")
+        assert result["stats"]["sms_sent"] == 1
+
+    def test_text_naming_the_smartmoving_id_is_not_sent_without_one(self):
+        _setup(leads=[_lead_row(smartmoving_id=None)])
+        mod.get_company_template = MagicMock(return_value="Your inventory: {smartmoving_id}")
+        result = mod.run(days_back=1, dry_run=False)
+
+        mod.send_sms.assert_not_called()
+        assert result["results"][0]["qualifies"] is False
+
+    def test_lead_without_smartmoving_uses_its_crm_rep(self):
+        _setup(leads=[_lead_row(smartmoving_id=None, rep_name="Devin K")])
+        mod.get_company_template = MagicMock(return_value="Hi {first_name}")
+        mod.get_sales_rep_number = MagicMock(return_value="rep-line")
+        mod.get_sales_rep_info = MagicMock(return_value={"name": "Devin K", "phone": "555-7777"})
+        mod.run(days_back=1, dry_run=False)
+
+        mod.get_sales_rep_number.assert_called_with("Devin K")
+        assert mod.send_sms.call_args.kwargs["number_id"] == "rep-line"
+        assert mod.send_sms.call_args.kwargs["text"].endswith("Thanks, Devin K\n555-7777")
+
+    def test_lead_without_smartmoving_gets_it_only_at_crm_priority_0(self):
+        _setup(leads=[
+            _lead_row(id="a", smartmoving_id=None, priority=0, status="contacted"),
+            _lead_row(id="b", smartmoving_id=None, priority=1, status="new"),
+        ])
+        mod.get_company_template = MagicMock(return_value="Hi {first_name}")
+        result = mod.run(days_back=1, dry_run=False)
+
+        assert [r["qualifies"] for r in result["results"]] == [True, False]
+        mod.record_sent_message.assert_called_once_with("a", "day_2", "aircall")

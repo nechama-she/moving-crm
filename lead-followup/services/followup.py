@@ -100,7 +100,7 @@ def _should_send_sms(lead_status: str, status_val) -> bool:
     return (lead_status == "Priority 0" or not lead_status) and status_val in (0, 1, 3)
 
 
-def _render_followup_message(name: str, company_name: str, template: str | None = None) -> str:
+def _render_followup_message(name: str, company_name: str, template: str | None = None, smartmoving_id: str = "") -> str:
     tpl = template or SMS_MESSAGE_TEMPLATE
     # Support both new ({first_name}/{company_name}) and legacy ({name}/{company}) placeholders.
     return tpl.format(
@@ -108,6 +108,7 @@ def _render_followup_message(name: str, company_name: str, template: str | None 
         name=name,
         company_name=company_name,
         company=company_name,
+        smartmoving_id=smartmoving_id,
     )
 
 
@@ -134,12 +135,12 @@ def _build_signature(company_name: str, company_phone: str, opportunity: dict | 
     return _build_company_signature(company_name, company_phone)
 
 
-def _send_followup_sms(name: str, phone: str, company_name: str, company_phone: str, aircall_number_id: str | None, template: str = None, signature: str = "") -> dict:
+def _send_followup_sms(name: str, phone: str, company_name: str, company_phone: str, aircall_number_id: str | None, template: str = None, signature: str = "", smartmoving_id: str = "") -> dict:
     """Send a followup SMS to a lead. Returns result dict."""
     if not phone:
         return {"sent": False, "error": "no_phone_number"}
 
-    msg_text = _render_followup_message(name, company_name, template=template)
+    msg_text = _render_followup_message(name, company_name, template=template, smartmoving_id=smartmoving_id)
     if signature:
         msg_text = f"{msg_text}\n\n{signature}"
 
@@ -192,20 +193,18 @@ def run(days_back: int = 1, limit: int = 0, dry_run: bool = False) -> dict:
 
     for row in all_rows:
         name = row.get("full_name", "").strip()
-        opp_id = row.get("smartmoving_id", "").strip()
+        opp_id = (row.get("smartmoving_id") or "").strip()
 
-        if not opp_id:
-            stats["skipped"] += 1
-            results.append({"name": name, "result": "skipped_no_id"})
-            continue
-
-        opp_resp = get_opportunity(opp_id)
-        if "error" in opp_resp:
-            stats["errors"] += 1
-            results.append({"name": name, "opportunity_id": opp_id, "result": "error", "error": opp_resp["error"]})
-            continue
-
-        opp = opp_resp["data"]
+        if opp_id:
+            opp_resp = get_opportunity(opp_id)
+            if "error" in opp_resp:
+                stats["errors"] += 1
+                results.append({"name": name, "opportunity_id": opp_id, "result": "error", "error": opp_resp["error"]})
+                continue
+            opp = opp_resp["data"]
+        else:
+            # A lead without SmartMoving: its CRM rep.
+            opp: dict = {"salesAssignee": {"name": row.get("rep_name") or ""}}
         lead_status = opp.get("leadStatus", "")
         status_val = opp.get("status")
         try:
@@ -221,22 +220,32 @@ def run(days_back: int = 1, limit: int = 0, dry_run: bool = False) -> dict:
         company_template = get_company_template(str(row.get("company_id") or ""), template_key) or default_template
         template = company_template
 
-        qualifies = _should_send_sms(lead_status, status_val)
         sms_result = None
-        qualification_reason = "ok" if qualifies else f"status_{status_reason_val}_not_allowed"
+        if opp_id:
+            qualifies = _should_send_sms(lead_status, status_val)
+            qualification_reason = "ok" if qualifies else f"status_{status_reason_val}_not_allowed"
+        else:
+            # A lead without SmartMoving gets it at CRM priority 0 (the query already leaves out finished leads).
+            priority = row.get("priority") or 0
+            qualifies = priority == 0
+            qualification_reason = "ok" if qualifies else f"priority_{priority}_not_allowed"
+        # A text that names the SmartMoving id is not sent to a lead without one.
+        if qualifies and not opp_id and "{smartmoving_id}" in template:
+            qualifies = False
+            qualification_reason = "no_smartmoving_id"
 
         if has_client_contact:
             qualifies = False
             qualification_reason = "client_already_contacted"
 
             # If SmartMoving status is 0 and client has already contacted us, leave a note for the rep.
-            if status_val == 0:
+            if opp_id and status_val == 0:
                 note_text = "CRM note: client already made contact. Day 2/3 auto-followup was skipped. SmartMoving status should be changed."
                 note_resp = add_opportunity_note(opp_id, note_text)
                 if not note_resp.get("ok"):
                     logger.warning("Failed to add SmartMoving note for %s: %s", opp_id, note_resp.get("error"))
 
-        preview_message = _render_followup_message(name, row.get("company_name", ""), template=template) if qualifies else ""
+        preview_message = _render_followup_message(name, row.get("company_name", ""), template=template, smartmoving_id=opp_id) if qualifies else ""
         if qualifies:
             company_name = row.get("company_name", "")
             company_phone = row.get("company_phone", "")
@@ -255,20 +264,22 @@ def run(days_back: int = 1, limit: int = 0, dry_run: bool = False) -> dict:
             signature = _build_signature(company_name, company_phone, opportunity=opp)
 
             # Dedup: skip if already sent for this lead + day
-            if was_already_sent(opp_id, day_label, "aircall"):
+            # Sent once per lead and day: by its SmartMoving id, or by the lead's own id when it has none.
+            sent_key = opp_id or str(row.get("id") or "")
+            if was_already_sent(sent_key, day_label, "aircall"):
                 logger.info("SKIP %s (%s): %s already sent", name, opp_id, day_label)
                 sms_result = {"sent": False, "skipped": True, "reason": "already_sent"}
                 qualification_reason = "already_sent"
             elif dry_run:
-                msg_text = _render_followup_message(name, company_name, template=template)
+                msg_text = _render_followup_message(name, company_name, template=template, smartmoving_id=opp_id)
                 if signature:
                     msg_text = f"{msg_text}\n\n{signature}"
                 sms_result = {"sent": False, "dry_run": True, "would_send_to": phone, "message": msg_text}
                 logger.info("DRY RUN — would send to %s: %s", phone, msg_text)
             else:
-                sms_result = _send_followup_sms(name, phone, company_name, company_phone, aircall_number_id, template=template, signature=signature)
+                sms_result = _send_followup_sms(name, phone, company_name, company_phone, aircall_number_id, template=template, signature=signature, smartmoving_id=opp_id)
                 if sms_result.get("sent"):
-                    record_sent_message(opp_id, day_label, "aircall")
+                    record_sent_message(sent_key, day_label, "aircall")
                     if days_back == 2:
                         sheet_rows.append(row)
                 elif sms_result.get("error"):
