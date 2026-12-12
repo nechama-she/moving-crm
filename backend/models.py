@@ -59,6 +59,47 @@ class CompanyDocument(Base):
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class BillOfLadingForm(Base):
+    """The Bill of Lading PDF a company uses, uploaded in settings: kept as it looks, with the fields placed on it
+    (bill_of_lading_form_fields). One per company; uploading another replaces it."""
+    __tablename__ = 'bill_of_lading_forms'
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    company_id = Column(String(36), ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, unique=True)
+    file_name = Column(String(255), nullable=False)
+    pdf = Column(LargeBinary, nullable=False)
+    uploaded_by = Column(String(36), ForeignKey('users.id', ondelete='SET NULL'))
+    uploaded_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class BillOfLadingFormPage(Base):
+    """One page of an uploaded Bill of Lading form, and how its words were read to find the fields: 'text' (the PDF's
+    own text), 'ocr' (a scan, read from its picture) or 'unread' (no words found: its fields are placed by hand)."""
+    __tablename__ = 'bill_of_lading_form_pages'
+    form_id = Column(String(36), ForeignKey('bill_of_lading_forms.id', ondelete='CASCADE'), primary_key=True)
+    page = Column(Integer, primary_key=True)
+    read_by = Column(String(10), nullable=False)
+
+
+class BillOfLadingFormField(Base):
+    """A spot on the uploaded form filled from the move: which detail goes there, and whether it must have a value.
+    Its place is in shares of the page as shown (0 to 1, from the top left), so it fits any size the page is drawn at."""
+    __tablename__ = 'bill_of_lading_form_fields'
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    form_id = Column(String(36), ForeignKey('bill_of_lading_forms.id', ondelete='CASCADE'), nullable=False, index=True)
+    page = Column(Integer, nullable=False)
+    # A key of bol_form_fields.SOURCES.
+    source = Column(String(40), nullable=False)
+    # For a signature and its date: which of the customer's signatures, from 1.
+    signature_number = Column(Integer)
+    left = Column(Float, nullable=False)
+    top = Column(Float, nullable=False)
+    width = Column(Float, nullable=False)
+    height = Column(Float, nullable=False)
+    mandatory = Column(Boolean, nullable=False, default=False)
+    # The label on the form the field was found next to; empty when placed by hand.
+    found_label = Column(String(200), nullable=False, default='')
+
+
 class BillOfLadingSignature(Base):
     """One signature spot of a Bill of Lading, signed: the PDF with every spot signed so far, for the signed estimate
     it was filled from."""

@@ -75,6 +75,11 @@ def migrate() -> None:
     with engine.begin() as connection:
         add_column(connection, 'leads', 'instagram_user_id', "VARCHAR(100)")
         connected_chat_ids_to_leads(connection)
+    # The Bill of Lading form each company uploads in settings: its PDF, pages and fields. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        from models import BillOfLadingForm, BillOfLadingFormField, BillOfLadingFormPage
+        for model in (BillOfLadingForm, BillOfLadingFormPage, BillOfLadingFormField):
+            model.__table__.create(connection, checkfirst=True)
 
 
 # Per lead, its Messenger and Instagram chats connected in the CRM (communication_associations).

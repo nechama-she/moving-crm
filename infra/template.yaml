@@ -1508,6 +1508,10 @@ Resources:
               - Effect: Allow
                 Action: sns:Publish
                 NotResource: !Sub "arn:aws:sns:*:${AWS::AccountId}:*"
+              # Reading scanned Bill of Lading forms uploaded in settings (Textract has no resource-level permissions).
+              - Effect: Allow
+                Action: textract:DetectDocumentText
+                Resource: "*"
 
               - Effect: Allow
                 Action:

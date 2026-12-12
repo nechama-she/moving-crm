@@ -1,0 +1,45 @@
+.bol-form { margin-top: 20px; }
+.company-documents .bol-form input[type=file][hidden] { display: none; }
+.bol-form-empty { max-width: 650px; padding: 24px; background: white; border: 1px dashed #b8c6d4; border-radius: 8px; }
+.bol-form-empty h2 { margin: 0 0 8px; font-size: 20px; }
+.bol-form-empty p { line-height: 1.5; }
+.bol-form-header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
+.bol-form-header > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bol-form-header strong { overflow-wrap: anywhere; }
+.bol-form-header small, .bol-form-note { color: #5b6b7c; font-size: 13px; }
+.bol-form-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
+.bol-form-pages { max-height: calc(100dvh - 160px); overflow-y: auto; padding: 12px; background: #eef1f4; border-radius: 8px; }
+.bol-form-panel { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 16px; max-height: calc(100dvh - 160px); overflow-y: auto; }
+.bol-form-panel > section { padding: 14px; background: white; border: 1px solid #d6dee7; border-radius: 8px; }
+.bol-form-panel h3 { margin: 0 0 10px; font-size: 15px; }
+.bol-form-panel h4 { margin: 10px 0 4px; font-size: 13px; color: #5b6b7c; }
+.company-documents .bol-form-panel select { margin: 6px 0 12px; }
+.bol-form-panel ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.company-documents .bol-form-panel li button { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; padding: 6px 10px; text-align: left; color: #16324a; }
+.company-documents .bol-form-panel li button[aria-current=true] { background: #eaf4ff; border-color: #0b5cab; }
+.bol-form-panel li small { flex-shrink: 0; color: #b42318; font-size: 12px; }
+.bol-form-check { display: flex !important; align-items: center; gap: 8px; margin-bottom: 12px; }
+.bol-form-hint { margin: 0 0 8px; font-size: 13px; color: #0b5cab; }
+.bol-form-page { position: relative; max-width: 900px; margin: 0 auto 12px; box-shadow: 0 1px 4px rgb(0 0 0 / 20%); background: #fff; }
+.bol-form-page canvas { display: block; width: 100%; height: auto; }
+/* The fields over the page: dragged to move, by the corner to resize. */
+.bol-form-overlay { position: absolute; inset: 0; }
+.bol-form-overlay.is-adding, .bol-form-field { touch-action: none; }
+.bol-form-overlay.is-adding { cursor: crosshair; }
+.bol-form-field { position: absolute; box-sizing: border-box; display: flex; align-items: flex-start; overflow: hidden; border: 1.5px solid #0b5cab; border-radius: 3px; background: rgb(11 92 171 / 12%); cursor: move; user-select: none; }
+.bol-form-field.is-signature { border-color: #b26a00; background: rgb(255 179 0 / 18%); }
+.bol-form-field.is-selected { border-width: 2px; box-shadow: 0 0 0 3px rgb(11 92 171 / 30%); z-index: 1; }
+.bol-form-field.is-drawing { border-style: dashed; pointer-events: none; }
+.bol-form-field:focus-visible { outline: 2px solid #0b5cab; outline-offset: 2px; }
+.bol-form-overlay.is-adding .bol-form-field { pointer-events: none; }
+.bol-form-field-name { padding: 0 3px; font-size: clamp(8px, 1vw, 11px); line-height: 1.3; color: #0b3d6e; white-space: nowrap; background: rgb(255 255 255 / 80%); border-bottom-right-radius: 3px; }
+.bol-form-field.is-signature .bol-form-field-name { color: #6d4100; }
+.bol-form-field-name b { margin-left: 2px; color: #b42318; }
+.bol-form-resize { position: absolute; right: 0; bottom: 0; width: 10px; height: 10px; background: #0b5cab; cursor: nwse-resize; }
+.bol-form-field.is-signature .bol-form-resize { background: #b26a00; }
+@media (pointer: coarse) { .bol-form-resize { width: 18px; height: 18px; } }
+@media (max-width: 900px) { .bol-form-layout { grid-template-columns: 1fr; } .bol-form-panel { position: static; max-height: none; } .bol-form-pages { max-height: 75dvh; } }
+html.aur-dark .bol-form-empty, html.aur-dark .bol-form-panel > section { background-color: var(--aur-surface); border-color: var(--aur-accent-line); }
+html.aur-dark .bol-form-pages { background-color: var(--aur-bg); }
+html.aur-dark .bol-form-header small, html.aur-dark .bol-form-note, html.aur-dark .bol-form-panel h4 { color: var(--aur-muted); }
+html.aur-dark .company-documents .bol-form-panel li button { color: var(--aur-ink); }

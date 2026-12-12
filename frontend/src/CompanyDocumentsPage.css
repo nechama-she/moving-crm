@@ -1,6 +1,9 @@
 .company-documents { max-width: 1200px; margin: auto; padding: 24px; color: #16324a; }
 .company-documents label { display: block; font-weight: 600; }
 .company-documents input:not([type=checkbox]), .company-documents select { box-sizing: border-box; display: block; width: 100%; max-width: 650px; padding: 10px; margin: 6px 0 16px; border: 1px solid #b8c6d4; border-radius: 6px; font: inherit; }
+.company-documents-tabs { display: flex; gap: 4px; margin: 4px 0 0; border-bottom: 1px solid #b8c6d4; }
+.company-documents .company-documents-tabs button { min-height: 44px; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; color: #405468; font-weight: 600; }
+.company-documents .company-documents-tabs button[aria-selected=true] { color: #0b5cab; border-bottom-color: #0b5cab; }
 .company-documents-layout { display: grid; grid-template-columns: 230px minmax(0,1fr); gap: 24px; margin-top: 24px; }
 .company-documents nav { display: flex; flex-direction: column; gap: 8px; }
 .company-documents button { padding: 10px 12px; min-height: 44px; border: 1px solid #b8c6d4; border-radius: 6px; background: white; color: #0b5cab; cursor: pointer; font: inherit; }
@@ -27,3 +30,6 @@
 .company-field-picker > p { font-size: 13px; color: #64748b; margin: 10px; }
 @media (pointer: coarse) { .company-field-results button { min-height: 44px; } }
 @media (max-width: 700px) { .company-documents { padding: 16px; } .company-documents-layout { grid-template-columns: 1fr; } .company-documents nav { max-height: 180px; overflow-y: auto; } .company-documents-editor { padding: 12px; } }
+html.aur-dark .company-documents .company-documents-tabs { border-bottom-color: var(--aur-accent-line); }
+html.aur-dark .company-documents .company-documents-tabs button { border: 0; border-bottom: 3px solid transparent; background-color: transparent; color: var(--aur-muted); }
+html.aur-dark .company-documents .company-documents-tabs button[aria-selected=true] { color: var(--aur-accent-ink); border-bottom-color: var(--aur-accent); }

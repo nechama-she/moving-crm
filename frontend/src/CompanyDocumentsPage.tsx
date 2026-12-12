@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { API_BASE } from './apiConfig';
 import { authHeaders, useAuth } from './AuthContext';
+import BillOfLadingFormTab from './BillOfLadingFormTab';
 import './CompanyDocumentsPage.css';
 
 type Company = { id: string; name: string };
@@ -13,6 +14,9 @@ const DOCUMENT_USES: Record<string, string> = { estimate: 'Estimate', work_order
 
 export default function CompanyDocumentsPage() {
   const { token } = useAuth();
+  // The tab shown: the documents, or the company's own Bill of Lading form.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = searchParams.get('tab') === 'bill-of-lading-form' ? 'bill-of-lading-form' : 'documents';
   const [companies, setCompanies] = useState<Company[]>([]);
   const [companyId, setCompanyId] = useState('');
   const [documents, setDocuments] = useState<CompanyDocument[]>([]);
@@ -142,6 +146,16 @@ export default function CompanyDocumentsPage() {
     <label>Company<select value={companyId} disabled={busy} onChange={e => { if (maySwitch()) setCompanyId(e.target.value); }}>
       {companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
     </select></label>
+    <div className="company-documents-tabs" role="tablist" aria-label="Company documents">
+      {([['documents', 'Documents'], ['bill-of-lading-form', 'Bill of Lading form']] as const).map(([key, label]) => <button key={key} type="button" role="tab"
+        id={`company-documents-tab-${key}`} aria-controls={`company-documents-panel-${key}`} aria-selected={tab === key}
+        onClick={() => setSearchParams(key === 'documents' ? {} : { tab: key }, { replace: true })}>{label}</button>)}
+    </div>
+    {tab === 'bill-of-lading-form' && <div role="tabpanel" id="company-documents-panel-bill-of-lading-form" aria-labelledby="company-documents-tab-bill-of-lading-form">
+      <BillOfLadingFormTab companyId={companyId} />
+    </div>}
+    {/* Kept while the other tab shows, so a document being edited stays as it is. */}
+    <div role="tabpanel" id="company-documents-panel-documents" aria-labelledby="company-documents-tab-documents" hidden={tab !== 'documents'}>
     <div className="company-documents-layout"><nav aria-label="Company documents">
       {documents.map(row => <button key={row.key} type="button" disabled={busy} aria-current={draft?.key === row.key ? 'page' : undefined} onClick={() => { if (maySwitch()) { setDraft(row); setDirty(false); setPreview(null); setLinkOpen(false); } }}>{row.title} ({DOCUMENT_USES[row.used_in] || 'Estimate'}){!row.enabled && ' (disabled)'}</button>)}
       <button type="button" disabled={!companyId || busy} onClick={() => { if (maySwitch()) { setDraft({ key: crypto.randomUUID(), title: 'New document', body_html: '', move_type: 'Long Distance', used_in: 'estimate', enabled: true, revision: 0 }); setDirty(true); setPreview(null); setLinkOpen(false); } }}>Add document</button>
@@ -207,5 +221,6 @@ export default function CompanyDocumentsPage() {
       {preview !== null && <article className="company-documents-preview"><h2>Preview</h2><div dangerouslySetInnerHTML={{ __html: preview }} /></article>}
     </section>}
     </div><p role="status">{message || (busy ? 'Loading...' : '')}</p>
+    </div>
   </main>;
 }
