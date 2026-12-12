@@ -1,5 +1,6 @@
-/* The form tab uses the screen's whole width, so the form is shown as big as there is room for. */
-.company-documents.is-bol-form { max-width: none; }
+/* The form tab uses the screen's whole width, so the form is shown as big as there is room for. The page sits in the
+ * app's flex column with auto margins, which would shrink it to its text's width: width 100% makes it take the room. */
+.company-documents.is-bol-form { box-sizing: border-box; width: 100%; max-width: none; }
 .bol-form { margin-top: 20px; container-type: inline-size; }
 .company-documents .bol-form input[type=file][hidden] { display: none; }
 .bol-form-empty { max-width: 650px; padding: 24px; background: white; border: 1px dashed #b8c6d4; border-radius: 8px; }
