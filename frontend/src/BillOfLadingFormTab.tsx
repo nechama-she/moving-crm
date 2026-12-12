@@ -25,23 +25,44 @@ const MIN_SIZE = 0.01;
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 const percent = (place: Place) => ({ left: `${place.left * 100}%`, top: `${place.top * 100}%`, width: `${place.width * 100}%`, height: `${place.height * 100}%` });
 
-/** The uploaded PDF's pages, drawn to fit the width, with what overlay gives for each page (by its index) laid over it. */
+// The widest a page is shown; the CSS keeps .bol-form-page to the same.
+const MAX_PAGE_WIDTH = 900;
+
+/** The uploaded PDF's pages, drawn to fit the width, with what overlay gives for each page (by its index) laid over it.
+ * The PDF is read once; when the space gets wider or narrower the pages are drawn again, sharp at the new size. */
 function FormPages({ url, overlay }: { url: string; overlay: (page: number) => ReactNode }) {
   const container = useRef<HTMLDivElement>(null);
+  const [pdf, setPdf] = useState<import('pdfjs-dist').PDFDocumentProxy>();
+  const [width, setWidth] = useState(0);
   const [pages, setPages] = useState<HTMLCanvasElement[]>([]);
   const [error, setError] = useState('');
   useEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setWidth(Math.min(Math.round(element.clientWidth), MAX_PAGE_WIDTH)));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
     let cancelled = false;
     let task: { destroy: () => Promise<void> } | null = null;
-    setPages([]); setError('');
+    setPdf(undefined); setPages([]); setError('');
     (async () => {
       const pdfjs = await import('pdfjs-dist');
       const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
       pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
       const loading = pdfjs.getDocument(url);
       task = loading;
-      const pdf = await loading.promise;
-      const width = container.current?.clientWidth || 800;
+      const loaded = await loading.promise;
+      if (!cancelled) setPdf(loaded);
+    })().catch(reason => { if (!cancelled) setError((reason as Error).message || 'Could not show the PDF.'); });
+    return () => { cancelled = true; void task?.destroy(); };
+  }, [url]);
+  useEffect(() => {
+    if (!pdf || !width) return;
+    let cancelled = false;
+    // Drawn again after the size settles, not on every step of a window being resized.
+    const timer = window.setTimeout(() => void (async () => {
       const drawn: HTMLCanvasElement[] = [];
       for (let number = 1; number <= pdf.numPages; number += 1) {
         const page = await pdf.getPage(number);
@@ -53,11 +74,11 @@ function FormPages({ url, overlay }: { url: string; overlay: (page: number) => R
         await page.render({ canvasContext: canvas.getContext('2d')!, viewport, transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] }).promise;
         if (cancelled) return;
         drawn.push(canvas);
-        setPages([...drawn]);
       }
-    })().catch(reason => { if (!cancelled) setError((reason as Error).message || 'Could not show the PDF.'); });
-    return () => { cancelled = true; void task?.destroy(); };
-  }, [url]);
+      setPages(drawn);
+    })().catch(reason => { if (!cancelled) setError((reason as Error).message || 'Could not show the PDF.'); }), 150);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [pdf, width]);
   return <div ref={container} role="document" aria-label="Bill of Lading form">
     {error && <p role="alert">Could not show the PDF. ({error})</p>}
     {!error && !pages.length && <p role="status">Loading PDF...</p>}
