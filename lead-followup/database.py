@@ -74,18 +74,17 @@ def get_company_timezones():
 
 
 def get_leads_for_followup(window_start, window_end, limit=0, company_id=None):
-    """Query leads from Postgres that were created in the given time window and have a smartmoving_id."""
+    """Query leads from Postgres that were created in the given time window (with or without SmartMoving)."""
     engine = get_engine()
     sql = """
         SELECT l.id, l.company_id, l.full_name, l.phone, l.email, l.smartmoving_id, l.facebook_user_id,
-               l.created_at, l.created_time, l.status, l.pickup_zip, l.delivery_zip, l.move_size,
+               l.created_at, l.created_time, l.status, l.priority, l.pickup_zip, l.delivery_zip, l.move_size,
                c.name as company_name, c.phone as company_phone,
-               c.aircall_number_id, c.timezone as company_timezone
+               c.aircall_number_id, c.timezone as company_timezone, u.name as rep_name
         FROM leads l
         JOIN companies c ON l.company_id = c.id
-        WHERE l.smartmoving_id IS NOT NULL
-          AND l.created_time IS NOT NULL
-                    AND lower(coalesce(l.status, '')) NOT IN ('booked', 'scheduled', 'completed', 'lost', 'cancelled')
+        LEFT JOIN users u ON u.id = l.assigned_to
+        WHERE lower(coalesce(l.status, '')) NOT IN ('booked', 'scheduled', 'completed', 'lost', 'cancelled')
           AND l.created_at >= :window_start
           AND l.created_at < :window_end
     """
