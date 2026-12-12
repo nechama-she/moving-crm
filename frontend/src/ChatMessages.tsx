@@ -423,32 +423,7 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
         const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
         throw new Error(err.detail || `HTTP ${res.status}`);
       }
-      // Add the sent message to the local list immediately
-      const now = Date.now() / 1000;
-      if (activeTab === "messages") {
-        const appendSentMessage = (prev: Message[]): Message[] => [...prev, {
-          message_id: `local-${now}`,
-          timestamp: now,
-          text: replyText.trim(),
-          direction: "sent",
-          company_name: companyName,
-          number_id: body.aircall_number_id,
-        }];
-        if (smsNumberTab === "company") {
-          setCompanySmsMessages(appendSentMessage);
-        } else {
-          setRepSmsMessages(appendSentMessage);
-        }
-      } else {
-        setMessages((prev) => [...prev, {
-          message_id: `local-${now}`,
-          timestamp: now,
-          text: replyText.trim(),
-          role: "agent",
-          platform: "messenger",
-          page_id: messengerPageId,
-        }]);
-      }
+      // The reply shows when the saved message comes back live (useRealtimeUpdates above).
       setReplyText("");
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Send failed";
