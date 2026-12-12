@@ -112,14 +112,16 @@ def get_company_template(db: Session, company_id: str, key: str) -> str:
 
 def company_templates(db: Session, company_id: str, *kinds) -> dict[str, str]:
     """A company's templates of the given kinds (SMS, EMAIL, META): each its own, else the system default (empty when
-    neither). Two queries for any number of kinds."""
+    neither). An email is only ever the company's own: its system default is there to copy from, never sent. Two
+    queries for any number of kinds."""
     row = (
         db.query(CompanyMessageTemplate)
         .filter(CompanyMessageTemplate.company_id == company_id)
         .first()
     )
     defaults = _system_defaults(db, *kinds)
-    return {key: ((getattr(row, key, "") or "").strip() if row else "") or defaults[key] for key in defaults}
+    return {key: ((getattr(row, key, "") or "").strip() if row else "")
+            or ("" if key in EMAIL_TEMPLATE_KEYS else defaults[key]) for key in defaults}
 
 
 _PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
