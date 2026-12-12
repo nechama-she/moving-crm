@@ -10,11 +10,13 @@ type FormField = {
 };
 type Place = Pick<FormField, 'left' | 'top' | 'width' | 'height'>;
 type FormState = {
-  form: { file_name: string; uploaded_at: string; size: number } | null;
+  form: ({ file_name: string; uploaded_at: string; size: number } & FormSettings) | null;
   pages: { page: number; read_by: 'text' | 'ocr' | 'unread' }[];
   fields: FormField[];
   sources: Source[];
 };
+// As on every company document: its name, the paperwork it goes with, the moves it is for, and whether it is included.
+export type FormSettings = { title: string; used_in: string; move_type: string; enabled: boolean };
 type Drag = { id: string; mode: 'move' | 'resize'; x: number; y: number; start: FormField; rect: DOMRect; change?: Partial<FormField> };
 type Draw = { page: number; x: number; y: number; rect: DOMRect; place: Place };
 
@@ -90,7 +92,11 @@ function FormPages({ url, overlay }: { url: string; overlay: (page: number) => R
 }
 
 /** Settings: the company's own Bill of Lading PDF, as it looks, with the fields filled from the move placed on it. */
-export default function BillOfLadingFormTab({ companyId }: { companyId: string }) {
+/** shown: whether the page shows the form now. Kept while hidden so the list can name it (onSummary: its settings, null
+ * when none is uploaded, undefined while loading); its PDF is loaded only once it is first shown. */
+export default function BillOfLadingFormTab({ companyId, shown, uses, onSummary }: {
+  companyId: string; shown: boolean; uses: Record<string, string>; onSummary: (settings: FormSettings | null | undefined) => void;
+}) {
   const { token } = useAuth();
   const [state, setState] = useState<FormState>();
   const [pdfUrl, setPdfUrl] = useState('');
@@ -122,11 +128,20 @@ export default function BillOfLadingFormTab({ companyId }: { companyId: string }
     api(base, 'GET', undefined, controller.signal).then(setState).catch(e => { if (!controller.signal.aborted) setMessage(e.message); });
     return () => controller.abort();
   }, [companyId, token]);
-  // The PDF, loaded again when another one is uploaded.
+  const form = state?.form;
+  useEffect(() => {
+    onSummary(state === undefined ? undefined : form && { title: form.title, used_in: form.used_in, move_type: form.move_type, enabled: form.enabled });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state === undefined, form?.title, form?.used_in, form?.move_type, form?.enabled]);
+  const [title, setTitle] = useState('');
+  useEffect(() => setTitle(form?.title || ''), [form?.title]);
+  // The PDF, loaded once the form is first shown, and again when another one is uploaded.
+  const [opened, setOpened] = useState(shown);
+  useEffect(() => { if (shown) setOpened(true); }, [shown]);
   const uploadedAt = state?.form?.uploaded_at;
   useEffect(() => {
     setPdfUrl('');
-    if (!uploadedAt) return;
+    if (!uploadedAt || !opened) return;
     const controller = new AbortController();
     let url = '';
     fetch(`${base}/pdf`, { headers: authHeaders(token), signal: controller.signal })
@@ -134,13 +149,33 @@ export default function BillOfLadingFormTab({ companyId }: { companyId: string }
       .then(blob => { url = URL.createObjectURL(blob); setPdfUrl(url); })
       .catch(e => { if (!controller.signal.aborted) setMessage(e.message); });
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [uploadedAt, base, token]);
+  }, [uploadedAt, base, token, opened]);
   useEffect(() => {
     if (!adding) return;
     const cancel = (event: KeyboardEvent) => { if (event.key === 'Escape') { setAdding(false); setDrawing(undefined); } };
     window.addEventListener('keydown', cancel);
     return () => window.removeEventListener('keydown', cancel);
   }, [adding]);
+
+  async function saveSettings(change: Partial<FormSettings>) {
+    if (!state?.form) return;
+    const before = state.form;
+    setState(current => current?.form ? { ...current, form: { ...current.form, ...change } } : current);
+    try {
+      const saved = await api(base, 'PATCH', change);
+      setState(current => current?.form ? { ...current, form: { ...current.form, ...saved } } : current);
+    } catch (e) {
+      setState(current => current?.form ? { ...current, form: { ...current.form, ...before } } : current);
+      setTitle(before.title);
+      setMessage((e as Error).message);
+    }
+  }
+  function saveTitle() {
+    const value = title.trim();
+    if (!state?.form || value === state.form.title) return;
+    if (!value) { setTitle(state.form.title); setMessage('Give the form a name.'); return; }
+    void saveSettings({ title: value });
+  }
 
   async function upload(file: File) {
     if (state?.form && !window.confirm('Replace the form with this PDF? The fields on the current form are removed, and the fields are found again on the new one.')) {
@@ -292,6 +327,12 @@ export default function BillOfLadingFormTab({ companyId }: { companyId: string }
       <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>{busy ? 'Reading the form...' : 'Replace PDF'}</button>
       {input}
     </div>
+    <label>Document name<input value={title} maxLength={200} onChange={event => setTitle(event.target.value)} onBlur={saveTitle}
+      onKeyDown={event => { if (event.key === 'Enter') saveTitle(); }} /></label>
+    <div className="company-documents-options"><label>Used in<select value={state.form.used_in} onChange={event => void saveSettings({ used_in: event.target.value })}>
+      {Object.entries(uses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <label>Include for<select value={state.form.move_type} onChange={event => void saveSettings({ move_type: event.target.value })}><option>Long Distance</option><option>Local</option><option value="All">All moves</option></select></label>
+      <label><input type="checkbox" checked={state.form.enabled} onChange={event => void saveSettings({ enabled: event.target.checked })} /> Include in {uses[state.form.used_in]?.toLowerCase() || 'estimate'}</label></div>
     {unread.length > 0 && <p role="alert">{pages(unread)} could not be read. Place the fields there by hand.</p>}
     {scanned.length > 0 && <p className="bol-form-note">{pages(scanned)} {scanned.length > 1 ? 'are scans' : 'is a scan'}: check {scanned.length > 1 ? 'their' : 'its'} fields closely.</p>}
     <p role="status">{message}</p>

@@ -37,6 +37,14 @@ class FieldChange(BaseModel):
     mandatory: bool | None = None
 
 
+class FormSettings(BaseModel):
+    """The form's name, use, moves and include switch, checked as on every company document; only what changed."""
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    used_in: str | None = Field(default=None, pattern=r'^(estimate|work_order|bill_of_lading)$')
+    move_type: str | None = Field(default=None, pattern=r'^(Long Distance|Local|All)$')
+    enabled: bool | None = None
+
+
 def _sources():
     from bol_form_fields import SOURCES
     return [{'key': key, 'label': label, 'numbered': numbered} for key, (label, numbered) in SOURCES.items()]
@@ -62,9 +70,14 @@ def _payload(db, form):
     pages = db.query(BillOfLadingFormPage).filter_by(form_id=form.id).order_by(BillOfLadingFormPage.page).all()
     fields = db.query(BillOfLadingFormField).filter_by(form_id=form.id).order_by(
         BillOfLadingFormField.page, BillOfLadingFormField.top, BillOfLadingFormField.left).all()
-    return {'form': {'file_name': form.file_name, 'uploaded_at': form.uploaded_at.isoformat() + 'Z', 'size': len(form.pdf)},
+    return {'form': {'file_name': form.file_name, 'uploaded_at': form.uploaded_at.isoformat() + 'Z', 'size': len(form.pdf),
+                     **_settings(form)},
             'pages': [{'page': page.page, 'read_by': page.read_by} for page in pages],
             'fields': [_field(field) for field in fields], 'sources': _sources()}
+
+
+def _settings(form):
+    return {'title': form.title, 'used_in': form.used_in, 'move_type': form.move_type, 'enabled': form.enabled}
 
 
 def _check(db, form, values):
@@ -124,6 +137,23 @@ def upload_bill_of_lading_form(company_id: str, file: UploadFile = File(...), us
     db.add_all([BillOfLadingFormField(form_id=form.id, **field) for field in fields])
     db.commit()
     return _payload(db, form)
+
+
+@router.patch('/{company_id}/bill-of-lading-form')
+def change_bill_of_lading_form(company_id: str, body: FormSettings, _=Depends(require_admin), db: Session = Depends(get_db)):
+    """Saves the form's name, use, moves or include switch: only those sent."""
+    form = _form(db, company_id)
+    changes = body.model_dump(exclude_unset=True)
+    if 'title' in changes:
+        changes['title'] = (changes['title'] or '').strip()
+        if not changes['title']:
+            raise HTTPException(422, 'Give the form a name.')
+    for key, value in changes.items():
+        if value is None:
+            raise HTTPException(422, f'Choose a value for {key}.')
+        setattr(form, key, value)
+    db.commit()
+    return _settings(form)
 
 
 @router.get('/{company_id}/bill-of-lading-form/pdf')

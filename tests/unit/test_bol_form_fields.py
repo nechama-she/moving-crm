@@ -286,3 +286,21 @@ def test_a_file_that_is_not_a_usable_pdf_keeps_the_form_before_it(api):
         with pytest.raises(HTTPException, match=message):
             upload(module, db, data, 'Other.pdf')
     assert module.bill_of_lading_form('co', None, db)['form']['file_name'] == 'Our BOL.pdf'
+
+
+def test_the_form_has_a_name_use_moves_and_include_switch_like_every_document(api):
+    module, db = api
+    pdf, _ = form_pdf()
+    form = upload(module, db, pdf)['form']
+    # Not included until the company turns it on.
+    assert (form['title'], form['used_in'], form['move_type'], form['enabled']) == ('Bill of Lading form', 'bill_of_lading', 'Long Distance', False)
+    saved = module.change_bill_of_lading_form('co', module.FormSettings(title='  Our BOL  ', enabled=True), None, db)
+    assert saved == {'title': 'Our BOL', 'used_in': 'bill_of_lading', 'move_type': 'Long Distance', 'enabled': True}
+    module.change_bill_of_lading_form('co', module.FormSettings(used_in='work_order', move_type='All'), None, db)
+    # Kept when another PDF is uploaded.
+    form = upload(module, db, pdf, 'New BOL.pdf')['form']
+    assert (form['title'], form['used_in'], form['move_type'], form['enabled']) == ('Our BOL', 'work_order', 'All', True)
+    with pytest.raises(HTTPException, match='name'):
+        module.change_bill_of_lading_form('co', module.FormSettings(title='   '), None, db)
+    with pytest.raises(ValueError):
+        module.FormSettings(used_in='invoice')

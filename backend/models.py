@@ -69,6 +69,11 @@ class BillOfLadingForm(Base):
     pdf = Column(LargeBinary, nullable=False)
     uploaded_by = Column(String(36), ForeignKey('users.id', ondelete='SET NULL'))
     uploaded_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    # As on every company document: its name, the paperwork it goes with, the moves it is for, and whether it is included.
+    title = Column(String(200), nullable=False, default='Bill of Lading form', server_default='Bill of Lading form')
+    used_in = Column(String(30), nullable=False, default='bill_of_lading', server_default='bill_of_lading')
+    move_type = Column(String(30), nullable=False, default='Long Distance', server_default='Long Distance')
+    enabled = Column(Boolean, nullable=False, default=False, server_default='false')
 
 
 class BillOfLadingFormPage(Base):

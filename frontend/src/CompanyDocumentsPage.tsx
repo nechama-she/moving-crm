@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { API_BASE } from './apiConfig';
 import { authHeaders, useAuth } from './AuthContext';
-import BillOfLadingFormTab from './BillOfLadingFormTab';
+import BillOfLadingFormTab, { type FormSettings } from './BillOfLadingFormTab';
 import './CompanyDocumentsPage.css';
 
 type Company = { id: string; name: string };
@@ -14,10 +14,13 @@ const DOCUMENT_USES: Record<string, string> = { estimate: 'Estimate', work_order
 
 export default function CompanyDocumentsPage() {
   const { token } = useAuth();
-  // The tab shown: the documents, or the company's own Bill of Lading form.
+  // What the page shows beside the list: a document, or (?tab=bill-of-lading-form) the company's own Bill of Lading form.
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get('tab') === 'bill-of-lading-form' ? 'bill-of-lading-form' : 'documents';
+  const showForm = searchParams.get('tab') === 'bill-of-lading-form';
+  const showDocuments = () => setSearchParams({}, { replace: true });
   const [companies, setCompanies] = useState<Company[]>([]);
+  // The Bill of Lading form's settings, as its list entry names it.
+  const [formSettings, setFormSettings] = useState<FormSettings | null>();
   const [companyId, setCompanyId] = useState('');
   const [documents, setDocuments] = useState<CompanyDocument[]>([]);
   const [draft, setDraft] = useState<CompanyDocument>();
@@ -140,27 +143,30 @@ export default function CompanyDocumentsPage() {
     } catch (e) { setMessage((e as Error).message); }
     finally { setBusy(false); }
   }
-  return <main className={`company-documents${tab === 'bill-of-lading-form' ? ' is-bol-form' : ''}`}>
+  // The Bill of Lading form's place in the list: under the last Bill of Lading document, else after the documents.
+  const formAfter = documents.map(row => row.used_in).lastIndexOf('bill_of_lading');
+  const formButton = <button key="bill-of-lading-form" type="button" disabled={!companyId} aria-current={showForm ? 'page' : undefined}
+    onClick={() => setSearchParams({ tab: 'bill-of-lading-form' }, { replace: true })}>{formSettings
+      ? <>{formSettings.title} ({DOCUMENT_USES[formSettings.used_in] || 'Estimate'}){!formSettings.enabled && ' (disabled)'}</>
+      : 'Bill of Lading form'}</button>;
+  return <main className={`company-documents${showForm ? ' is-bol-form' : ''}`}>
     <Link to="/settings">Back to Settings</Link><h1>Company documents</h1>
     <p>Documents are appended to matching estimates. Signed copies keep the wording originally reviewed.</p>
     <label>Company<select value={companyId} disabled={busy} onChange={e => { if (maySwitch()) setCompanyId(e.target.value); }}>
       {companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
     </select></label>
-    <div className="company-documents-tabs" role="tablist" aria-label="Company documents">
-      {([['documents', 'Documents'], ['bill-of-lading-form', 'Bill of Lading form']] as const).map(([key, label]) => <button key={key} type="button" role="tab"
-        id={`company-documents-tab-${key}`} aria-controls={`company-documents-panel-${key}`} aria-selected={tab === key}
-        onClick={() => setSearchParams(key === 'documents' ? {} : { tab: key }, { replace: true })}>{label}</button>)}
-    </div>
-    {tab === 'bill-of-lading-form' && <div role="tabpanel" id="company-documents-panel-bill-of-lading-form" aria-labelledby="company-documents-tab-bill-of-lading-form">
-      <BillOfLadingFormTab companyId={companyId} />
-    </div>}
-    {/* Kept while the other tab shows, so a document being edited stays as it is. */}
-    <div role="tabpanel" id="company-documents-panel-documents" aria-labelledby="company-documents-tab-documents" hidden={tab !== 'documents'}>
     <div className="company-documents-layout"><nav aria-label="Company documents">
-      {documents.map(row => <button key={row.key} type="button" disabled={busy} aria-current={draft?.key === row.key ? 'page' : undefined} onClick={() => { if (maySwitch()) { setDraft(row); setDirty(false); setPreview(null); setLinkOpen(false); } }}>{row.title} ({DOCUMENT_USES[row.used_in] || 'Estimate'}){!row.enabled && ' (disabled)'}</button>)}
-      <button type="button" disabled={!companyId || busy} onClick={() => { if (maySwitch()) { setDraft({ key: crypto.randomUUID(), title: 'New document', body_html: '', move_type: 'Long Distance', used_in: 'estimate', enabled: true, revision: 0 }); setDirty(true); setPreview(null); setLinkOpen(false); } }}>Add document</button>
+      {documents.flatMap((row, index) => [<button key={row.key} type="button" disabled={busy} aria-current={!showForm && draft?.key === row.key ? 'page' : undefined} onClick={() => {
+        // The document being edited is kept while the form shows: going back to it needs no check.
+        if (draft?.key === row.key) showDocuments();
+        else if (maySwitch()) { setDraft(row); setDirty(false); setPreview(null); setLinkOpen(false); showDocuments(); }
+      }}>{row.title} ({DOCUMENT_USES[row.used_in] || 'Estimate'}){!row.enabled && ' (disabled)'}</button>, ...(index === formAfter ? [formButton] : [])])}
+      {formAfter < 0 && formButton}
+      <button type="button" disabled={!companyId || busy} onClick={() => { if (maySwitch()) { setDraft({ key: crypto.randomUUID(), title: 'New document', body_html: '', move_type: 'Long Distance', used_in: 'estimate', enabled: true, revision: 0 }); setDirty(true); setPreview(null); setLinkOpen(false); showDocuments(); } }}>Add document</button>
     </nav>
-    {draft && <section>
+    {companyId && <div hidden={!showForm}><BillOfLadingFormTab companyId={companyId} shown={showForm} uses={DOCUMENT_USES} onSummary={setFormSettings} /></div>}
+    {/* Kept while the form shows, so a document being edited stays as it is. */}
+    {draft && <section hidden={showForm}>
       <label>Document name<input value={draft.title} maxLength={200} disabled={busy} onChange={e => update({ title: e.target.value })} /></label>
       <div className="company-documents-options"><label>Used in<select value={draft.used_in} disabled={busy} onChange={e => update({ used_in: e.target.value })}>{Object.entries(DOCUMENT_USES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         <label>Include for<select value={draft.move_type} disabled={busy} onChange={e => update({ move_type: e.target.value })}><option>Long Distance</option><option>Local</option><option value="All">All moves</option></select></label>
@@ -220,7 +226,6 @@ export default function CompanyDocumentsPage() {
         {dirty && <span>Unsaved changes</span>}</div>
       {preview !== null && <article className="company-documents-preview"><h2>Preview</h2><div dangerouslySetInnerHTML={{ __html: preview }} /></article>}
     </section>}
-    </div><p role="status">{message || (busy ? 'Loading...' : '')}</p>
-    </div>
+    </div><p role="status" hidden={showForm}>{message || (busy ? 'Loading...' : '')}</p>
   </main>;
 }
