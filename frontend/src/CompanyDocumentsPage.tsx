@@ -140,7 +140,7 @@ export default function CompanyDocumentsPage() {
     } catch (e) { setMessage((e as Error).message); }
     finally { setBusy(false); }
   }
-  return <main className="company-documents">
+  return <main className={`company-documents${tab === 'bill-of-lading-form' ? ' is-bol-form' : ''}`}>
     <Link to="/settings">Back to Settings</Link><h1>Company documents</h1>
     <p>Documents are appended to matching estimates. Signed copies keep the wording originally reviewed.</p>
     <label>Company<select value={companyId} disabled={busy} onChange={e => { if (maySwitch()) setCompanyId(e.target.value); }}>

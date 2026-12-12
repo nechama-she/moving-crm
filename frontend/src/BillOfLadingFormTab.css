@@ -1,3 +1,5 @@
+/* The form tab uses the screen's whole width, so the form is shown as big as there is room for. */
+.company-documents.is-bol-form { max-width: none; }
 .bol-form { margin-top: 20px; container-type: inline-size; }
 .company-documents .bol-form input[type=file][hidden] { display: none; }
 .bol-form-empty { max-width: 650px; padding: 24px; background: white; border: 1px dashed #b8c6d4; border-radius: 8px; }
