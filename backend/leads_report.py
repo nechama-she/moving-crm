@@ -59,7 +59,9 @@ def leads_report(db: Session, start: date, end: date, company_ids=(), referral_s
     labels = _priority_labels(db)
     rows = [_row(found, labels) for found in _sorted_rows(db, query, sort, direction).offset(offset).limit(PAGE_SIZE)]
     return {'totals': {'leads': leads, 'sold': sold_count, 'booking_percentage': round(sold_count * 100 / leads, 1) if leads else None,
-                       'value': float(value), 'sold_value': float(sold_value)},
+                       'value': float(value), 'sold_value': float(sold_value),
+                       # The average sold job: the sold value over the leads sold.
+                       'average_job': round(float(sold_value) / sold_count, 2) if sold_count else None},
             'rows': rows, 'offset': offset, 'page_size': PAGE_SIZE}
 
 

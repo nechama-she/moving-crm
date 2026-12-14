@@ -13,7 +13,7 @@ type Row = {
   status: string; priority: string; sold: boolean; move_type: string; move_date: string; pickup: string; delivery: string; value: number;
 };
 type Report = {
-  totals: { leads: number; sold: number; booking_percentage: number | null; value: number; sold_value: number };
+  totals: { leads: number; sold: number; booking_percentage: number | null; value: number; sold_value: number; average_job: number | null };
   rows: Row[]; offset: number; page_size: number;
 };
 
@@ -135,6 +135,7 @@ export default function LeadsReportPage() {
       <article><span>Sold</span><strong>{totals ? totals.sold.toLocaleString() : "—"}</strong><small>Booked, scheduled or completed</small></article>
       <article><span>Booking percentage</span><strong>{totals?.booking_percentage == null ? "—" : `${totals.booking_percentage}%`}</strong><small>Sold out of the leads</small></article>
       <article><span>Sold value</span><strong>{totals ? usd(totals.sold_value) : "—"}</strong><small>{totals ? `${usd(totals.value)} for all the leads` : ""}</small></article>
+      <article><span>Average job</span><strong>{totals?.average_job == null ? "—" : usd(totals.average_job)}</strong><small>Sold value per sold lead</small></article>
     </section>
     <section className="reports-results">
       <div className="reports-table" aria-busy={loading}><table><thead><tr>{COLUMNS.map(([key, title]) => <th key={title} aria-sort={sort.key === key ? (sort.direction === "asc" ? "ascending" : "descending") : undefined}>

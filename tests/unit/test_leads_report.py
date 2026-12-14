@@ -49,7 +49,8 @@ def ids(report):
 def test_the_month_with_its_totals(db):
     report = leads_report(db, *DECEMBER)
     assert sorted(ids(report)) == ['a', 'b', 'c', 'd']
-    assert report['totals'] == {'leads': 4, 'sold': 2, 'booking_percentage': 50.0, 'value': 3500.0, 'sold_value': 3000.0}
+    assert report['totals'] == {'leads': 4, 'sold': 2, 'booking_percentage': 50.0, 'value': 3500.0, 'sold_value': 3000.0, 'average_job': 1500.0}
+    assert leads_report(db, *DECEMBER, statuses=['new'])['totals']['average_job'] is None
     row = next(row for row in report['rows'] if row['id'] == 'c')
     assert (row['company'], row['rep'], row['sold'], row['value'], row['pickup']) == ('Top Tier Van Lines', 'Dana Rep', True, 2000.0, 'Rockville, MD 20850')
     assert next(row for row in report['rows'] if row['id'] == 'a')['priority'] == 'Hot' and row['priority'] == ''
