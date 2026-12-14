@@ -1,0 +1,87 @@
+"""Reports > Leads: the leads created in a range, filtered, sorted and paged, with the totals of everything filtered."""
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
+import models
+from leads_report import PAGE_SIZE, leads_report, report_options
+
+
+@pytest.fixture
+def db():
+    engine = create_engine('sqlite://')
+    models.Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all([models.Company(id='gorilla', name='Gorilla Haulers'), models.Company(id='top', name='Top Tier Van Lines'),
+                         models.User(id='rep', email='rep@example.com', name='Dana Rep', password_hash='x', role='sales_rep')])
+
+        def lead(id, created, company='gorilla', source='facebook', status='new', total=None):
+            session.add(models.Lead(id=id, full_name=f'Customer {id}', company_id=company, source=source, status=status,
+                                    assigned_to='rep', created_at=created, pickup_zip='Rockville, MD 20850',
+                                    estimated_total=None if total is None else f'{{"finalTotal": {total}}}'))
+        # December 2026, in New York: the 1st at 00:30 there is still November 30 in nothing but UTC.
+        lead('a', datetime(2026, 12, 1, 5, 30, tzinfo=timezone.utc), status='booked', total=1000)
+        lead('b', datetime(2026, 12, 5, tzinfo=timezone.utc), source='google', total=500)
+        lead('c', datetime(2026, 12, 9, tzinfo=timezone.utc), company='top', status='Scheduled', total=2000)
+        lead('d', datetime(2026, 12, 9, tzinfo=timezone.utc), company=None, source='')
+        # Outside the range: November 30 in New York, and January.
+        lead('early', datetime(2026, 12, 1, 4, 30, tzinfo=timezone.utc), status='booked', total=9)
+        lead('late', datetime(2027, 1, 1, 6, tzinfo=timezone.utc))
+        session.commit()
+        yield session
+    engine.dispose()
+
+
+DECEMBER = (date(2026, 12, 1), date(2026, 12, 31))
+
+
+def ids(report):
+    return [row['id'] for row in report['rows']]
+
+
+def test_the_month_with_its_totals(db):
+    report = leads_report(db, *DECEMBER)
+    assert sorted(ids(report)) == ['a', 'b', 'c', 'd']
+    assert report['totals'] == {'leads': 4, 'sold': 2, 'booking_percentage': 50.0, 'value': 3500.0, 'sold_value': 3000.0}
+    row = next(row for row in report['rows'] if row['id'] == 'c')
+    assert (row['company'], row['rep'], row['sold'], row['value'], row['pickup']) == ('Top Tier Van Lines', 'Dana Rep', True, 2000.0, 'Rockville, MD 20850')
+
+
+def test_filters_combine(db):
+    assert sorted(ids(leads_report(db, *DECEMBER, company_ids=['gorilla']))) == ['a', 'b']
+    assert sorted(ids(leads_report(db, *DECEMBER, company_ids=['top', '__unassigned__']))) == ['c', 'd']
+    assert sorted(ids(leads_report(db, *DECEMBER, sources=['facebook']))) == ['a', 'c']
+    assert ids(leads_report(db, *DECEMBER, sources=[''])) == ['d']
+    assert sorted(ids(leads_report(db, *DECEMBER, sold='yes'))) == ['a', 'c']
+    assert sorted(ids(leads_report(db, *DECEMBER, sold='no'))) == ['b', 'd']
+    only = leads_report(db, *DECEMBER, company_ids=['gorilla'], sources=['facebook'], sold='yes')
+    assert ids(only) == ['a'] and only['totals']['leads'] == 1
+
+
+def test_sorted_by_any_column(db):
+    assert ids(leads_report(db, *DECEMBER, sort='created', direction='asc'))[:2] == ['a', 'b']
+    assert ids(leads_report(db, *DECEMBER, sort='company', direction='asc'))[-1] == 'd'  # No company last.
+    assert ids(leads_report(db, *DECEMBER, sort='customer', direction='desc'))[0] == 'd'
+
+
+def test_one_page_at_a_time(db):
+    from datetime import timedelta
+    for index in range(PAGE_SIZE + 5):
+        db.add(models.Lead(id=f'many-{index:03}', full_name='Many', company_id='gorilla', status='new',
+                           created_at=datetime(2026, 12, 20, tzinfo=timezone.utc) + timedelta(minutes=index)))
+    db.commit()
+    first = leads_report(db, *DECEMBER)
+    second = leads_report(db, *DECEMBER, offset=PAGE_SIZE)
+    assert len(first['rows']) == PAGE_SIZE and len(second['rows']) == 9 and first['totals']['leads'] == PAGE_SIZE + 9
+    assert not set(ids(first)) & set(ids(second))
+
+
+def test_options(db):
+    options = report_options(db)
+    assert [company['name'] for company in options['companies']] == ['Gorilla Haulers', 'Top Tier Van Lines', 'No company']
+    assert [source['id'] for source in options['sources']] == ['facebook', 'google', '']

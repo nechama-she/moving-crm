@@ -7,6 +7,7 @@ const TITLES: Record<string, string> = {
   '/sales-work-queue': 'Work queue',
   '/reports/booking-percentage': 'Booking percentage',
   '/reports/customer-page-bookings': 'Customer page bookings',
+  '/reports/leads': 'Leads report',
   '/walkthrough-requests': 'Meetings',
   '/stats': 'Stats',
   '/outreach': 'Outreach',
