@@ -69,6 +69,18 @@ def test_filters_combine(db):
     assert ids(only) == ['a'] and only['totals']['leads'] == 1
 
 
+def test_a_referral_source_or_status_of_only_spaces_is_found(db):
+    # The lead page shows a referral source of only spaces as none: No referral source finds it, and the lists agree.
+    db.add(models.Lead(id='e', full_name='Customer e', company_id='top', referral_source='  ', status=' Lost ', priority=0,
+                       created_at=datetime(2026, 12, 10, tzinfo=timezone.utc)))
+    db.commit()
+    assert sorted(ids(leads_report(db, *DECEMBER, referral_sources=['']))) == ['d', 'e']
+    assert ids(leads_report(db, *DECEMBER, statuses=['lost'])) == ['e']
+    options = leads_report(db, *DECEMBER)['options']
+    assert [source['id'] for source in options['referral_sources']] == ['facebook', 'google', '']
+    assert 'lost' in [status['id'] for status in options['statuses']]
+
+
 def test_sorted_by_any_column(db):
     assert ids(leads_report(db, *DECEMBER, sort='created', direction='asc'))[:2] == ['a', 'b']
     assert ids(leads_report(db, *DECEMBER, sort='company', direction='asc'))[-1] == 'd'  # No company last.

@@ -33,9 +33,10 @@ def filtered_leads(db: Session, start: date, end: date, company_ids=(), referral
         chosen = [company_id for company_id in company_ids if company_id != '__unassigned__']
         query = query.filter(Lead.company_id.in_(chosen) | Lead.company_id.is_(None) if unassigned else Lead.company_id.in_(chosen))
     if referral_sources:
-        query = query.filter(func.coalesce(Lead.referral_source, '').in_(referral_sources))
+        # Trimmed, as the lead page shows it: one saved as only spaces has no referral source.
+        query = query.filter(func.coalesce(func.trim(Lead.referral_source), '').in_([source.strip() for source in referral_sources]))
     if statuses:
-        query = query.filter(func.lower(func.coalesce(Lead.status, '')).in_([status.lower() for status in statuses]))
+        query = query.filter(func.lower(func.coalesce(func.trim(Lead.status), '')).in_([status.strip().lower() for status in statuses]))
     if priorities:
         # 0 (or none saved) is no priority.
         query = query.filter(func.coalesce(Lead.priority, 0).in_([int(priority) for priority in priorities]))
@@ -51,7 +52,9 @@ def leads_report(db: Session, start: date, end: date, company_ids=(), referral_s
     # so more of its values can still be added.
     unassigned = '__unassigned__' in company_ids
     chosen_companies = set(company_ids) - {'__unassigned__'}
-    chosen_sources, chosen_statuses, chosen_priorities = set(referral_sources), {status.lower() for status in statuses}, {int(p) for p in priorities}
+    chosen_sources = {source.strip() for source in referral_sources}
+    chosen_statuses = {status.strip().lower() for status in statuses}
+    chosen_priorities = {int(priority) for priority in priorities}
     offered = {'company_ids': set(), 'referral_sources': set(), 'statuses': set(), 'priorities': set()}
     leads = sold_count = 0
     value = sold_value = Decimal(0)
@@ -59,13 +62,14 @@ def leads_report(db: Session, start: date, end: date, company_ids=(), referral_s
     columns = (Lead.id, Lead.company_id, Lead.referral_source, Lead.status, Lead.priority, *TOTAL)
     for row in filtered_leads(db, start, end).with_entities(*columns).yield_per(1000):
         # The same tests as filtered_leads makes in the database.
-        status = (row.status or '').lower()
+        status = (row.status or '').strip().lower()
+        source = (row.referral_source or '').strip()
         keeps = {'company_ids': not company_ids or (row.company_id in chosen_companies if row.company_id is not None else unassigned),
-                 'referral_sources': not referral_sources or (row.referral_source or '') in chosen_sources,
+                 'referral_sources': not referral_sources or source in chosen_sources,
                  'statuses': not statuses or status in chosen_statuses,
                  'priorities': not priorities or (row.priority or 0) in chosen_priorities}
-        for field, found in (('company_ids', row.company_id), ('referral_sources', row.referral_source or ''),
-                             ('statuses', status.strip()), ('priorities', row.priority or 0)):
+        for field, found in (('company_ids', row.company_id), ('referral_sources', source),
+                             ('statuses', status), ('priorities', row.priority or 0)):
             if all(kept for other, kept in keeps.items() if other != field):
                 offered[field].add(found)
         if not all(keeps.values()):
