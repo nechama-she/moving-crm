@@ -55,11 +55,17 @@ export default function LeadsReportPage() {
   const [statuses, setStatuses] = useState<string[]>([]);
   const [priorities, setPriorities] = useState<string[]>([]);
   const [sort, setSort] = useState({ key: "created", direction: "desc" as "asc" | "desc" });
-  const [offset, setOffset] = useState(0);
   const [options, setOptions] = useState<{ companies: Option[]; referral_sources: Option[]; statuses: Option[]; priorities: Option[] }>(
     { companies: [], referral_sources: [], statuses: [], priorities: [] });
   const [report, setReport] = useState<Report>();
+  // The rows loaded so far: the first page, then the next ones as the table is scrolled to its end.
+  const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const tableBox = useRef<HTMLDivElement>(null);
+  const tableEnd = useRef<HTMLTableRowElement>(null);
+  // Counts the filter changes: a page asked for before the last one is dropped when it comes.
+  const generation = useRef(0);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [downloading, setDownloading] = useState(false);
@@ -93,41 +99,62 @@ export default function LeadsReportPage() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not make the Excel file."); }
     finally { setDownloading(false); }
   }
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true); setError("");
+  async function loadPage(offset: number, signal?: AbortSignal) {
     const params = filterParams();
     params.set("offset", String(offset));
-    fetch(`${API_BASE}/api/stats/leads-report?${params}`, { headers: authHeaders(token), signal: controller.signal })
-      .then(async response => {
-        const data = await response.json().catch(() => null);
-        if (!response.ok || !data) throw new Error(response.status === 503 || response.status === 504
-          ? "The report took too long. Try a shorter date range." : typeof data?.detail === "string" ? data.detail : "Could not load the report.");
-        return data as Report;
-      })
-      .then(setReport)
+    const response = await fetch(`${API_BASE}/api/stats/leads-report?${params}`, { headers: authHeaders(token), signal });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data) throw new Error(response.status === 503 || response.status === 504
+      ? "The report took too long. Try a shorter date range." : typeof data?.detail === "string" ? data.detail : "Could not load the report.");
+    return data as Report;
+  }
+  async function loadMore() {
+    // After a failed load it waits for Try again, never retrying on its own.
+    if (loading || loadingMore || error || !report || rows.length >= report.totals.leads) return;
+    const current = generation.current;
+    setLoadingMore(true);
+    try {
+      const page = await loadPage(rows.length);
+      if (current !== generation.current) return;
+      setRows(previous => { const seen = new Set(previous.map(row => row.id)); return [...previous, ...page.rows.filter(row => !seen.has(row.id))]; });
+    } catch (reason) { if (current === generation.current) setError(reason instanceof Error ? reason.message : "Could not load more leads."); }
+    finally { if (current === generation.current) setLoadingMore(false); }
+  }
+  // The next page once the table is scrolled near its last row.
+  useEffect(() => {
+    const end = tableEnd.current;
+    if (!end) return;
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void loadMore(); },
+      { root: tableBox.current, rootMargin: "300px" });
+    observer.observe(end);
+    return () => observer.disconnect();
+  });
+  useEffect(() => {
+    const controller = new AbortController();
+    generation.current += 1;
+    setLoading(true); setLoadingMore(false); setError("");
+    tableBox.current?.scrollTo({ top: 0 });
+    loadPage(0, controller.signal)
+      .then(data => { setReport(data); setRows(data.rows); })
       .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load the report."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-    // filterParams reads only the filters listed here.
+    // loadPage reads only the filters listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, range, companies, referralSources, statuses, priorities, sort, offset, attempt]);
+  }, [token, range, companies, referralSources, statuses, priorities, sort, attempt]);
 
-  // A new filter or sort starts again from the first page.
-  const filter = <T,>(set: (value: T) => void) => (value: T) => { set(value); setOffset(0); };
   const totals = report?.totals;
-  const pageSize = report?.page_size || 50;
   return <main className="reports-page leads-report">
     <header><div className="reports-eyebrow">Reports</div><h1>Leads</h1><p>Every lead created in the range. Filter and sort to see what sold, by company, referral source, status and priority.</p></header>
     <div className="leads-report-filters">
-      <MultiFilter label="Company" options={options.companies} chosen={companies} onChange={filter(setCompanies)} />
-      <MultiFilter label="Referral source" options={options.referral_sources} chosen={referralSources} onChange={filter(setReferralSources)} />
-      <MultiFilter label="Status" options={options.statuses} chosen={statuses} onChange={filter(setStatuses)} />
-      <MultiFilter label="Priority" options={options.priorities} chosen={priorities} onChange={filter(setPriorities)} />
+      <MultiFilter label="Company" options={options.companies} chosen={companies} onChange={setCompanies} />
+      <MultiFilter label="Referral source" options={options.referral_sources} chosen={referralSources} onChange={setReferralSources} />
+      <MultiFilter label="Status" options={options.statuses} chosen={statuses} onChange={setStatuses} />
+      <MultiFilter label="Priority" options={options.priorities} chosen={priorities} onChange={setPriorities} />
       <button type="button" className="slds-button leads-report-download" disabled={downloading || !report?.totals.leads} onClick={() => void download()}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
         {downloading ? "Preparing..." : "Download Excel"}</button>
-      <ReportControls datesOnly range={range} companies={[]} reps={[]} options={{ companies: [], reps: [] }} onApply={next => filter(setRange)(next)} />
+      <ReportControls datesOnly range={range} companies={[]} reps={[]} options={{ companies: [], reps: [] }} onApply={next => setRange(next)} />
     </div>
     {error && <div className="reports-error" role="alert">{error}<button className="slds-button" type="button" onClick={() => setAttempt(attempt + 1)}>Try again</button></div>}
     <section className="reports-metrics" aria-label="Totals">
@@ -138,11 +165,11 @@ export default function LeadsReportPage() {
       <article><span>Average job</span><strong>{totals?.average_job == null ? "—" : usd(totals.average_job)}</strong><small>Sold value per sold lead</small></article>
     </section>
     <section className="reports-results">
-      <div className="reports-table" aria-busy={loading}><table><thead><tr>{COLUMNS.map(([key, title]) => <th key={title} aria-sort={sort.key === key ? (sort.direction === "asc" ? "ascending" : "descending") : undefined}>
-        {key ? <button type="button" className="leads-report-sort" onClick={() => { setSort(sort.key === key ? { key, direction: sort.direction === "asc" ? "desc" : "asc" } : { key, direction: key === "created" ? "desc" : "asc" }); setOffset(0); }}>
+      <div className="reports-table" ref={tableBox} aria-busy={loading || loadingMore}><table><thead><tr>{COLUMNS.map(([key, title]) => <th key={title} aria-sort={sort.key === key ? (sort.direction === "asc" ? "ascending" : "descending") : undefined}>
+        {key ? <button type="button" className="leads-report-sort" onClick={() => { setSort(sort.key === key ? { key, direction: sort.direction === "asc" ? "desc" : "asc" } : { key, direction: key === "created" ? "desc" : "asc" }); }}>
           {title}{sort.key === key && <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d={sort.direction === "asc" ? "M5 2 9 8H1z" : "M5 8 1 2h8z"} fill="currentColor" /></svg>}
         </button> : title}</th>)}</tr></thead><tbody>
-        {report?.rows.map(row => <tr key={row.id}>
+        {rows.map(row => <tr key={row.id}>
           <td>{shortDate(row.created_at)}</td>
           <td><Link to={`/leads/${row.id}`} target="_blank" rel="noopener noreferrer">{row.customer || "Open lead"}</Link></td>
           <td>{row.company}</td><td>{row.source}</td><td>{row.referral_source}</td><td>{row.rep}</td><td>{row.status}</td><td>{row.priority}</td>
@@ -150,13 +177,12 @@ export default function LeadsReportPage() {
           <td>{row.move_type}</td><td>{row.pickup}</td><td>{row.delivery}</td><td>{shortDate(row.move_date)}</td>
           <td className="leads-report-money">{row.value ? usd(row.value) : ""}</td>
         </tr>)}
-        {report && !report.rows.length && <tr><td colSpan={COLUMNS.length} className="reports-empty">No leads match this range and these filters.</td></tr>}
+        {report && !rows.length && <tr><td colSpan={COLUMNS.length} className="reports-empty">No leads match this range and these filters.</td></tr>}
         {!report && loading && <tr><td colSpan={COLUMNS.length} className="reports-empty" role="status">Loading leads...</td></tr>}
+        {report && rows.length < report.totals.leads && <tr ref={tableEnd}><td colSpan={COLUMNS.length} className="reports-empty" role="status">Loading more leads...</td></tr>}
       </tbody></table></div>
       <footer>
-        <span>{totals ? `${totals.leads.toLocaleString()} leads${totals.leads ? ` - Page ${Math.floor(offset / pageSize) + 1} of ${Math.ceil(totals.leads / pageSize)}` : ""}` : ""}{loading && report ? " - Loading..." : ""}</span>
-        <button className="slds-button" type="button" disabled={loading || offset === 0} onClick={() => setOffset(Math.max(0, offset - pageSize))}>Previous</button>
-        <button className="slds-button" type="button" disabled={loading || !totals || offset + pageSize >= totals.leads} onClick={() => setOffset(offset + pageSize)}>Next</button>
+        <span>{totals ? `Showing ${rows.length.toLocaleString()} of ${totals.leads.toLocaleString()} leads` : ""}{loading && report ? " - Loading..." : ""}</span>
       </footer>
     </section>
   </main>;
