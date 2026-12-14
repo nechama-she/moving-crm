@@ -9,7 +9,7 @@ import "./LeadsReportPage.css";
 
 type Option = { id: string; name: string };
 type Row = {
-  id: string; created_at: string; customer: string; company: string; source: string; referral_source: string; rep: string;
+  id: string; created_at: string; customer: string; company: string; referral_source: string; rep: string;
   status: string; priority: string; sold: boolean; move_type: string; move_date: string; pickup: string; delivery: string; value: number;
 };
 type Report = {
@@ -22,7 +22,7 @@ const shortDate = (value: string) => value ? new Date(value.length === 10 ? `${v
   .toLocaleDateString("en-US", { timeZone: "America/New_York" }) : "";
 // The table's columns: the key the server sorts by, and the heading.
 const COLUMNS: [string, string][] = [
-  ["created", "Created"], ["customer", "Customer"], ["company", "Company"], ["source", "Source"], ["referral_source", "Referral source"],
+  ["created", "Created"], ["customer", "Customer"], ["company", "Company"], ["referral_source", "Referral source"],
   ["rep", "Rep"], ["status", "Status"], ["priority", "Priority"], ["", "Sold"], ["move_type", "Move type"], ["pickup", "Pickup"], ["delivery", "Delivery"],
   ["move_date", "Move date"], ["", "Value"],
 ];
@@ -172,7 +172,7 @@ export default function LeadsReportPage() {
         {rows.map(row => <tr key={row.id}>
           <td>{shortDate(row.created_at)}</td>
           <td><Link to={`/leads/${row.id}`} target="_blank" rel="noopener noreferrer">{row.customer || "Open lead"}</Link></td>
-          <td>{row.company}</td><td>{row.source}</td><td>{row.referral_source}</td><td>{row.rep}</td><td>{row.status}</td><td>{row.priority}</td>
+          <td>{row.company}</td><td>{row.referral_source}</td><td>{row.rep}</td><td>{row.status}</td><td>{row.priority}</td>
           <td><span className={`reports-badge ${row.sold ? "booked" : ""}`}>{row.sold ? "Sold" : "No"}</span></td>
           <td>{row.move_type}</td><td>{row.pickup}</td><td>{row.delivery}</td><td>{shortDate(row.move_date)}</td>
           <td className="leads-report-money">{row.value ? usd(row.value) : ""}</td>

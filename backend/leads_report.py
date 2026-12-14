@@ -75,7 +75,7 @@ def _sorted_rows(db, query, sort, direction):
     rep = aliased(User)
     pickup = _primary_job_value(db, LeadJob.pickup_zip, Lead.pickup_zip)
     delivery = _primary_job_value(db, LeadJob.delivery_zip, Lead.delivery_zip)
-    columns = {'created': Lead.created_at, 'customer': Lead.full_name, 'company': Company.name, 'source': Lead.source,
+    columns = {'created': Lead.created_at, 'customer': Lead.full_name, 'company': Company.name,
                'referral_source': Lead.referral_source, 'rep': rep.name, 'status': Lead.status, 'priority': Lead.priority,
                'move_type': Lead.move_type, 'move_date': Lead.move_date, 'pickup': pickup, 'delivery': delivery}
     column = columns.get(sort, Lead.created_at)
@@ -88,7 +88,7 @@ def _row(found, labels):
     from lead_overview import amount
     lead, company, rep_name, origin, destination = found
     return {'id': lead.id, 'created_at': lead.created_at.isoformat() if lead.created_at else '', 'customer': lead.full_name or '',
-            'company': company or '', 'source': lead.source or '', 'referral_source': lead.referral_source or '',
+            'company': company or '', 'referral_source': lead.referral_source or '',
             'rep': rep_name or '', 'status': lead.status or '',
             'priority': labels.get(lead.priority) or (str(lead.priority) if lead.priority else ''),
             'sold': (lead.status or '').strip().lower() in SOLD_STATUSES,
@@ -97,7 +97,7 @@ def _row(found, labels):
 
 
 # The Excel file's columns: heading, and the row's key.
-EXCEL_COLUMNS = [('Created', 'created_at'), ('Customer', 'customer'), ('Company', 'company'), ('Source', 'source'),
+EXCEL_COLUMNS = [('Created', 'created_at'), ('Customer', 'customer'), ('Company', 'company'),
                  ('Referral source', 'referral_source'), ('Rep', 'rep'), ('Status', 'status'), ('Priority', 'priority'),
                  ('Sold', 'sold'), ('Move type', 'move_type'), ('Pickup', 'pickup'), ('Delivery', 'delivery'),
                  ('Move date', 'move_date'), ('Value', 'value')]
@@ -115,7 +115,7 @@ def leads_report_excel(db: Session, start: date, end: date, company_ids=(), refe
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet('Leads')
     sheet.freeze_panes = 'A2'
-    for index, width in enumerate((12, 26, 22, 14, 30, 18, 12, 14, 7, 14, 34, 34, 12, 14)):
+    for index, width in enumerate((12, 26, 22, 30, 18, 12, 14, 7, 14, 34, 34, 12, 14)):
         sheet.column_dimensions[chr(65 + index)].width = width
     bold = Font(bold=True)
     header = []
