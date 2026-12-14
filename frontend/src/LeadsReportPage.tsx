@@ -10,12 +10,15 @@ import "./LeadsReportPage.css";
 type Option = { id: string; name: string };
 type Row = {
   id: string; created_at: string; customer: string; company: string; referral_source: string; rep: string;
-  status: string; priority: string; sold: boolean; move_type: string; move_date: string; pickup: string; delivery: string; value: number;
+  status: string; priority: string; move_type: string; move_date: string; pickup: string; delivery: string; value: number;
 };
 type Report = {
   totals: { leads: number; sold: number; booking_percentage: number | null; value: number; sold_value: number; average_job: number | null };
   rows: Row[]; offset: number; page_size: number;
+  // What each filter offers: the values of the leads the other filters' picks keep.
+  options: Options;
 };
+type Options = { companies: Option[]; referral_sources: Option[]; statuses: Option[]; priorities: Option[] };
 
 const usd = (value: number) => value.toLocaleString("en-US", { style: "currency", currency: "USD" });
 const shortDate = (value: string) => value ? new Date(value.length === 10 ? `${value}T12:00:00` : value)
@@ -23,12 +26,14 @@ const shortDate = (value: string) => value ? new Date(value.length === 10 ? `${v
 // The table's columns: the key the server sorts by, and the heading.
 const COLUMNS: [string, string][] = [
   ["created", "Created"], ["customer", "Customer"], ["company", "Company"], ["referral_source", "Referral source"],
-  ["rep", "Rep"], ["status", "Status"], ["priority", "Priority"], ["", "Sold"], ["move_type", "Move type"], ["pickup", "Pickup"], ["delivery", "Delivery"],
-  ["move_date", "Move date"], ["", "Value"],
+  ["rep", "Rep"], ["status", "Status"], ["priority", "Priority"], ["move_type", "Move type"], ["pickup", "Pickup"], ["delivery", "Delivery"],
+  ["move_date", "Move date"], ["value", "Value"],
 ];
 
-/** A filter offering several values: none checked means all of them. */
-function MultiFilter({ label, options, chosen, onChange }: { label: string; options: Option[]; chosen: string[]; onChange: (values: string[]) => void }) {
+/** A filter offering several values: none checked means all of them. A checked value stays listed (names: every value's
+ * name seen) when the other filters' picks leave no lead with it, so it can be unchecked. */
+function MultiFilter({ label, options: offered, names, chosen, onChange }: { label: string; options: Option[]; names: Record<string, string>; chosen: string[]; onChange: (values: string[]) => void }) {
+  const options = [...offered, ...chosen.filter(id => !offered.some(option => option.id === id)).map(id => ({ id, name: names[id] ?? id }))];
   const box = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const close = (event: PointerEvent) => { if (box.current?.open && !box.current.contains(event.target as Node)) box.current.open = false; };
@@ -55,8 +60,8 @@ export default function LeadsReportPage() {
   const [statuses, setStatuses] = useState<string[]>([]);
   const [priorities, setPriorities] = useState<string[]>([]);
   const [sort, setSort] = useState({ key: "created", direction: "desc" as "asc" | "desc" });
-  const [options, setOptions] = useState<{ companies: Option[]; referral_sources: Option[]; statuses: Option[]; priorities: Option[] }>(
-    { companies: [], referral_sources: [], statuses: [], priorities: [] });
+  const [options, setOptions] = useState<Options>({ companies: [], referral_sources: [], statuses: [], priorities: [] });
+  const [names, setNames] = useState<Record<string, string>>({});
   const [report, setReport] = useState<Report>();
   // The rows loaded so far: the first page, then the next ones as the table is scrolled to its end.
   const [rows, setRows] = useState<Row[]>([]);
@@ -70,12 +75,6 @@ export default function LeadsReportPage() {
   const [attempt, setAttempt] = useState(0);
   const [downloading, setDownloading] = useState(false);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch(`${API_BASE}/api/stats/leads-report/options`, { headers: authHeaders(token), signal: controller.signal })
-      .then(response => response.ok ? response.json() : null).then(data => { if (data) setOptions(data); }).catch(() => undefined);
-    return () => controller.abort();
-  }, [token]);
   // The filters and order, as the report and its Excel file are asked for them.
   const filterParams = () => {
     const params = new URLSearchParams({ start: range.start, end: range.end, sort: sort.key, direction: sort.direction });
@@ -135,7 +134,10 @@ export default function LeadsReportPage() {
     setLoading(true); setLoadingMore(false); setError("");
     tableBox.current?.scrollTo({ top: 0 });
     loadPage(0, controller.signal)
-      .then(data => { setReport(data); setRows(data.rows); })
+      .then(data => {
+        setReport(data); setRows(data.rows); setOptions(data.options);
+        setNames(previous => ({ ...previous, ...Object.fromEntries(Object.values(data.options).flat().map(option => [option.id, option.name])) }));
+      })
       .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load the report."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -148,10 +150,10 @@ export default function LeadsReportPage() {
     <header><div className="reports-eyebrow">Reports</div><h1>Leads</h1><p>Every lead created in the range. Filter and sort to see what sold, by company, referral source, status and priority.</p></header>
     <div className="leads-report-filters">
       <ReportControls datesOnly range={range} companies={[]} reps={[]} options={{ companies: [], reps: [] }} onApply={next => setRange(next)} />
-      <MultiFilter label="Company" options={options.companies} chosen={companies} onChange={setCompanies} />
-      <MultiFilter label="Referral source" options={options.referral_sources} chosen={referralSources} onChange={setReferralSources} />
-      <MultiFilter label="Status" options={options.statuses} chosen={statuses} onChange={setStatuses} />
-      <MultiFilter label="Priority" options={options.priorities} chosen={priorities} onChange={setPriorities} />
+      <MultiFilter label="Company" options={options.companies} names={names} chosen={companies} onChange={setCompanies} />
+      <MultiFilter label="Referral source" options={options.referral_sources} names={names} chosen={referralSources} onChange={setReferralSources} />
+      <MultiFilter label="Status" options={options.statuses} names={names} chosen={statuses} onChange={setStatuses} />
+      <MultiFilter label="Priority" options={options.priorities} names={names} chosen={priorities} onChange={setPriorities} />
       <button type="button" className="slds-button leads-report-download" disabled={downloading || !report?.totals.leads} onClick={() => void download()}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
         {downloading ? "Preparing..." : "Download Excel"}</button>
@@ -167,13 +169,12 @@ export default function LeadsReportPage() {
     <section className="reports-results">
       <div className="reports-table" ref={tableBox} aria-busy={loading || loadingMore}><table><thead><tr>{COLUMNS.map(([key, title]) => <th key={title} aria-sort={sort.key === key ? (sort.direction === "asc" ? "ascending" : "descending") : undefined}>
         {key ? <button type="button" className="leads-report-sort" onClick={() => { setSort(sort.key === key ? { key, direction: sort.direction === "asc" ? "desc" : "asc" } : { key, direction: key === "created" ? "desc" : "asc" }); }}>
-          {title}{sort.key === key && <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d={sort.direction === "asc" ? "M5 2 9 8H1z" : "M5 8 1 2h8z"} fill="currentColor" /></svg>}
+          {title}<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true" className={sort.key === key ? "" : "leads-report-sort-idle"}>{sort.key === key ? <path d={sort.direction === "asc" ? "M5 2 9 8H1z" : "M5 10 1 4h8z"} fill="currentColor" /> : <path d="M5 1 8 5H2zM5 11 2 7h6z" fill="currentColor" />}</svg>
         </button> : title}</th>)}</tr></thead><tbody>
         {rows.map(row => <tr key={row.id}>
           <td>{shortDate(row.created_at)}</td>
           <td><Link to={`/leads/${row.id}`} target="_blank" rel="noopener noreferrer">{row.customer || "Open lead"}</Link></td>
           <td>{row.company}</td><td>{row.referral_source}</td><td>{row.rep}</td><td>{row.status}</td><td>{row.priority}</td>
-          <td><span className={`reports-badge ${row.sold ? "booked" : ""}`}>{row.sold ? "Sold" : "No"}</span></td>
           <td>{row.move_type}</td><td>{row.pickup}</td><td>{row.delivery}</td><td>{shortDate(row.move_date)}</td>
           <td className="leads-report-money">{row.value ? usd(row.value) : ""}</td>
         </tr>)}

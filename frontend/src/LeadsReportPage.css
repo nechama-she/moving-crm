@@ -24,6 +24,8 @@
 .leads-report-select select { border: 0; background: transparent; font: inherit; color: #032d60; font-weight: 600; cursor: pointer; }
 .reports-page .leads-report-sort { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent;
   color: inherit; font: inherit; font-weight: 700; cursor: pointer; white-space: nowrap; }
+/* Every heading sorts: an unsorted one shows a faint up-and-down mark. */
+.leads-report-sort-idle { opacity: 0.35; }
 /* The table scrolls inside its box, both ways, with its headings kept in view; the page around it stays put. In the app's
  * main area the page fills its height and the table takes what is left under the totals, so its sideways scrollbar is
  * always at the bottom of the screen; elsewhere the box is as tall as the screen less the page's top. */

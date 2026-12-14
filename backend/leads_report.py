@@ -46,23 +46,59 @@ def leads_report(db: Session, start: date, end: date, company_ids=(), referral_s
                  direction='desc', offset=0):
     from lead_overview import TOTAL, amount
     query = filtered_leads(db, start, end, company_ids, referral_sources, statuses, priorities)
-    # Totals of everything filtered: only the columns they need.
+    # One read of the range's leads (only the columns needed) gives both the totals of everything filtered and what each
+    # filter offers: the values of the leads the other filters' picks keep. A filter's own picks do not narrow its list,
+    # so more of its values can still be added.
+    unassigned = '__unassigned__' in company_ids
+    chosen_companies = set(company_ids) - {'__unassigned__'}
+    chosen_sources, chosen_statuses, chosen_priorities = set(referral_sources), {status.lower() for status in statuses}, {int(p) for p in priorities}
+    offered = {'company_ids': set(), 'referral_sources': set(), 'statuses': set(), 'priorities': set()}
     leads = sold_count = 0
     value = sold_value = Decimal(0)
-    for row in query.with_entities(Lead.status, *TOTAL).yield_per(1000):
+    values = []
+    columns = (Lead.id, Lead.company_id, Lead.referral_source, Lead.status, Lead.priority, *TOTAL)
+    for row in filtered_leads(db, start, end).with_entities(*columns).yield_per(1000):
+        # The same tests as filtered_leads makes in the database.
+        status = (row.status or '').lower()
+        keeps = {'company_ids': not company_ids or (row.company_id in chosen_companies if row.company_id is not None else unassigned),
+                 'referral_sources': not referral_sources or (row.referral_source or '') in chosen_sources,
+                 'statuses': not statuses or status in chosen_statuses,
+                 'priorities': not priorities or (row.priority or 0) in chosen_priorities}
+        for field, found in (('company_ids', row.company_id), ('referral_sources', row.referral_source or ''),
+                             ('statuses', status.strip()), ('priorities', row.priority or 0)):
+            if all(kept for other, kept in keeps.items() if other != field):
+                offered[field].add(found)
+        if not all(keeps.values()):
+            continue
         lead_value = amount(row)
+        values.append((lead_value, row.id))
         leads += 1
         value += lead_value
         if (row.status or '').strip().lower() in SOLD_STATUSES:
             sold_count += 1
             sold_value += lead_value
     labels = _priority_labels(db)
-    rows = [_row(found, labels) for found in _sorted_rows(db, query, sort, direction).offset(offset).limit(PAGE_SIZE)]
+    if sort == 'value':
+        rows = [_row(found, labels) for found in _rows_by_value(db, query, _value_order(values, direction)[offset:offset + PAGE_SIZE])]
+    else:
+        rows = [_row(found, labels) for found in _sorted_rows(db, query, sort, direction).offset(offset).limit(PAGE_SIZE)]
     return {'totals': {'leads': leads, 'sold': sold_count, 'booking_percentage': round(sold_count * 100 / leads, 1) if leads else None,
                        'value': float(value), 'sold_value': float(sold_value),
                        # The average sold job: the sold value over the leads sold.
                        'average_job': round(float(sold_value) / sold_count, 2) if sold_count else None},
-            'rows': rows, 'offset': offset, 'page_size': PAGE_SIZE}
+            'rows': rows, 'offset': offset, 'page_size': PAGE_SIZE, 'options': _options(db, offered, labels)}
+
+
+def _value_order(values, direction):
+    """The leads' ids by value (worked out in Python, as the value is added up from the lead's prices), ties by id."""
+    ordered = sorted(values, key=lambda item: (item[0] if direction == 'asc' else -item[0], item[1]))
+    return [lead_id for _, lead_id in ordered]
+
+
+def _rows_by_value(db, query, lead_ids):
+    """These leads' rows, in the order of lead_ids."""
+    found = {row[0].id: row for row in _sorted_rows(db, query.filter(Lead.id.in_(lead_ids)), 'created', 'desc')} if lead_ids else {}
+    return [found[lead_id] for lead_id in lead_ids if lead_id in found]
 
 
 def _priority_labels(db):
@@ -91,7 +127,6 @@ def _row(found, labels):
             'company': company or '', 'referral_source': lead.referral_source or '',
             'rep': rep_name or '', 'status': lead.status or '',
             'priority': labels.get(lead.priority) or (str(lead.priority) if lead.priority else ''),
-            'sold': (lead.status or '').strip().lower() in SOLD_STATUSES,
             'move_type': lead.move_type or '', 'move_date': lead.move_date or '', 'pickup': origin or '', 'delivery': destination or '',
             'value': float(amount(lead))}
 
@@ -99,7 +134,7 @@ def _row(found, labels):
 # The Excel file's columns: heading, and the row's key.
 EXCEL_COLUMNS = [('Created', 'created_at'), ('Customer', 'customer'), ('Company', 'company'),
                  ('Referral source', 'referral_source'), ('Rep', 'rep'), ('Status', 'status'), ('Priority', 'priority'),
-                 ('Sold', 'sold'), ('Move type', 'move_type'), ('Pickup', 'pickup'), ('Delivery', 'delivery'),
+                 ('Move type', 'move_type'), ('Pickup', 'pickup'), ('Delivery', 'delivery'),
                  ('Move date', 'move_date'), ('Value', 'value')]
 
 
@@ -115,7 +150,7 @@ def leads_report_excel(db: Session, start: date, end: date, company_ids=(), refe
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet('Leads')
     sheet.freeze_panes = 'A2'
-    for index, width in enumerate((12, 26, 22, 30, 18, 12, 14, 7, 14, 34, 34, 12, 14)):
+    for index, width in enumerate((12, 26, 22, 30, 18, 12, 14, 14, 34, 34, 12, 14)):
         sheet.column_dimensions[chr(65 + index)].width = width
     bold = Font(bold=True)
     header = []
@@ -124,7 +159,13 @@ def leads_report_excel(db: Session, start: date, end: date, company_ids=(), refe
         cell.font = bold
         header.append(cell)
     sheet.append(header)
-    for found in _sorted_rows(db, query, sort, direction).yield_per(500):
+    if sort == 'value':
+        from lead_overview import TOTAL, amount
+        order = _value_order([(amount(row), row.id) for row in query.with_entities(Lead.id, *TOTAL).yield_per(1000)], direction)
+        ordered = (found for start in range(0, len(order), 500) for found in _rows_by_value(db, query, order[start:start + 500]))
+    else:
+        ordered = _sorted_rows(db, query, sort, direction).yield_per(500)
+    for found in ordered:
         row = _row(found, labels)
         values = []
         for _, key in EXCEL_COLUMNS:
@@ -141,8 +182,6 @@ def leads_report_excel(db: Session, start: date, end: date, company_ids=(), refe
             elif key == 'value':
                 cell = WriteOnlyCell(sheet, value=value or None)
                 cell.number_format = '"$"#,##0.00'
-            elif key == 'sold':
-                cell = WriteOnlyCell(sheet, value='Yes' if value else 'No')
             else:
                 cell = WriteOnlyCell(sheet, value=value)
             values.append(cell)
@@ -152,15 +191,16 @@ def leads_report_excel(db: Session, start: date, end: date, company_ids=(), refe
     return output.getvalue()
 
 
-def report_options(db: Session):
-    """What the filters offer: every company, and every referral source, status and priority a lead has."""
-    companies = [{'id': company_id, 'name': name} for company_id, name in db.query(Company.id, Company.name).order_by(Company.name)]
-    referral = sorted({value or '' for (value,) in db.query(Lead.referral_source).distinct()}, key=lambda value: (value == '', value.lower()))
-    statuses = sorted({(value or '').strip().lower() for (value,) in db.query(Lead.status).distinct()} - {''})
-    labels = _priority_labels(db)
-    used = {value or 0 for (value,) in db.query(Lead.priority).distinct()}
-    priorities = [{'id': str(number), 'name': labels.get(number) or f'Priority {number}'} for number in sorted((used | set(labels)) - {0})]
-    return {'companies': companies + [{'id': '__unassigned__', 'name': 'No company'}],
-            'referral_sources': [{'id': value, 'name': value or 'No referral source'} for value in referral],
-            'statuses': [{'id': value, 'name': value.capitalize()} for value in statuses],
-            'priorities': priorities + [{'id': '0', 'name': 'No priority'}]}
+def _options(db, offered, labels):
+    """The filters' lists from the values found, with the companies' and priorities' names."""
+    found = offered['company_ids']
+    named = found - {None}
+    companies = [{'id': company_id, 'name': name} for company_id, name in
+                 db.query(Company.id, Company.name).filter(Company.id.in_(named)).order_by(Company.name)] if named else []
+    sources = sorted(offered['referral_sources'], key=lambda value: (value == '', value.lower()))
+    priorities = offered['priorities']
+    return {'companies': companies + ([{'id': '__unassigned__', 'name': 'No company'}] if None in found else []),
+            'referral_sources': [{'id': value, 'name': value or 'No referral source'} for value in sources],
+            'statuses': [{'id': value, 'name': value.capitalize()} for value in sorted(offered['statuses'] - {''})],
+            'priorities': [{'id': str(number), 'name': labels.get(number) or f'Priority {number}'} for number in sorted(priorities - {0})]
+            + ([{'id': '0', 'name': 'No priority'}] if 0 in priorities else [])}
