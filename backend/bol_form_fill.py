@@ -60,13 +60,6 @@ def form_values(company, values):
     return {key: str(value or '').strip() for key, value in filled.items()}
 
 
-def missing_values(fields, values):
-    """The labels of the mandatory fields the move has no value for (signatures and their dates are filled at signing)."""
-    from bol_form_fields import SOURCES
-    return sorted({SOURCES[field.source][0] for field in fields
-                   if field.mandatory and field.source not in ('signature', 'signature_date') and not values.get(field.source)})
-
-
 def fingerprint(form, fields, values):
     """What the customer reads: the form's PDF, its fields and their values. A signature goes only on that version."""
     shown = {field.source: values.get(field.source, '') for field in fields}

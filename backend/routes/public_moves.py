@@ -1417,11 +1417,8 @@ def _bill_of_lading(access, db):
     }
     company = data.get('company_details') or {}
     if form is not None:
-        from bol_form_fill import fill_form_pdf, fingerprint as form_fingerprint, form_fields, form_values, missing_values, signature_numbers
+        from bol_form_fill import fill_form_pdf, fingerprint as form_fingerprint, form_fields, form_values, signature_numbers
         fields, shown = form_fields(db, form), form_values(company, values)
-        missing = missing_values(fields, shown)
-        if missing:
-            raise HTTPException(409, 'The Bill of Lading is missing: ' + ', '.join(missing) + '. Your moving company will fill it in.')
         return (signed, company, shown, [], form_fingerprint(form, fields, shown), len(signature_numbers(fields)),
                 lambda signatures=None: fill_form_pdf(form, fields, shown, signatures))
     filled = [dict(document, body_html=fill_move_fields(document['body_html'], values)) for document in documents]
@@ -1441,11 +1438,7 @@ def _bill_of_lading_status(access, db, estimate_signed):
         return None
     if not estimate_signed:
         return {'signed': False}
-    try:
-        found = _bill_of_lading(access, db)
-    except HTTPException:
-        # The uploaded form misses a value it needs: not ready to sign; opening it says what is missing.
-        return {'signed': False}
+    found = _bill_of_lading(access, db)
     return {'signed': bool(found) and len(_signed_spots(found[0], found[4], db, found[5])) == found[5]}
 
 

@@ -115,11 +115,14 @@ def test_a_turned_page_gets_its_values_where_the_page_shows_the_field():
     assert added and all(.05 * width - 2 <= x <= .55 * width + 2 and .05 * height - 2 <= y <= .09 * height + 2 for x, y in added)
 
 
-def test_a_mandatory_field_without_a_value_is_named():
+def test_a_value_the_move_does_not_have_leaves_its_box_empty():
+    import pymupdf
     form, fields = make_form()
-    values = bol_form_fill.form_values(COMPANY, dict(VALUES, pickup_date=''))
-    assert bol_form_fill.missing_values(fields, values) == ['Pickup date']
-    assert bol_form_fill.missing_values(fields, bol_form_fill.form_values(COMPANY, VALUES)) == []
+    # No street (only a city): all of it on the city, state and ZIP line, the street box left empty.
+    values = bol_form_fill.form_values(COMPANY, dict(VALUES, pickup_address='Potomac, Maryland 20854, USA', pickup_date=''))
+    assert (values['pickup_street'], values['pickup_city_state_zip']) == ('', 'Potomac, Maryland 20854')
+    text = pymupdf.open(stream=bol_form_fill.fill_form_pdf(form, fields, values), filetype='pdf')[0].get_text()
+    assert 'Potomac, Maryland 20854' in text and '2026-10-31' not in text and 'Pat Customer' in text
 
 
 # ----- On the customer page -----
@@ -220,8 +223,7 @@ def test_a_bill_of_lading_being_signed_stays_the_one_it_was_signed_on(portal):
     assert mod._bill_of_lading(access, db)[4] == built[4]
 
 
-def test_a_mandatory_value_missing_keeps_the_form_from_being_signed(portal):
-    from fastapi import HTTPException
+def test_a_value_missing_still_opens_the_form_to_sign(portal):
     from models import BillOfLadingFormField
     mod, db, lead, access = portal
     signed_move(db, lead, access)
@@ -229,6 +231,4 @@ def test_a_mandatory_value_missing_keeps_the_form_from_being_signed(portal):
     db.add(BillOfLadingFormField(form_id='form-1', page=0, source='first_available_delivery_date', left=.1, top=.9, width=.2,
                                  height=.02, mandatory=True, found_label=''))
     db.commit()
-    with pytest.raises(HTTPException, match='missing: First available delivery date'):
-        mod.bill_of_lading_pdf(access, db)
-    assert mod._bill_of_lading_status(access, db, True) == {'signed': False}
+    assert pdf_link_contents(mod.bill_of_lading_pdf(access, db).body) == ['sign-here 0', 'sign-here 1']
