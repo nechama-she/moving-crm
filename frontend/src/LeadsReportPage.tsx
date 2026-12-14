@@ -157,7 +157,7 @@ export default function LeadsReportPage() {
         <ReportControls datesOnly range={range} companies={[]} reps={[]} options={{ companies: [], reps: [] }} onApply={next => setRange(next)} />
         <button type="button" className="slds-button leads-report-download" disabled={downloading || !report?.totals.leads} onClick={() => void download()}
           title={downloading ? "Preparing the Excel file..." : "Download Excel"} aria-label={downloading ? "Preparing the Excel file" : "Download Excel"}>
-          <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5" fill="#1d6f42" />
+          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5" fill="#1d6f42" />
             <path d="M8 7.5l8 9M16 7.5l-8 9" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" /></svg>
         </button>
       </div>

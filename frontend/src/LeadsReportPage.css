@@ -5,7 +5,10 @@
 .leads-report-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 .leads-report-filters .report-controls { margin: 0; }
 .leads-report-filters .report-controls > button { min-height: 40px; }
-.reports-page .leads-report-download { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; }
+/* Stronger than the app theme's button padding, which would squeeze the icon. */
+.leads-report .leads-report-actions .slds-button.leads-report-download { display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box; width: 40px; height: 40px; min-height: 40px; padding: 0; }
+.leads-report-download svg { flex: none; width: 24px; height: 24px; }
 .leads-report-filter { position: relative; min-width: 0; max-width: 260px; }
 .leads-report-filter summary strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .leads-report-filter summary, .leads-report-select { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; box-sizing: border-box; padding: 0 12px;
