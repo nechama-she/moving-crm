@@ -141,3 +141,36 @@ def customer_page_bookings(_: User = Depends(require_admin), db: Session = Depen
     keys = ("estimate_total", "payments", "card_fees", "third_party", "total_payment", "crm_fees")
     totals = {key: float(sum((Decimal(str(item[key])) for item in items), Decimal(0))) for key in keys}
     return {"items": items, "totals": totals, "card_fee_percent": float(CARD_FEE_PERCENT), "crm_fee_percent": float(CRM_FEE_PERCENT)}
+
+
+@router.get("/leads-report")
+def leads_report_rows(start: date, end: date, company_ids: list[str] = Query(default=[]), referral_sources: list[str] = Query(default=[]),
+                      statuses: list[str] = Query(default=[]), priorities: list[int] = Query(default=[]), sort: str = "created",
+                      direction: str = Query(default="desc", pattern="^(asc|desc)$"), offset: int = Query(default=0, ge=0),
+                      _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Reports > Leads: the leads created in the range, filtered, sorted and one page at a time, with the totals."""
+    from leads_report import leads_report
+    if start > end:
+        raise HTTPException(400, "Start date must be on or before end date")
+    return leads_report(db, start, end, company_ids, referral_sources, statuses, priorities, sort, direction, offset)
+
+
+@router.get("/leads-report.xlsx")
+def leads_report_excel_file(start: date, end: date, company_ids: list[str] = Query(default=[]), referral_sources: list[str] = Query(default=[]),
+                            statuses: list[str] = Query(default=[]), priorities: list[int] = Query(default=[]), sort: str = "created",
+                            direction: str = Query(default="desc", pattern="^(asc|desc)$"),
+                            _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Reports > Leads as an Excel file: every lead the filters keep, in the table's order."""
+    from fastapi import Response
+    from leads_report import leads_report_excel
+    if start > end:
+        raise HTTPException(400, "Start date must be on or before end date")
+    data = leads_report_excel(db, start, end, company_ids, referral_sources, statuses, priorities, sort, direction)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
+        "Content-Disposition": f'attachment; filename="leads-{start.isoformat()}-to-{end.isoformat()}.xlsx"', "Cache-Control": "private, no-store"})
+
+
+@router.get("/leads-report/options")
+def leads_report_options(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from leads_report import report_options
+    return report_options(db)
