@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 import models
-from leads_report import PAGE_SIZE, leads_report, report_options
+from leads_report import PAGE_SIZE, leads_report, leads_report_excel, report_options
 
 
 @pytest.fixture
@@ -20,12 +20,14 @@ def db():
         session.add_all([models.Company(id='gorilla', name='Gorilla Haulers'), models.Company(id='top', name='Top Tier Van Lines'),
                          models.User(id='rep', email='rep@example.com', name='Dana Rep', password_hash='x', role='sales_rep')])
 
-        def lead(id, created, company='gorilla', source='facebook', status='new', total=None):
-            session.add(models.Lead(id=id, full_name=f'Customer {id}', company_id=company, source=source, status=status,
+        session.add(models.LeadPriority(number=1, label='Hot'))
+
+        def lead(id, created, company='gorilla', source='facebook', status='new', total=None, priority=0):
+            session.add(models.Lead(id=id, full_name=f'Customer {id}', company_id=company, referral_source=source, status=status, priority=priority,
                                     assigned_to='rep', created_at=created, pickup_zip='Rockville, MD 20850',
                                     estimated_total=None if total is None else f'{{"finalTotal": {total}}}'))
         # December 2026, in New York: the 1st at 00:30 there is still November 30 in nothing but UTC.
-        lead('a', datetime(2026, 12, 1, 5, 30, tzinfo=timezone.utc), status='booked', total=1000)
+        lead('a', datetime(2026, 12, 1, 5, 30, tzinfo=timezone.utc), status='booked', total=1000, priority=1)
         lead('b', datetime(2026, 12, 5, tzinfo=timezone.utc), source='google', total=500)
         lead('c', datetime(2026, 12, 9, tzinfo=timezone.utc), company='top', status='Scheduled', total=2000)
         lead('d', datetime(2026, 12, 9, tzinfo=timezone.utc), company=None, source='')
@@ -50,16 +52,19 @@ def test_the_month_with_its_totals(db):
     assert report['totals'] == {'leads': 4, 'sold': 2, 'booking_percentage': 50.0, 'value': 3500.0, 'sold_value': 3000.0}
     row = next(row for row in report['rows'] if row['id'] == 'c')
     assert (row['company'], row['rep'], row['sold'], row['value'], row['pickup']) == ('Top Tier Van Lines', 'Dana Rep', True, 2000.0, 'Rockville, MD 20850')
+    assert next(row for row in report['rows'] if row['id'] == 'a')['priority'] == 'Hot' and row['priority'] == ''
 
 
 def test_filters_combine(db):
     assert sorted(ids(leads_report(db, *DECEMBER, company_ids=['gorilla']))) == ['a', 'b']
     assert sorted(ids(leads_report(db, *DECEMBER, company_ids=['top', '__unassigned__']))) == ['c', 'd']
-    assert sorted(ids(leads_report(db, *DECEMBER, sources=['facebook']))) == ['a', 'c']
-    assert ids(leads_report(db, *DECEMBER, sources=[''])) == ['d']
-    assert sorted(ids(leads_report(db, *DECEMBER, sold='yes'))) == ['a', 'c']
-    assert sorted(ids(leads_report(db, *DECEMBER, sold='no'))) == ['b', 'd']
-    only = leads_report(db, *DECEMBER, company_ids=['gorilla'], sources=['facebook'], sold='yes')
+    assert sorted(ids(leads_report(db, *DECEMBER, referral_sources=['facebook']))) == ['a', 'c']
+    assert ids(leads_report(db, *DECEMBER, referral_sources=[''])) == ['d']
+    assert sorted(ids(leads_report(db, *DECEMBER, statuses=['booked', 'scheduled']))) == ['a', 'c']
+    assert sorted(ids(leads_report(db, *DECEMBER, statuses=['new']))) == ['b', 'd']
+    assert ids(leads_report(db, *DECEMBER, priorities=[1])) == ['a']
+    assert sorted(ids(leads_report(db, *DECEMBER, priorities=[0]))) == ['b', 'c', 'd']
+    only = leads_report(db, *DECEMBER, company_ids=['gorilla'], referral_sources=['facebook'], statuses=['booked'], priorities=[1])
     assert ids(only) == ['a'] and only['totals']['leads'] == 1
 
 
@@ -84,4 +89,19 @@ def test_one_page_at_a_time(db):
 def test_options(db):
     options = report_options(db)
     assert [company['name'] for company in options['companies']] == ['Gorilla Haulers', 'Top Tier Van Lines', 'No company']
-    assert [source['id'] for source in options['sources']] == ['facebook', 'google', '']
+    assert [source['id'] for source in options['referral_sources']] == ['facebook', 'google', '']
+    assert [status['id'] for status in options['statuses']] == ['booked', 'new', 'scheduled']
+    assert options['priorities'] == [{'id': '1', 'name': 'Hot'}, {'id': '0', 'name': 'No priority'}]
+
+
+def test_the_excel_file_has_every_filtered_lead_in_the_tables_order(db):
+    import io
+    from openpyxl import load_workbook
+    sheet = load_workbook(io.BytesIO(leads_report_excel(db, *DECEMBER, sort='created', direction='asc'))).active
+    rows = list(sheet.iter_rows(values_only=True))
+    assert rows[0][:3] == ('Created', 'Customer', 'Company') and rows[0][-1] == 'Value'
+    assert [row[1] for row in rows[1:]] == ['Customer a', 'Customer b', 'Customer c', 'Customer d']
+    first = dict(zip(rows[0], rows[1]))
+    assert (first['Created'].date(), first['Sold'], first['Priority'], first['Value']) == (date(2026, 12, 1), 'Yes', 'Hot', 1000)
+    only = load_workbook(io.BytesIO(leads_report_excel(db, *DECEMBER, statuses=['new']))).active
+    assert sorted(row[1] for row in list(only.iter_rows(values_only=True))[1:]) == ['Customer b', 'Customer d']

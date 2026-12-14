@@ -10,7 +10,7 @@ import "./LeadsReportPage.css";
 type Option = { id: string; name: string };
 type Row = {
   id: string; created_at: string; customer: string; company: string; source: string; referral_source: string; rep: string;
-  status: string; sold: boolean; move_type: string; move_date: string; pickup: string; delivery: string; value: number;
+  status: string; priority: string; sold: boolean; move_type: string; move_date: string; pickup: string; delivery: string; value: number;
 };
 type Report = {
   totals: { leads: number; sold: number; booking_percentage: number | null; value: number; sold_value: number };
@@ -23,7 +23,7 @@ const shortDate = (value: string) => value ? new Date(value.length === 10 ? `${v
 // The table's columns: the key the server sorts by, and the heading.
 const COLUMNS: [string, string][] = [
   ["created", "Created"], ["customer", "Customer"], ["company", "Company"], ["source", "Source"], ["referral_source", "Referral source"],
-  ["rep", "Rep"], ["status", "Status"], ["", "Sold"], ["move_type", "Move type"], ["pickup", "Pickup"], ["delivery", "Delivery"],
+  ["rep", "Rep"], ["status", "Status"], ["priority", "Priority"], ["", "Sold"], ["move_type", "Move type"], ["pickup", "Pickup"], ["delivery", "Delivery"],
   ["move_date", "Move date"], ["", "Value"],
 ];
 
@@ -51,15 +51,18 @@ export default function LeadsReportPage() {
   const { token } = useAuth();
   const [range, setRange] = useState(() => period("This Month"));
   const [companies, setCompanies] = useState<string[]>([]);
-  const [sources, setSources] = useState<string[]>([]);
-  const [sold, setSold] = useState("");
+  const [referralSources, setReferralSources] = useState<string[]>([]);
+  const [statuses, setStatuses] = useState<string[]>([]);
+  const [priorities, setPriorities] = useState<string[]>([]);
   const [sort, setSort] = useState({ key: "created", direction: "desc" as "asc" | "desc" });
   const [offset, setOffset] = useState(0);
-  const [options, setOptions] = useState<{ companies: Option[]; sources: Option[] }>({ companies: [], sources: [] });
+  const [options, setOptions] = useState<{ companies: Option[]; referral_sources: Option[]; statuses: Option[]; priorities: Option[] }>(
+    { companies: [], referral_sources: [], statuses: [], priorities: [] });
   const [report, setReport] = useState<Report>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -67,13 +70,34 @@ export default function LeadsReportPage() {
       .then(response => response.ok ? response.json() : null).then(data => { if (data) setOptions(data); }).catch(() => undefined);
     return () => controller.abort();
   }, [token]);
+  // The filters and order, as the report and its Excel file are asked for them.
+  const filterParams = () => {
+    const params = new URLSearchParams({ start: range.start, end: range.end, sort: sort.key, direction: sort.direction });
+    companies.forEach(id => params.append("company_ids", id));
+    referralSources.forEach(value => params.append("referral_sources", value));
+    statuses.forEach(value => params.append("statuses", value));
+    priorities.forEach(value => params.append("priorities", value));
+    return params;
+  };
+  async function download() {
+    setDownloading(true); setError("");
+    try {
+      const response = await fetch(`${API_BASE}/api/stats/leads-report.xlsx?${filterParams()}`, { headers: authHeaders(token) });
+      if (!response.ok) throw new Error(response.status === 503 || response.status === 504 ? "The file took too long. Try a shorter date range." : "Could not make the Excel file.");
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `leads-${range.start}-to-${range.end}.xlsx`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not make the Excel file."); }
+    finally { setDownloading(false); }
+  }
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setError("");
-    const params = new URLSearchParams({ start: range.start, end: range.end, sort: sort.key, direction: sort.direction, offset: String(offset) });
-    companies.forEach(id => params.append("company_ids", id));
-    sources.forEach(source => params.append("sources", source));
-    if (sold) params.set("sold", sold);
+    const params = filterParams();
+    params.set("offset", String(offset));
     fetch(`${API_BASE}/api/stats/leads-report?${params}`, { headers: authHeaders(token), signal: controller.signal })
       .then(async response => {
         const data = await response.json().catch(() => null);
@@ -85,19 +109,24 @@ export default function LeadsReportPage() {
       .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load the report."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [token, range, companies, sources, sold, sort, offset, attempt]);
+    // filterParams reads only the filters listed here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, range, companies, referralSources, statuses, priorities, sort, offset, attempt]);
 
   // A new filter or sort starts again from the first page.
   const filter = <T,>(set: (value: T) => void) => (value: T) => { set(value); setOffset(0); };
   const totals = report?.totals;
   const pageSize = report?.page_size || 50;
   return <main className="reports-page leads-report">
-    <header><div className="reports-eyebrow">Reports</div><h1>Leads</h1><p>Every lead created in the range. Filter and sort to see what sold, by company, source and more.</p></header>
+    <header><div className="reports-eyebrow">Reports</div><h1>Leads</h1><p>Every lead created in the range. Filter and sort to see what sold, by company, referral source, status and priority.</p></header>
     <div className="leads-report-filters">
       <MultiFilter label="Company" options={options.companies} chosen={companies} onChange={filter(setCompanies)} />
-      <MultiFilter label="Source" options={options.sources} chosen={sources} onChange={filter(setSources)} />
-      <label className="leads-report-select"><span>Sold</span><select value={sold} onChange={event => filter(setSold)(event.target.value)}>
-        <option value="">All</option><option value="yes">Sold</option><option value="no">Not sold</option></select></label>
+      <MultiFilter label="Referral source" options={options.referral_sources} chosen={referralSources} onChange={filter(setReferralSources)} />
+      <MultiFilter label="Status" options={options.statuses} chosen={statuses} onChange={filter(setStatuses)} />
+      <MultiFilter label="Priority" options={options.priorities} chosen={priorities} onChange={filter(setPriorities)} />
+      <button type="button" className="slds-button leads-report-download" disabled={downloading || !report?.totals.leads} onClick={() => void download()}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
+        {downloading ? "Preparing..." : "Download Excel"}</button>
       <ReportControls datesOnly range={range} companies={[]} reps={[]} options={{ companies: [], reps: [] }} onApply={next => filter(setRange)(next)} />
     </div>
     {error && <div className="reports-error" role="alert">{error}<button className="slds-button" type="button" onClick={() => setAttempt(attempt + 1)}>Try again</button></div>}
@@ -115,7 +144,7 @@ export default function LeadsReportPage() {
         {report?.rows.map(row => <tr key={row.id}>
           <td>{shortDate(row.created_at)}</td>
           <td><Link to={`/leads/${row.id}`} target="_blank" rel="noopener noreferrer">{row.customer || "Open lead"}</Link></td>
-          <td>{row.company}</td><td>{row.source}</td><td>{row.referral_source}</td><td>{row.rep}</td><td>{row.status}</td>
+          <td>{row.company}</td><td>{row.source}</td><td>{row.referral_source}</td><td>{row.rep}</td><td>{row.status}</td><td>{row.priority}</td>
           <td><span className={`reports-badge ${row.sold ? "booked" : ""}`}>{row.sold ? "Sold" : "No"}</span></td>
           <td>{row.move_type}</td><td>{row.pickup}</td><td>{row.delivery}</td><td>{shortDate(row.move_date)}</td>
           <td className="leads-report-money">{row.value ? usd(row.value) : ""}</td>
