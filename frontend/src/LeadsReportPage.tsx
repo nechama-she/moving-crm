@@ -149,14 +149,18 @@ export default function LeadsReportPage() {
   return <main className="reports-page leads-report">
     <header><div className="reports-eyebrow">Reports</div><h1>Leads</h1><p>Every lead created in the range. Filter and sort to see what sold, by company, referral source, status and priority.</p></header>
     <div className="leads-report-filters">
-      <ReportControls datesOnly range={range} companies={[]} reps={[]} options={{ companies: [], reps: [] }} onApply={next => setRange(next)} />
       <MultiFilter label="Company" options={options.companies} names={names} chosen={companies} onChange={setCompanies} />
       <MultiFilter label="Referral source" options={options.referral_sources} names={names} chosen={referralSources} onChange={setReferralSources} />
       <MultiFilter label="Status" options={options.statuses} names={names} chosen={statuses} onChange={setStatuses} />
       <MultiFilter label="Priority" options={options.priorities} names={names} chosen={priorities} onChange={setPriorities} />
-      <button type="button" className="slds-button leads-report-download" disabled={downloading || !report?.totals.leads} onClick={() => void download()}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
-        {downloading ? "Preparing..." : "Download Excel"}</button>
+      <div className="leads-report-actions">
+        <ReportControls datesOnly range={range} companies={[]} reps={[]} options={{ companies: [], reps: [] }} onApply={next => setRange(next)} />
+        <button type="button" className="slds-button leads-report-download" disabled={downloading || !report?.totals.leads} onClick={() => void download()}
+          title={downloading ? "Preparing the Excel file..." : "Download Excel"} aria-label={downloading ? "Preparing the Excel file" : "Download Excel"}>
+          <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5" fill="#1d6f42" />
+            <path d="M8 7.5l8 9M16 7.5l-8 9" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" /></svg>
+        </button>
+      </div>
     </div>
     {error && <div className="reports-error" role="alert">{error}<button className="slds-button" type="button" onClick={() => setAttempt(attempt + 1)}>Try again</button></div>}
     <section className="reports-metrics" aria-label="Totals">
