@@ -1363,18 +1363,34 @@ def invoice_document(access, db):
 
 def _bill_of_lading(access, db):
     """The Bill of Lading for the move's signed estimate: (that signed copy, its company, the form's values, the back's
-    documents, their fingerprint), or None when the estimate is not signed or the company has no Bill of Lading turned on."""
+    documents, their fingerprint, its number of signature spots, the PDF with given signatures), or None when the estimate
+    is not signed or the company has no Bill of Lading turned on. It is the company's uploaded form when that is turned on
+    (bol_form_fill), else the built one; a Bill of Lading already being signed stays the one it was signed on."""
     import hashlib
+    from bill_of_lading_pdf import SIGN_SPOTS, build_bill_of_lading_pdf
+    from bol_form_fill import FINGERPRINT_PREFIX, form_for
     from company_documents import documents_for, fill_move_fields
     from estimate_pdf import money, _is_service
+    from models import BillOfLadingSignature
     signed = db.query(EstimateSignature).filter(
         EstimateSignature.lead_id == access.lead_id, EstimateSignature.job_id == access.job_id,
         EstimateSignature.signed_at.isnot(None)).order_by(EstimateSignature.signed_at.desc()).first()
     if not signed:
         return None
     lead, job = db.get(Lead, access.lead_id), db.get(LeadJob, access.job_id)
+    form = form_for(lead, job, db)
+    latest = db.query(BillOfLadingSignature.content_hash).filter(
+        BillOfLadingSignature.estimate_signature_id == signed.id, BillOfLadingSignature.signed_at >= signed.signed_at).order_by(
+        BillOfLadingSignature.signed_at.desc()).first()
+    if latest is not None:
+        # Signed on the built one: it stays the built one. Signed on the form: the form, while the company has it.
+        if not latest[0].startswith(FINGERPRINT_PREFIX):
+            form = None
+        elif form is None:
+            from models import BillOfLadingForm
+            form = db.query(BillOfLadingForm).filter_by(company_id=job.company_id or lead.company_id).first()
     documents = documents_for(lead, job, db, 'bill_of_lading')
-    if not documents:
+    if not documents and form is None:
         return None
     # The move's details as the customer signed them on the estimate.
     data = json.loads(signed.snapshot)['data']
@@ -1400,74 +1416,80 @@ def _bill_of_lading(access, db):
         'mc_number': (_company_for(lead, db).mc_number if _company_for(lead, db) else '') or '',
     }
     company = data.get('company_details') or {}
+    if form is not None:
+        from bol_form_fill import fill_form_pdf, fingerprint as form_fingerprint, form_fields, form_values, signature_numbers
+        fields, shown = form_fields(db, form), form_values(company, values)
+        return (signed, company, shown, [], form_fingerprint(form, fields, shown), len(signature_numbers(fields)),
+                lambda signatures=None: fill_form_pdf(form, fields, shown, signatures))
     filled = [dict(document, body_html=fill_move_fields(document['body_html'], values)) for document in documents]
     fingerprint = hashlib.sha256(json.dumps([company, values, [[d['title'], d['body_html']] for d in filled]], sort_keys=True,
                                             default=str).encode()).hexdigest()
-    return signed, company, values, filled, fingerprint
+    return (signed, company, values, filled, fingerprint, SIGN_SPOTS,
+            lambda signatures=None: build_bill_of_lading_pdf(company, values, filled, signatures))
 
 
 def _bill_of_lading_status(access, db, estimate_signed):
     """None when the company has no Bill of Lading turned on for this move; otherwise whether it is signed for the
     current signed estimate (never, while the estimate itself is not signed)."""
+    from bol_form_fill import form_for
     from company_documents import documents_for
-    if not documents_for(db.get(Lead, access.lead_id), db.get(LeadJob, access.job_id), db, 'bill_of_lading'):
+    lead, job = db.get(Lead, access.lead_id), db.get(LeadJob, access.job_id)
+    if not documents_for(lead, job, db, 'bill_of_lading') and form_for(lead, job, db) is None:
         return None
     if not estimate_signed:
         return {'signed': False}
-    from bill_of_lading_pdf import SIGN_SPOTS
     found = _bill_of_lading(access, db)
-    return {'signed': bool(found) and len(_signed_spots(found[0], found[4], db)) == SIGN_SPOTS}
+    return {'signed': bool(found) and len(_signed_spots(found[0], found[4], db, found[5])) == found[5]}
 
 
-def _signed_spots(estimate, fingerprint, db):
+def _signed_spots(estimate, fingerprint, db, spot_count=None):
     """The Bill of Lading's signed spots, {spot: its signature row}: of the version signed in full, or else of the
     version shown now (fingerprint); spots signed on an earlier version are signed again. Only signatures since the
     estimate's current signing count: removing the estimate's signature cancels the Bill of Lading's, even when the
-    same estimate is signed again."""
+    same estimate is signed again. spot_count: the Bill of Lading's spots (the built one's when not given)."""
     from bill_of_lading_pdf import SIGN_SPOTS
     from models import BillOfLadingSignature
+    spot_count = SIGN_SPOTS if spot_count is None else spot_count
     versions = {}
     for row in db.query(BillOfLadingSignature).filter(BillOfLadingSignature.estimate_signature_id == estimate.id,
             BillOfLadingSignature.signed_at >= estimate.signed_at).order_by(BillOfLadingSignature.signed_at):
         versions.setdefault(row.content_hash, {})[row.spot] = row
-    return next((spots for spots in versions.values() if len(spots) == SIGN_SPOTS), versions.get(fingerprint, {}))
+    return next((spots for spots in versions.values() if len(spots) == spot_count), versions.get(fingerprint, {}))
 
 
 @router.get('/api/public-moves/{access_id}/bill-of-lading.pdf')
 def bill_of_lading_pdf(access: PublicMoveAccess = Depends(verified), db: Session = Depends(get_db)):
     """The Bill of Lading for the current signed estimate, with the spots signed so far (X-Signed once all are), ready to
     sign its other spots (its fingerprint in X-Revision)."""
-    from bill_of_lading_pdf import SIGN_SPOTS, build_bill_of_lading_pdf
     found = _bill_of_lading(access, db)
     if not found:
         raise HTTPException(409, 'The Bill of Lading is ready once the estimate is signed.')
-    estimate, company, values, documents, fingerprint = found
-    spots = _signed_spots(estimate, fingerprint, db)
+    estimate, company, values, documents, fingerprint, spot_count, build = found
+    spots = _signed_spots(estimate, fingerprint, db, spot_count)
     headers = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'X-Revision': fingerprint,
-               'Access-Control-Expose-Headers': 'X-Revision, X-Signed', 'X-Signed': '1' if len(spots) == SIGN_SPOTS else '0'}
+               'Access-Control-Expose-Headers': 'X-Revision, X-Signed', 'X-Signed': '1' if len(spots) == spot_count else '0'}
     # The latest signing's PDF carries every spot signed so far.
-    pdf = max(spots.values(), key=lambda row: row.signed_at).pdf if spots else build_bill_of_lading_pdf(company, values, documents)
+    pdf = max(spots.values(), key=lambda row: row.signed_at).pdf if spots else build()
     return Response(pdf, media_type='application/pdf', headers={**headers, 'Content-Disposition': 'inline; filename="bill-of-lading.pdf"'})
 
 
 @router.post('/api/public-moves/{access_id}/bill-of-lading/{spot}/{revision}/sign')
 def sign_bill_of_lading(spot: int, revision: str, body: SigningInput, access: PublicMoveAccess = Depends(verified), db: Session = Depends(get_db), request: Request = None):
     """Signs one of the Bill of Lading's signature spots."""
-    from bill_of_lading_pdf import SIGN_SPOTS, build_bill_of_lading_pdf
     from models import BillOfLadingSignature
     name = body.name.strip()
     if not name:
         raise HTTPException(422, 'Enter your full name')
-    if not 0 <= spot < SIGN_SPOTS:
-        raise HTTPException(404, 'No such signature spot on the Bill of Lading.')
     found = _bill_of_lading(access, db)
     if not found:
         raise HTTPException(409, 'The Bill of Lading is ready once the estimate is signed.')
-    estimate, company, values, documents, fingerprint = found
+    estimate, company, values, documents, fingerprint, spot_count, build = found
+    if not 0 <= spot < spot_count:
+        raise HTTPException(404, 'No such signature spot on the Bill of Lading.')
     if revision != fingerprint:
         raise HTTPException(409, 'The Bill of Lading changed while you were reviewing it. Close it and open it again to sign.')
-    spots = _signed_spots(estimate, fingerprint, db)
-    if spot in spots or len(spots) == SIGN_SPOTS:
+    spots = _signed_spots(estimate, fingerprint, db, spot_count)
+    if spot in spots or len(spots) == spot_count:
         existing = spots.get(spot) or max(spots.values(), key=lambda row: row.signed_at)
         return {'id': existing.id, 'name': existing.signer_name, 'signed_at': existing.signed_at.isoformat() + 'Z'}
     signed_at = datetime.utcnow()
@@ -1478,7 +1500,7 @@ def sign_bill_of_lading(spot: int, revision: str, body: SigningInput, access: Pu
     signatures = {**{number: json.loads(row.signature) for number, row in spots.items()}, spot: signature}
     record = BillOfLadingSignature(lead_id=access.lead_id, job_id=access.job_id, estimate_signature_id=estimate.id,
         content_hash=fingerprint, spot=spot, signer_name=name, signature=json.dumps(signature), signed_at=signed_at,
-        pdf=build_bill_of_lading_pdf(company, values, documents, signatures))
+        pdf=build(signatures))
     db.add(record)
     from customer_activity_log import BILL_OF_LADING_SIGNED, publish as publish_activity, record as log_activity
     activity_id = log_activity(db, access.lead_id, access.job_id, BILL_OF_LADING_SIGNED, name, is_rep_request(access, request), spot=spot + 1)
