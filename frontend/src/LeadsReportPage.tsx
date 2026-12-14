@@ -157,8 +157,7 @@ export default function LeadsReportPage() {
         <ReportControls datesOnly range={range} companies={[]} reps={[]} options={{ companies: [], reps: [] }} onApply={next => setRange(next)} />
         <button type="button" className="slds-button leads-report-download" disabled={downloading || !report?.totals.leads} onClick={() => void download()}
           title={downloading ? "Preparing the Excel file..." : "Download Excel"} aria-label={downloading ? "Preparing the Excel file" : "Download Excel"}>
-          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5" fill="#1d6f42" />
-            <path d="M8 7.5l8 9M16 7.5l-8 9" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" /></svg>
+          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><clipPath id="leads-report-excel-sheet"><rect x="6" y="2" width="16.5" height="20" rx="2" /></clipPath><g clipPath="url(#leads-report-excel-sheet)"><rect x="6" y="2" width="16.5" height="5" fill="#33c481" /><rect x="6" y="7" width="16.5" height="5" fill="#21a366" /><rect x="6" y="12" width="16.5" height="5" fill="#107c41" /><rect x="6" y="17" width="16.5" height="5" fill="#185c37" /><rect x="14.25" y="2" width="8.25" height="10" fill="#fff" fillOpacity="0.12" /></g><rect x="1.5" y="6.5" width="11" height="11" rx="1.6" fill="#107c41" /><text x="7" y="15.4" textAnchor="middle" fontSize="9.5" fontWeight="700" fontFamily="Arial, Helvetica, sans-serif" fill="#fff">X</text></svg>
         </button>
       </div>
     </div>
