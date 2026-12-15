@@ -1185,6 +1185,21 @@ def list_estimate_signatures(access: PublicMoveAccess = Depends(verified), db: S
     return {'items': signed_estimates(db, access.lead_id, access.job_id)}
 
 
+@router.get('/api/public-moves/{access_id}/full-day')
+def move_day_full(access: PublicMoveAccess = Depends(verified), db: Session = Depends(get_db)):
+    """The job's move day, when it is marked Full on the dispatch calendar of the company doing the job: Sign estimate
+    asks this first (a rep can't book it; admin and dispatch are asked)."""
+    from models import DispatchCalendarDay
+    from routes.leads import _parse_booked_move_date
+    job = db.get(LeadJob, access.job_id)
+    day = _parse_booked_move_date(job.move_date or '') if job else None
+    company_id = job and (job.dispatch_company_id or job.company_id)
+    full = bool(day and company_id and db.query(DispatchCalendarDay.id).filter(
+        DispatchCalendarDay.company_id == company_id, DispatchCalendarDay.day_date == day,
+        DispatchCalendarDay.is_full.is_(True)).first())
+    return {'full': full, 'day': f'{day:%a, %b} {day.day}, {day.year}' if full else ''}
+
+
 class EstimateViewing(BaseModel):
     # The copy the page is showing, when it asks again because the estimate changed or was approved while it was open.
     viewing: str | None = Field(default=None, max_length=36)

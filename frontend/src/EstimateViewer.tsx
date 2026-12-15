@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import Signing, { type SignResult } from './Signing';
+import { useAuth } from './AuthContext';
 import PdfPages from './PdfPages';
 
 // The Re-sign answer: the signature removed, and the estimate's status without it.
@@ -27,6 +28,27 @@ export default function EstimateViewer({ base, headers, customerName, version, u
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [signing, setSigning] = useState(false);
+  // Signed in to the CRM: before signing, a move day marked Full on the dispatch calendar stops a rep and asks admin
+  // and dispatch. The customer on their own signs as before.
+  const { user } = useAuth();
+  const [checkingDay, setCheckingDay] = useState(false);
+  async function startSigning() {
+    const role = user?.role || '';
+    if (!['sales_rep', 'admin', 'dispatch'].includes(role)) { setSigning(true); return; }
+    setCheckingDay(true);
+    try {
+      const response = await fetch(base + '/full-day', { headers, cache: 'no-store' });
+      const day = await response.json().catch(() => null) as { full?: boolean; day?: string; detail?: string } | null;
+      if (!response.ok) { window.alert(day?.detail || 'Could not check the dispatch calendar. Try again.'); return; }
+      if (day?.full) {
+        if (role === 'sales_rep') { window.alert(`${day.day} is full on the dispatch calendar, so you can't book a job on it.`); return; }
+        if (!window.confirm(`${day.day} is full on the dispatch calendar.\n\nAre you sure you want to book on this day?`)) return;
+      }
+      setSigning(true);
+    } finally {
+      setCheckingDay(false);
+    }
+  }
   // On a phone the form opens above the pages: brought into view when it opens.
   const signForm = useRef<HTMLElement>(null);
   useEffect(() => { if (signing) signForm.current?.scrollIntoView({ block: 'nearest' }); }, [signing]);
@@ -91,7 +113,7 @@ export default function EstimateViewer({ base, headers, customerName, version, u
       <div className="pdf-viewer-actions">
         {url && version && signed && <button className="cm-secondary-btn" disabled={clearing} onClick={() => void resign()} title="Remove the saved signature and sign this estimate again">{clearing ? 'Removing signature...' : 'Re-sign'}</button>}
         {url && version && !signed && !approved && rep && <button className="cm-primary" disabled={approving} onClick={() => void approve()}>{approving ? 'Approving...' : 'Approve for signing'}</button>}
-        {url && version && !signed && approved && <button className="cm-primary" onClick={() => setSigning(true)}>Sign estimate</button>}
+        {url && version && !signed && approved && <button className="cm-primary" disabled={checkingDay} onClick={() => void startSigning()}>Sign estimate</button>}
         {(signedUrl || ((!signed || alreadySigned) && url)) && <a className="cm-secondary-btn" href={signedUrl || url} download={filename}>Download PDF</a>}
         <button className="cm-secondary-btn" disabled={signing || clearing} onClick={onClose} aria-label="Close estimate">Close</button>
       </div>
