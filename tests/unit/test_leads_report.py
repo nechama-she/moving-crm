@@ -129,6 +129,24 @@ def test_each_filter_offers_only_what_the_other_picks_leave(db):
     assert leads_report(db, *DECEMBER, company_ids=['gorilla'], statuses=['booked'])['totals']['leads'] == 1
 
 
+def test_the_rep_filter(db):
+    db.add(models.User(id='rep2', email='rep2@example.com', name='Avi Rep', password_hash='x', role='sales_rep'))
+    db.get(models.Lead, 'b').assigned_to = 'rep2'
+    db.get(models.Lead, 'c').assigned_to = None
+    db.commit()
+    assert ids(leads_report(db, *DECEMBER, rep_ids=['rep2'])) == ['b']
+    assert sorted(ids(leads_report(db, *DECEMBER, rep_ids=['rep', '__unassigned__']))) == ['a', 'c', 'd']
+    # The list: the reps of the leads the other picks keep, by name, then No rep.
+    assert [rep['id'] for rep in leads_report(db, *DECEMBER)['options']['reps']] == ['rep2', 'rep', '__unassigned__']
+    assert [rep['id'] for rep in leads_report(db, *DECEMBER, company_ids=['gorilla'])['options']['reps']] == ['rep2', 'rep']
+    # Picking a rep narrows the other lists.
+    assert [c['id'] for c in leads_report(db, *DECEMBER, rep_ids=['rep2'])['options']['companies']] == ['gorilla']
+    import io
+    from openpyxl import load_workbook
+    sheet = load_workbook(io.BytesIO(leads_report_excel(db, *DECEMBER, rep_ids=['rep2']))).active
+    assert [row[1] for row in list(sheet.iter_rows(values_only=True))[1:]] == ['Customer b']
+
+
 def test_the_excel_file_has_every_filtered_lead_in_the_tables_order(db):
     import io
     from openpyxl import load_workbook

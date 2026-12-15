@@ -18,7 +18,7 @@ type Report = {
   // What each filter offers: the values of the leads the other filters' picks keep.
   options: Options;
 };
-type Options = { companies: Option[]; referral_sources: Option[]; statuses: Option[]; priorities: Option[] };
+type Options = { companies: Option[]; reps: Option[]; referral_sources: Option[]; statuses: Option[]; priorities: Option[] };
 
 const usd = (value: number) => value.toLocaleString("en-US", { style: "currency", currency: "USD" });
 const shortDate = (value: string) => value ? new Date(value.length === 10 ? `${value}T12:00:00` : value)
@@ -56,12 +56,14 @@ export default function LeadsReportPage() {
   const { token } = useAuth();
   const [range, setRange] = useState(() => period("This Month"));
   const [companies, setCompanies] = useState<string[]>([]);
+  const [reps, setReps] = useState<string[]>([]);
   const [referralSources, setReferralSources] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [priorities, setPriorities] = useState<string[]>([]);
   const [sort, setSort] = useState({ key: "created", direction: "desc" as "asc" | "desc" });
-  const [options, setOptions] = useState<Options>({ companies: [], referral_sources: [], statuses: [], priorities: [] });
-  const [names, setNames] = useState<Record<string, string>>({});
+  const [options, setOptions] = useState<Options>({ companies: [], reps: [], referral_sources: [], statuses: [], priorities: [] });
+  // Every value's name seen, per filter (the filters' ids can repeat, as No company and No rep).
+  const [names, setNames] = useState<Record<keyof Options, Record<string, string>>>({ companies: {}, reps: {}, referral_sources: {}, statuses: {}, priorities: {} });
   const [report, setReport] = useState<Report>();
   // The rows loaded so far: the first page, then the next ones as the table is scrolled to its end.
   const [rows, setRows] = useState<Row[]>([]);
@@ -79,6 +81,7 @@ export default function LeadsReportPage() {
   const filterParams = () => {
     const params = new URLSearchParams({ start: range.start, end: range.end, sort: sort.key, direction: sort.direction });
     companies.forEach(id => params.append("company_ids", id));
+    reps.forEach(id => params.append("rep_ids", id));
     referralSources.forEach(value => params.append("referral_sources", value));
     statuses.forEach(value => params.append("statuses", value));
     priorities.forEach(value => params.append("priorities", value));
@@ -136,23 +139,25 @@ export default function LeadsReportPage() {
     loadPage(0, controller.signal)
       .then(data => {
         setReport(data); setRows(data.rows); setOptions(data.options);
-        setNames(previous => ({ ...previous, ...Object.fromEntries(Object.values(data.options).flat().map(option => [option.id, option.name])) }));
+        setNames(previous => Object.fromEntries((Object.keys(previous) as (keyof Options)[]).map(field =>
+          [field, { ...previous[field], ...Object.fromEntries((data.options[field] ?? []).map(option => [option.id, option.name])) }])) as typeof previous);
       })
       .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load the report."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
     // loadPage reads only the filters listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, range, companies, referralSources, statuses, priorities, sort, attempt]);
+  }, [token, range, companies, reps, referralSources, statuses, priorities, sort, attempt]);
 
   const totals = report?.totals;
   return <main className="reports-page leads-report">
     <header><div className="reports-eyebrow">Reports</div><h1>Leads</h1><p>Every lead created in the range. Filter and sort to see what sold, by company, referral source, status and priority.</p></header>
     <div className="leads-report-filters">
-      <MultiFilter label="Company" options={options.companies} names={names} chosen={companies} onChange={setCompanies} />
-      <MultiFilter label="Referral source" options={options.referral_sources} names={names} chosen={referralSources} onChange={setReferralSources} />
-      <MultiFilter label="Status" options={options.statuses} names={names} chosen={statuses} onChange={setStatuses} />
-      <MultiFilter label="Priority" options={options.priorities} names={names} chosen={priorities} onChange={setPriorities} />
+      <MultiFilter label="Company" options={options.companies} names={names.companies} chosen={companies} onChange={setCompanies} />
+      <MultiFilter label="Rep" options={options.reps} names={names.reps} chosen={reps} onChange={setReps} />
+      <MultiFilter label="Referral source" options={options.referral_sources} names={names.referral_sources} chosen={referralSources} onChange={setReferralSources} />
+      <MultiFilter label="Status" options={options.statuses} names={names.statuses} chosen={statuses} onChange={setStatuses} />
+      <MultiFilter label="Priority" options={options.priorities} names={names.priorities} chosen={priorities} onChange={setPriorities} />
       <div className="leads-report-actions">
         <ReportControls datesOnly range={range} companies={[]} reps={[]} options={{ companies: [], reps: [] }} onApply={next => setRange(next)} />
         <button type="button" className="slds-button leads-report-download" disabled={downloading || !report?.totals.leads} onClick={() => void download()}

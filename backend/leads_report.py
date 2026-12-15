@@ -22,7 +22,7 @@ def _primary_job_value(db, column, fallback):
     return func.coalesce(func.nullif(func.trim(primary), ''), fallback)
 
 
-def filtered_leads(db: Session, start: date, end: date, company_ids=(), referral_sources=(), statuses=(), priorities=()):
+def filtered_leads(db: Session, start: date, end: date, company_ids=(), referral_sources=(), statuses=(), priorities=(), *, rep_ids=()):
     """The leads created from start to end (days in New York), with the filters given."""
     # The range's first and last moments, in UTC, as created_at is saved.
     since = datetime.combine(start, time.min, EASTERN).astimezone(timezone.utc)
@@ -40,13 +40,18 @@ def filtered_leads(db: Session, start: date, end: date, company_ids=(), referral
     if priorities:
         # 0 (or none saved) is no priority.
         query = query.filter(func.coalesce(Lead.priority, 0).in_([int(priority) for priority in priorities]))
+    if rep_ids:
+        # '__unassigned__': no rep.
+        chosen = [rep_id for rep_id in rep_ids if rep_id != '__unassigned__']
+        no_rep = func.coalesce(Lead.assigned_to, '') == ''
+        query = query.filter(Lead.assigned_to.in_(chosen) | no_rep if '__unassigned__' in rep_ids else Lead.assigned_to.in_(chosen))
     return query
 
 
 def leads_report(db: Session, start: date, end: date, company_ids=(), referral_sources=(), statuses=(), priorities=(), sort='created',
-                 direction='desc', offset=0):
+                 direction='desc', offset=0, *, rep_ids=()):
     from lead_overview import TOTAL, amount
-    query = filtered_leads(db, start, end, company_ids, referral_sources, statuses, priorities)
+    query = filtered_leads(db, start, end, company_ids, referral_sources, statuses, priorities, rep_ids=rep_ids)
     # One read of the range's leads (only the columns needed) gives both the totals of everything filtered and what each
     # filter offers: the values of the leads the other filters' picks keep. A filter's own picks do not narrow its list,
     # so more of its values can still be added.
@@ -55,20 +60,24 @@ def leads_report(db: Session, start: date, end: date, company_ids=(), referral_s
     chosen_sources = {source.strip() for source in referral_sources}
     chosen_statuses = {status.strip().lower() for status in statuses}
     chosen_priorities = {int(priority) for priority in priorities}
-    offered = {'company_ids': set(), 'referral_sources': set(), 'statuses': set(), 'priorities': set()}
+    no_rep = '__unassigned__' in rep_ids
+    chosen_reps = set(rep_ids) - {'__unassigned__'}
+    offered = {'company_ids': set(), 'rep_ids': set(), 'referral_sources': set(), 'statuses': set(), 'priorities': set()}
     leads = sold_count = 0
     value = sold_value = Decimal(0)
     values = []
-    columns = (Lead.id, Lead.company_id, Lead.referral_source, Lead.status, Lead.priority, *TOTAL)
+    columns = (Lead.id, Lead.company_id, Lead.assigned_to, Lead.referral_source, Lead.status, Lead.priority, *TOTAL)
     for row in filtered_leads(db, start, end).with_entities(*columns).yield_per(1000):
         # The same tests as filtered_leads makes in the database.
         status = (row.status or '').strip().lower()
         source = (row.referral_source or '').strip()
+        rep_id = row.assigned_to or None
         keeps = {'company_ids': not company_ids or (row.company_id in chosen_companies if row.company_id is not None else unassigned),
+                 'rep_ids': not rep_ids or (rep_id in chosen_reps if rep_id is not None else no_rep),
                  'referral_sources': not referral_sources or source in chosen_sources,
                  'statuses': not statuses or status in chosen_statuses,
                  'priorities': not priorities or (row.priority or 0) in chosen_priorities}
-        for field, found in (('company_ids', row.company_id), ('referral_sources', source),
+        for field, found in (('company_ids', row.company_id), ('rep_ids', rep_id), ('referral_sources', source),
                              ('statuses', status), ('priorities', row.priority or 0)):
             if all(kept for other, kept in keeps.items() if other != field):
                 offered[field].add(found)
@@ -143,13 +152,13 @@ EXCEL_COLUMNS = [('Created', 'created_at'), ('Customer', 'customer'), ('Company'
 
 
 def leads_report_excel(db: Session, start: date, end: date, company_ids=(), referral_sources=(), statuses=(), priorities=(),
-                       sort='created', direction='desc'):
+                       sort='created', direction='desc', *, rep_ids=()):
     """Every filtered lead (not one page), in the table's order and columns, as an Excel workbook's bytes."""
     from io import BytesIO
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Font
-    query = filtered_leads(db, start, end, company_ids, referral_sources, statuses, priorities)
+    query = filtered_leads(db, start, end, company_ids, referral_sources, statuses, priorities, rep_ids=rep_ids)
     labels = _priority_labels(db)
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet('Leads')
@@ -196,14 +205,18 @@ def leads_report_excel(db: Session, start: date, end: date, company_ids=(), refe
 
 
 def _options(db, offered, labels):
-    """The filters' lists from the values found, with the companies' and priorities' names."""
+    """The filters' lists from the values found, with the companies', reps' and priorities' names."""
     found = offered['company_ids']
     named = found - {None}
     companies = [{'id': company_id, 'name': name} for company_id, name in
                  db.query(Company.id, Company.name).filter(Company.id.in_(named)).order_by(Company.name)] if named else []
+    rep_ids = offered['rep_ids'] - {None}
+    reps = sorted(({'id': rep_id, 'name': (name or '').strip() or 'Unnamed rep'} for rep_id, name in
+                   db.query(User.id, User.name).filter(User.id.in_(rep_ids))) if rep_ids else [], key=lambda rep: rep['name'].lower())
     sources = sorted(offered['referral_sources'], key=lambda value: (value == '', value.lower()))
     priorities = offered['priorities']
     return {'companies': companies + ([{'id': '__unassigned__', 'name': 'No company'}] if None in found else []),
+            'reps': reps + ([{'id': '__unassigned__', 'name': 'No rep'}] if None in offered['rep_ids'] else []),
             'referral_sources': [{'id': value, 'name': value or 'No referral source'} for value in sources],
             'statuses': [{'id': value, 'name': value.capitalize()} for value in sorted(offered['statuses'] - {''})],
             'priorities': [{'id': str(number), 'name': labels.get(number) or f'Priority {number}'} for number in sorted(priorities - {0})]
