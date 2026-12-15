@@ -169,8 +169,3 @@ def leads_report_excel_file(start: date, end: date, company_ids: list[str] = Que
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
         "Content-Disposition": f'attachment; filename="leads-{start.isoformat()}-to-{end.isoformat()}.xlsx"', "Cache-Control": "private, no-store"})
 
-
-@router.get("/leads-report/options")
-def leads_report_options(_: User = Depends(require_admin), db: Session = Depends(get_db)):
-    from leads_report import report_options
-    return report_options(db)
