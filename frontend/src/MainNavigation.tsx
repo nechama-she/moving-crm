@@ -28,7 +28,8 @@ export default function MainNavigation({ role, mobile = false }: { role?: string
       ...(admin || dispatch ? [item('Dispatch Calendar', '/dispatch')] : []),
     ] },
     { label: 'Reports', items: [
-      ...(admin ? [item('Booking Percentage', '/reports/booking-percentage'), item('Customer Page Bookings', '/reports/customer-page-bookings'), item('Leads report', '/reports/leads'), item('Stats', '/stats')] : []),
+      ...(admin ? [item('Booking Percentage', '/reports/booking-percentage'), item('Customer Page Bookings', '/reports/customer-page-bookings'), item('Stats', '/stats')] : []),
+      ...(admin || role === 'sales_rep' ? [item('Leads report', '/reports/leads')] : []),
       item('Sales Performance', '/sales-performance'),
     ] },
   ];

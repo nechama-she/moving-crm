@@ -28,9 +28,10 @@ export function navSections(role?: string): NavSection[] {
     ...(admin ? [
       { label: "Booking percentage", to: "/reports/booking-percentage", icon: "reports" as const },
       { label: "Customer page bookings", to: "/reports/customer-page-bookings", icon: "reports" as const, keywords: "hallin crm fees" },
-      { label: "Leads report", to: "/reports/leads", icon: "reports" as const, keywords: "sold source company filter table" },
       { label: "Stats", to: "/stats", icon: "stats" as const },
     ] : []),
+    // A rep sees their own leads in it.
+    ...(admin || role === "sales_rep" ? [{ label: "Leads report", to: "/reports/leads", icon: "reports" as const, keywords: "sold source company filter table" }] : []),
     { label: "Sales performance", to: "/sales-performance", icon: "performance" },
   ];
   const tail: NavItem[] = [
