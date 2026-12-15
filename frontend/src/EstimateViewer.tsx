@@ -32,22 +32,35 @@ export default function EstimateViewer({ base, headers, customerName, version, u
   // and dispatch. The customer on their own signs as before.
   const { user } = useAuth();
   const [checkingDay, setCheckingDay] = useState(false);
+  // The notice shown over the estimate: the day is full (canBook: admin and dispatch may book it anyway), or the
+  // calendar could not be checked.
+  const [dayNotice, setDayNotice] = useState<{ title: string; message: string; canBook: boolean } | null>(null);
+  const dayNoticeDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (dayNotice) dayNoticeDialog.current?.showModal(); }, [dayNotice]);
   async function startSigning() {
     const role = user?.role || '';
     if (!['sales_rep', 'admin', 'dispatch'].includes(role)) { setSigning(true); return; }
     setCheckingDay(true);
     try {
       const response = await fetch(base + '/full-day', { headers, cache: 'no-store' });
-      const day = await response.json().catch(() => null) as { full?: boolean; day?: string; detail?: string } | null;
-      if (!response.ok) { window.alert(day?.detail || 'Could not check the dispatch calendar. Try again.'); return; }
-      if (day?.full) {
-        if (role === 'sales_rep') { window.alert(`${day.day} is full on the dispatch calendar, so you can't book a job on it.`); return; }
-        if (!window.confirm(`${day.day} is full on the dispatch calendar.\n\nAre you sure you want to book on this day?`)) return;
+      const day = await response.json().catch(() => null) as { full?: boolean; day?: string; company?: string; detail?: string } | null;
+      if (!response.ok) {
+        setDayNotice({ title: "Couldn't check the dispatch calendar", message: day?.detail || 'Try again in a moment.', canBook: false });
+        return;
       }
-      setSigning(true);
+      if (!day?.full) { setSigning(true); return; }
+      const calendar = day.company ? `the ${day.company} dispatch calendar` : 'the dispatch calendar';
+      setDayNotice(role === 'sales_rep'
+        ? { title: 'This day is full', message: `${day.day} is marked full on ${calendar}, so a job can't be booked on it. Ask dispatch, or choose another date.`, canBook: false }
+        : { title: 'This day is full', message: `${day.day} is marked full on ${calendar}. Are you sure you want to book on this day?`, canBook: true });
     } finally {
       setCheckingDay(false);
     }
+  }
+  function closeDayNotice(book: boolean) {
+    dayNoticeDialog.current?.close();
+    setDayNotice(null);
+    if (book) setSigning(true);
   }
   // On a phone the form opens above the pages: brought into view when it opens.
   const signForm = useRef<HTMLElement>(null);
@@ -125,5 +138,21 @@ export default function EstimateViewer({ base, headers, customerName, version, u
       {url ? <PdfPages url={signedUrl || url} title={signed ? 'Signed estimate PDF' : 'Estimate PDF'} /> : !error && <p role="status">Preparing your latest estimate...</p>}
       {signing && <aside ref={signForm}><Signing base={base} headers={headers} customerName={customerName} disabled={false} version={version} hideHistory onClose={() => setSigning(false)} onSigned={signature => { onSigned(signature); void showSigned(signature.id); }} /></aside>}
     </div>
+    {dayNotice && <dialog ref={dayNoticeDialog} className="day-full-notice" aria-labelledby="day-full-title" aria-describedby="day-full-message"
+      onCancel={e => { e.preventDefault(); e.stopPropagation(); closeDayNotice(false); }}>
+      <div className="day-full-notice-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3" y="4" width="18" height="17" rx="2" /><path d="M16 2v4M8 2v4M3 10h18M10 14l4 4M14 14l-4 4" />
+        </svg>
+      </div>
+      <h3 id="day-full-title">{dayNotice.title}</h3>
+      <p id="day-full-message">{dayNotice.message}</p>
+      <footer>
+        {dayNotice.canBook
+          ? <><button className="cm-secondary-btn" onClick={() => closeDayNotice(false)}>Cancel</button>
+            <button className="cm-primary" onClick={() => closeDayNotice(true)}>Book anyway</button></>
+          : <button className="cm-primary" autoFocus onClick={() => closeDayNotice(false)}>OK</button>}
+      </footer>
+    </dialog>}
   </dialog>;
 }

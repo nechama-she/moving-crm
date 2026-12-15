@@ -1197,7 +1197,10 @@ def move_day_full(access: PublicMoveAccess = Depends(verified), db: Session = De
     full = bool(day and company_id and db.query(DispatchCalendarDay.id).filter(
         DispatchCalendarDay.company_id == company_id, DispatchCalendarDay.day_date == day,
         DispatchCalendarDay.is_full.is_(True)).first())
-    return {'full': full, 'day': f'{day:%a, %b} {day.day}, {day.year}' if full else ''}
+    if not full:
+        return {'full': False, 'day': '', 'company': ''}
+    company = db.get(Company, company_id)
+    return {'full': True, 'day': f'{day:%a, %b} {day.day}, {day.year}', 'company': company.name if company else ''}
 
 
 class EstimateViewing(BaseModel):

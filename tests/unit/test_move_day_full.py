@@ -28,12 +28,12 @@ def test_move_day_full():
         db.add(DispatchCalendarDay(company_id='co', day_date=date(2026, 12, 23), is_full=False, note='Half', updated_by='admin'))
         db.commit()
         access = SimpleNamespace(job_id='job')
-        assert move_day_full(access, db) == {'full': True, 'day': 'Tue, Dec 22, 2026'}
+        assert move_day_full(access, db) == {'full': True, 'day': 'Tue, Dec 22, 2026', 'company': 'Movers 95'}
         job = db.get(LeadJob, 'job')
         job.move_date = '2026-12-23'  # a note only, not Full
         assert move_day_full(access, db)['full'] is False
         job.move_date, job.dispatch_company_id = '2026-12-22', 'sub'  # done by another company: its calendar
         assert move_day_full(access, db)['full'] is False
         job.move_date, job.dispatch_company_id = '', None
-        assert move_day_full(access, db) == {'full': False, 'day': ''}
+        assert move_day_full(access, db) == {'full': False, 'day': '', 'company': ''}
     engine.dispose()
