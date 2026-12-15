@@ -272,8 +272,23 @@ export default function LiveSwitchPanel({ leadId, hasCustomerPage, onClose, onUp
       setBusy(false);
     }
   }
+  // Whether the lead already has an inventory (a new report builds it again). When it cannot be told, it counts as yes.
+  async function hasInventory() {
+    if (inventoryLoaded) return inventoryRows.length > 0;
+    try {
+      const res = await fetch(`${base}/spark-inventory`, { headers: authHeaders(token) });
+      if (!res.ok) return true;
+      const json = await res.json();
+      return !Array.isArray(json?.rows) || json.rows.length > 0;
+    } catch {
+      return true;
+    }
+  }
   async function runSpark() {
     if (mediaActionRunning.current || busy || !selectedFileIds.length) return;
+    // A click by mistake would rebuild the inventory and hold it for up to 15 minutes: asked first when there is one.
+    if (await hasInventory() && !window.confirm("This will generate the inventory again from the selected files. It takes up to 15 minutes, and it can't be stopped once it starts.\n\nAre you sure you want to generate a new report?")) return;
+    if (mediaActionRunning.current) return;
     beginNewReportSession();
     mediaActionRunning.current = true;
     setSparkRunning(true);
