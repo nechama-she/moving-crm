@@ -1876,6 +1876,7 @@ export default function LeadDetail() {
         repPhone={lead.assigned_rep_phone ? String(lead.assigned_rep_phone) : ""}
         companyName={lead.company_name ? String(lead.company_name) : ""}
         emailCount={Number(lead.email_count) || 0}
+        leadEmail={lead.email ? String(lead.email) : ""}
         messengerChatEnabled={lead.messenger_chat_enabled !== false}
       />
     ) : (

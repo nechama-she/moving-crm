@@ -1,4 +1,5 @@
 import ConnectChatModal from "./ConnectChatModal";
+import EmailComposer from "./EmailComposer";
 import ToggleSwitch from "./ToggleSwitch";
 import { useEffect, useState, useRef } from "react";
 import { API_BASE } from "./apiConfig";
@@ -15,6 +16,9 @@ interface Message {
   role?: string;
   platform?: string;
   page_id?: string;
+  // Email fields
+  subject?: string;
+  from_address?: string;
   // SMS fields
   direction?: string;
   sales_name?: string;
@@ -42,6 +46,8 @@ interface Props {
   companyName: string;
   // How many emails the lead has (from the lead), shown on the Email tab before its emails are read.
   emailCount?: number;
+  // The lead's email address: a new email from the Email tab goes to it.
+  leadEmail?: string;
   // The lead's chat switch (off: meta-webhook does not call the chat for its Messenger and Instagram messages).
   messengerChatEnabled?: boolean;
 }
@@ -56,7 +62,7 @@ const TABS = [
   { key: "customer_page_bot", label: "Customer page bot" },
 ] as const;
 
-export default function ChatMessages({ leadId, userId, instagramUserId = "", userName, phoneNumber, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0, messengerChatEnabled = true }: Props) {
+export default function ChatMessages({ leadId, userId, instagramUserId = "", userName, phoneNumber, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0, leadEmail = "", messengerChatEnabled = true }: Props) {
   const { token, user } = useAuth();
   const [chatEnabled, setChatEnabled] = useState(messengerChatEnabled);
   const [chatSwitchSaving, setChatSwitchSaving] = useState(false);
@@ -117,6 +123,8 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
       .catch((reason) => setError(reason instanceof Error ? reason.message : "Could not load emails"));
   }, [activeTab, leadId, token]);
   const [replyText, setReplyText] = useState("");
+  // The email being written from the Email tab: a new one, or a reply in an email's thread.
+  const [composer, setComposer] = useState<{ to: string; subject: string; replyTo: string | null } | null>(null);
   const [sending, setSending] = useState(false);
   // Message templates, filled in with this lead's details: loaded each time the list opens.
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -435,6 +443,8 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
 
   return (
     <div>
+      {composer && <EmailComposer leadId={leadId} token={token} to={composer.to} subject={composer.subject} replyTo={composer.replyTo}
+        onClose={() => setComposer(null)} onSent={(email) => { setMessages((previous) => [...previous, email]); setComposer(null); }} />}
       {connectChannel && <ConnectChatModal leadId={leadId} channel={connectChannel} token={token} onClose={() => setConnectChannel(null)} onConnected={(client, history, company) => {
         // The chat's id replaces the lead's id for the channel: the replaced chat's messages leave the lead's chat.
         const replaced = connectChannel === "messenger" ? messengerId : instagramId;
@@ -575,6 +585,14 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
         </div>
       )}
 
+      {activeTab === "email" && (
+        <div style={{ display: "flex", justifyContent: "flex-end", padding: "8px 12px", border: "1px solid #e0e0e0", borderTop: "none" }}>
+          <button type="button" className="slds-button slds-button_brand" disabled={!leadEmail.trim()}
+            title={leadEmail.trim() ? undefined : "This lead has no email address"}
+            onClick={() => setComposer({ to: leadEmail.trim(), subject: "", replyTo: null })}>New email</button>
+        </div>
+      )}
+
       {/* Messages */}
       <div
         ref={messageListRef}
@@ -645,6 +663,11 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
                 >
                   {activeTab === "calls" ? <><strong>{String(msg.direction || "").toLowerCase() === "inbound" ? "Inbound call" : "Outbound call"}</strong><div style={{ color: "#64748b", fontSize: 12 }}>{msg.answered ? "Answered" : "Not answered"}{msg.reason ? ` · ${msg.reason}` : ""}</div></> : <>{msg.text ? <div>{msg.text}</div> : null}<MessageAttachments attachments={msg.attachments} /></>}
                 </div>
+                {activeTab === "email" && (
+                  <button type="button" className="slds-button" style={{ fontSize: 12, marginTop: 2 }}
+                    onClick={() => setComposer({ to: isClient && msg.from_address ? msg.from_address : leadEmail.trim(),
+                      subject: /^re:/i.test(msg.subject || "") ? msg.subject || "" : `Re: ${msg.subject || ""}`.trim(), replyTo: msg.message_id })}>Reply</button>
+                )}
               </div>
             );
           })

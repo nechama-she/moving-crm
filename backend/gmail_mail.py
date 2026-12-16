@@ -83,36 +83,53 @@ def _token(company):
     return response.json()["access_token"]
 
 
-def send(company, to, subject, text, html_body=None, lead=None):
-    """Sends from the company's Gmail (it lands in its Sent folder). With lead, the email is saved on that lead, its
-    thread the lead's only (not committed)."""
+def send(company, to, subject, text, html_body=None, lead=None, reply_to=None):
+    """Sends from the company's Gmail (it lands in its Sent folder). reply_to: an email of its Gmail, answered in its
+    thread. With lead, the email is saved on that lead, its thread the lead's only, and returned (not committed)."""
     sender = company.sender_email.strip()
     message = EmailMessage()
     message["From"] = formataddr(((company.name or "").strip() or "Your moving team", sender))
     message["To"] = to
     message["Subject"] = subject
+    request = {}
+    if reply_to is not None:
+        # Gmail keeps a reply in the thread with the thread's id and the answered email's Message-ID.
+        request["threadId"] = reply_to.thread_id
+        found = _get(company, f"/messages/{reply_to.gmail_message_id}", format="metadata", metadataHeaders="Message-ID")
+        if found.status_code == 200:
+            answered = next((header["value"] for header in (found.json().get("payload") or {}).get("headers") or []
+                             if header["name"].lower() == "message-id"), "")
+            if answered:
+                message["In-Reply-To"] = message["References"] = answered
     message.set_content(text)
     if html_body:
         message.add_alternative(html_body, subtype="html")
+    request["raw"] = base64.urlsafe_b64encode(message.as_bytes()).decode()
     response = httpx.post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-                          headers={"Authorization": "Bearer " + _token(company)},
-                          json={"raw": base64.urlsafe_b64encode(message.as_bytes()).decode()}, timeout=30)
+                          headers={"Authorization": "Bearer " + _token(company)}, json=request, timeout=30)
     if response.status_code != 200:
         logger.error(json.dumps({"event": "gmail_send", "sender": sender, "status": response.status_code,
                                  "error": response.text[:500]}))
         raise HTTPException(502, "Could not send email. Please retry.")
     if lead is not None:
-        from sqlalchemy.orm import object_session
-        from models import Email, EmailLead
         data = response.json()
-        db = object_session(lead)
-        email = Email(company_id=company.id, gmail_message_id=data["id"], thread_id=data["threadId"], direction="out",
-                      sent_by_crm=True, from_address=sender.lower(), to_addresses=to, subject=subject or "",
-                      body_text=(text or "")[:BODY_LIMIT], sent_at=datetime.utcnow())
-        db.add(email)
-        db.flush()
-        db.add(EmailLead(email_id=email.id, lead_id=lead.id))
-        update_email_state(db, email)
+        return save_sent(company, lead, data["id"], data["threadId"], to, subject, text)
+    return None
+
+
+def save_sent(company, lead, message_id, thread_id, to, subject, text):
+    """An email the CRM sent from a lead, saved on that lead (its thread the lead's only); returned, not committed."""
+    from sqlalchemy.orm import object_session
+    from models import Email, EmailLead
+    db = object_session(lead)
+    email = Email(company_id=company.id, gmail_message_id=message_id, thread_id=thread_id, direction="out",
+                  sent_by_crm=True, from_address=company.sender_email.strip().lower(), to_addresses=to,
+                  subject=subject or "", body_text=(text or "")[:BODY_LIMIT], sent_at=datetime.utcnow())
+    db.add(email)
+    db.flush()
+    db.add(EmailLead(email_id=email.id, lead_id=lead.id))
+    update_email_state(db, email)
+    return email
 
 
 def update_email_state(db, email):
