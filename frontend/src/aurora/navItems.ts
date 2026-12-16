@@ -9,7 +9,7 @@ export function navSections(role?: string): NavSection[] {
   if (foreman) return [{ items: [{ label: "My jobs", to: "/dispatch", icon: "truck" }, { label: "Settings", to: "/settings", icon: "settings" }] }];
   const work: NavItem[] = [
     ...(!dispatch ? [{ label: "Leads", to: "/", icon: "leads" as const, keywords: "customers directory" }] : []),
-    ...(admin ? [
+    ...(admin || rep ? [
       { label: "Inbox", to: "/chats", icon: "inbox" as const, keywords: "communications messages sms calls" },
     ] : []),
     ...(admin || rep ? [{ label: "Work queue", to: "/sales-work-queue", icon: "queue" as const, keywords: "unanswered missed calls follow-ups" }] : []),

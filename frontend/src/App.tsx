@@ -116,7 +116,7 @@ function ProtectedRoutes() {
   const routes = (
         <Routes>
           <Route path="/" element={aurora ? <AuroraLeads /> : <LeadsList />} />
-          <Route path="/chats" element={user?.role === "admin" ? (aurora ? <AuroraInbox /> : <ChatsPage />) : <Navigate to="/" replace />} />
+          <Route path="/chats" element={user?.role === "admin" ? (aurora ? <AuroraInbox /> : <ChatsPage />) : user?.role === "sales_rep" && aurora ? <AuroraInbox /> : <Navigate to="/" replace />} />
           <Route path="/sales-work-queue" element={user?.role === "admin" || user?.role === "sales_rep" ? <UnansweredMessagesPage /> : <Navigate to="/" replace />} />
           <Route path="/reports" element={user?.role === "admin" ? <Navigate to="/reports/booking-percentage" replace /> : <Navigate to="/" replace />} />
           <Route path="/reports/booking-percentage" element={user?.role === "admin" ? <ReportsPage /> : <Navigate to="/" replace />} />

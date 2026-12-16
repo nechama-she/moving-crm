@@ -22,7 +22,7 @@ def db():
     with Session(engine) as session:
         session.add(Company(id='c1', name='Gorilla Haulers'))
         session.add_all([User(id=user_id, name=user_id, email=f'{user_id}@example.com', role=role, password_hash='x')
-                         for user_id, role in (('admin', 'admin'), ('eli', 'sales_rep'))])
+                         for user_id, role in (('admin', 'admin'), ('eli', 'sales_rep'), ('crew', 'dispatch'))])
         session.add_all([Lead(id='one', full_name='One', company_id='c1', assigned_to='eli'),
                          Lead(id='two', full_name='Two', company_id='c1')])
         session.flush()
@@ -52,6 +52,8 @@ def test_one_row_per_lead_newest_first_with_its_latest_email_paged(db):
     assert [row['lead_id'] for row in first['items'] + second['items']] == ['one', 'two']
     assert (first['has_more'], second['has_more'], second['next_cursor']) == (True, False, '')
 
+    # A rep: their own leads only.
+    assert [row['lead_id'] for row in chats.get_latest_emails(cursor='', limit=20, user=db.get(User, 'eli'), db=db)['items']] == ['one']
     with pytest.raises(HTTPException) as refused:
-        chats.get_latest_emails(cursor='', limit=20, user=db.get(User, 'eli'), db=db)
+        chats.get_latest_emails(cursor='', limit=20, user=db.get(User, 'crew'), db=db)
     assert refused.value.status_code == 403

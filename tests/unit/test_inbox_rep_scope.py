@@ -1,0 +1,132 @@
+"""The Inbox for a sales rep: only conversations and calls on leads assigned to them; conversations on no lead and on
+other reps' leads are neither listed nor readable. Admins keep the whole inbox."""
+import os
+import re
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi import HTTPException
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'backend'), str(ROOT)]
+os.environ.setdefault('JWT_SECRET', 'test-only-secret-with-at-least-32-characters')
+
+
+@pytest.fixture
+def db():
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import Session
+    from models import Base, Company, Lead, LeadContact, PublicMoveAccess, User
+    engine = create_engine('sqlite://')
+
+    @event.listens_for(engine, 'connect')
+    def _postgres_functions(connection, _record):
+        connection.create_function('regexp_replace', 4, lambda value, pattern, new, _flags: re.sub(r'\D', new, value or ''))
+        connection.create_function('right', 2, lambda value, count: (value or '')[-count:])
+
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(Company(id='c1', name='Gorilla Haulers', phone='5550009999', aircall_number_id='n1'))
+        session.add_all([User(id=user_id, name=user_id, email=f'{user_id}@example.com', role=role, password_hash='x')
+                         for user_id, role in (('admin', 'admin'), ('eli', 'sales_rep'), ('avi', 'sales_rep'), ('crew', 'dispatch'))])
+        session.add_all([
+            Lead(id='mine', full_name='Mine', phone='5550001111', facebook_user_id='fb-mine', company_id='c1', assigned_to='eli'),
+            Lead(id='theirs', full_name='Theirs', phone='5550002222', facebook_user_id='fb-theirs', company_id='c1', assigned_to='avi'),
+        ])
+        session.flush()
+        session.add(LeadContact(lead_id='mine', kind='phone', value='5550003333', normalized='5550003333'))
+        expires = datetime.now() + timedelta(days=1)
+        session.add_all([PublicMoveAccess(id=f'acc-{lead_id}', lead_id=lead_id, job_id='job', key_hash=f'k-{lead_id}',
+                                          request_hash='r', token_hash=f't-{lead_id}', expires_at=expires)
+                         for lead_id in ('mine', 'theirs')])
+        session.commit()
+        yield session
+    engine.dispose()
+
+
+def _texts(*phones):
+    return [{'phone_number': phone, 'number_id': 'n1', 'company_number': '5550009999', 'text': 'hi',
+             'timestamp': index + 1, 'message_id': f'm{index}'} for index, phone in enumerate(phones)]
+
+
+def _leads_of(result):
+    return sorted(item['lead_id'] for item in result['items'])
+
+
+def test_a_rep_lists_only_their_own_leads_conversations_and_calls(db, monkeypatch):
+    from models import User
+    from routes import chats
+    admin, eli = db.get(User, 'admin'), db.get(User, 'eli')
+    monkeypatch.setattr(chats, '_query_sms_page', lambda start, limit: (_texts('5550001111', '5550002222', '5554440000'), None))
+    monkeypatch.setattr(chats, '_query_meta_page', lambda start, limit: ([
+        {'platform': 'messenger', 'user_id': user_id, 'text': 'hi', 'timestamp': 1, 'message_id': user_id}
+        for user_id in ('fb-mine', 'fb-theirs', 'fb-nobody')], None))
+    calls = MagicMock()
+    calls.query.return_value = {'Items': [{'phone_number': phone, 'company_number': '5550009999', 'message_id': f'call-{phone}',
+                                           'direction': 'inbound', 'timestamp': 1} for phone in ('5550001111', '5550002222', '5554440000')]}
+    monkeypatch.setattr(chats, 'calls_table', calls)
+
+    assert _leads_of(chats.get_all_chats(cursor='', limit=20, source='sms', user=admin, db=db)) == ['', 'mine', 'theirs']
+    assert _leads_of(chats.get_all_chats(cursor='', limit=20, source='sms', user=eli, db=db)) == ['mine']
+    assert _leads_of(chats.get_all_chats(cursor='', limit=20, source='meta', user=eli, db=db)) == ['mine']
+    assert _leads_of(chats.get_latest_calls(cursor='', limit=50, user=admin, db=db)) == ['', 'mine', 'theirs']
+    assert _leads_of(chats.get_latest_calls(cursor='', limit=50, user=eli, db=db)) == ['mine']
+    with pytest.raises(HTTPException) as refused:
+        chats.get_all_chats(cursor='', limit=20, source='sms', user=db.get(User, 'crew'), db=db)
+    assert refused.value.status_code == 403
+
+
+def test_a_reps_page_reads_on_until_it_holds_their_conversations(db, monkeypatch):
+    from models import User
+    from routes import chats
+    pages = iter([(_texts('5550002222', '5554440000'), {'k': 1}), (_texts('5550001111'), None)])
+    monkeypatch.setattr(chats, '_query_sms_page', lambda start, limit: next(pages))
+
+    result = chats.get_all_chats(cursor='', limit=2, source='sms', user=db.get(User, 'eli'), db=db)
+
+    assert _leads_of(result) == ['mine']
+    assert result['has_more'] is False
+
+
+def test_a_rep_opens_only_their_own_leads_conversations(db, monkeypatch):
+    from models import User
+    from routes import chats, sms
+    from routes.meta import messenger
+    eli = db.get(User, 'eli')
+    table = MagicMock()
+    table.query.return_value = {'Items': []}
+    monkeypatch.setattr(sms, 'sms_messages_table', table)
+    monkeypatch.setattr(messenger, 'conversations_table', table)
+    monkeypatch.setattr(chats, 'conversations_table', table)
+    monkeypatch.setattr(chats, 'calls_table', table)
+
+    def refused(call):
+        with pytest.raises(HTTPException) as error:
+            call()
+        return error.value.status_code == 403
+
+    # Texts: his lead's phones (main and extra) on the company number; not another rep's lead, not another number.
+    assert sms.get_sms_messages('+1 (555) 000-1111', aircall_number_id='n1', user=eli, db=db) == {'messages': []}
+    assert sms.get_sms_messages('5550003333', aircall_number_id='n1', user=eli, db=db) == {'messages': []}
+    assert refused(lambda: sms.get_sms_messages('5550002222', aircall_number_id='n1', user=eli, db=db))
+    assert refused(lambda: sms.get_sms_messages('5550001111', aircall_number_id='other', user=eli, db=db))
+    assert refused(lambda: sms.get_sms_messages('5550001111', user=eli, db=db))
+    assert sms.get_sms_messages('5550002222', aircall_number_id='n1', user=db.get(User, 'admin'), db=db) == {'messages': []}
+
+    assert messenger.get_messenger_messages('fb-mine', user=eli, db=db) == {'messages': []}
+    assert refused(lambda: messenger.get_messenger_messages('fb-theirs', user=eli, db=db))
+
+    assert chats.get_customer_page_chat_messages('cp-rep-acc-mine', user=eli, db=db) == {'messages': []}
+    assert refused(lambda: chats.get_customer_page_chat_messages('cp-acc-theirs', user=eli, db=db))
+
+    table.query.return_value = {'Items': [{'lead_id': 'mine', 'text': 'hi'}]}
+    assert chats.get_website_chat_messages('web-1', user=eli, db=db)['messages'] == [{'lead_id': 'mine', 'text': 'hi'}]
+    table.query.return_value = {'Items': [{'lead_id': 'theirs', 'text': 'hi'}]}
+    assert refused(lambda: chats.get_website_chat_messages('web-2', user=eli, db=db))
+
+    table.query.return_value = {'Items': []}
+    assert chats.get_call_history(phone='5550003333', company_number='5550009999', lead_id='mine', user=eli, db=db) == {'calls': []}
+    assert refused(lambda: chats.get_call_history(phone='5550002222', company_number='5550009999', lead_id='theirs', user=eli, db=db))

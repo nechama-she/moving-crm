@@ -169,7 +169,7 @@ export default function AuroraInbox() {
         const type = String(s.source_type || ""); const partition = String(s.message_partition_key || "");
         if (type === "sms") {
           urls.add(`/api/sms/${encodeURIComponent(partition)}?aircall_number_id=${encodeURIComponent(String(s.company_identifier || ""))}`);
-          if (s.company_phone_identifier) urls.add(`/api/chats/calls/history?phone=${encodeURIComponent(partition)}&company_number=${encodeURIComponent(String(s.company_phone_identifier))}`);
+          if (s.company_phone_identifier) urls.add(`/api/chats/calls/history?phone=${encodeURIComponent(partition)}&company_number=${encodeURIComponent(String(s.company_phone_identifier))}&lead_id=${encodeURIComponent(current.lead_id)}`);
         } else if (type === "messenger" || type === "instagram") {
           urls.add(`/api/meta/${type}/${encodeURIComponent(partition)}`);
         } else if (BOTS.includes(type)) {
@@ -178,7 +178,7 @@ export default function AuroraInbox() {
           urls.add(`/api/leads/${encodeURIComponent(partition)}/emails`);
         } else if (type === "calls") {
           const client = String(s.client_identifier || "");
-          urls.add(`/api/chats/calls/history?phone=${encodeURIComponent(client)}&company_number=${encodeURIComponent(String(s.company_identifier || ""))}`);
+          urls.add(`/api/chats/calls/history?phone=${encodeURIComponent(client)}&company_number=${encodeURIComponent(String(s.company_identifier || ""))}&lead_id=${encodeURIComponent(current.lead_id)}`);
           const numberId = String(s.destination_aircall_number_id || "");
           if (numberId) urls.add(`/api/sms/${encodeURIComponent(client)}?aircall_number_id=${encodeURIComponent(numberId)}`);
         }
