@@ -1,0 +1,13 @@
+/* The popup that writes an email to the lead from its Email tab (EmailComposer). */
+.crm-email-composer { width: min(820px, calc(100vw - 40px)); max-width: none; max-height: calc(100dvh - 48px); padding: 0; margin: auto; inset: 0; border: 1px solid #d8dde6; border-radius: 12px; background: #fff; color: #032d60; box-shadow: 0 20px 60px #032d6040; }
+.crm-email-composer::backdrop { background: #032d6066; }
+.crm-email-composer, .crm-email-composer * { box-sizing: border-box; }
+.crm-email-composer > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px; border-bottom: 1px solid #d8dde6; }
+.crm-email-composer h2 { margin: 0; font-size: 20px; font-weight: 700; }
+.crm-email-composer-fields { display: grid; gap: 10px; padding: 16px 24px 0; }
+.crm-email-composer-fields label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; }
+.crm-email-composer-fields input { width: 100%; min-height: 36px; }
+.crm-email-composer-fields input[readonly] { background: #f3f3f3; }
+.crm-email-composer-body { padding: 0 24px; }
+.crm-email-composer-error { margin: 12px 24px 0; color: #ba0517; font-size: 13px; }
+.crm-email-composer > footer { display: flex; justify-content: flex-end; padding: 16px 24px; border-top: 1px solid #d8dde6; margin-top: 16px; }

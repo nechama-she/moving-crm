@@ -48,11 +48,11 @@ export default function HtmlEmailEditor({ value, onChange, disabled, placeholder
           const url = window.prompt("Link address (https://, mailto: or tel:)");
           if (url && /^(https?:\/\/|mailto:|tel:)/i.test(url.trim())) command("createLink", url.trim());
         }}>Link</button>
-        <select aria-label="Insert a placeholder" value="" style={{ ...tool, padding: "4px 6px" }}
+        {placeholders.length > 0 && <select aria-label="Insert a placeholder" value="" style={{ ...tool, padding: "4px 6px" }}
           onChange={e => { if (e.target.value) command("insertText", e.target.value); }}>
           <option value="">Insert placeholder…</option>
           {placeholders.map(name => <option key={name} value={name}>{name}</option>)}
-        </select>
+        </select>}
       </>}
     </div>
     {mode === "html"

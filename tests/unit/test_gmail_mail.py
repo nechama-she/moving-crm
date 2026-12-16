@@ -23,9 +23,9 @@ def test_a_google_company_sends_through_gmail(monkeypatch):
 def test_other_companies_still_send_through_ses(monkeypatch):
     import customer_email_auth
     calls = []
-    monkeypatch.setattr(customer_email_auth, 'ses_client', lambda: SimpleNamespace(send_email=lambda **kwargs: calls.append(kwargs)))
+    monkeypatch.setattr(customer_email_auth, 'ses_client', lambda: SimpleNamespace(send_email=lambda **kwargs: calls.append(kwargs) or {'MessageId': 'ses-1'}))
     company = SimpleNamespace(name='Movers 95', sender_email='sales@movers95.com', mail_provider='')
-    customer_email_auth.send_company_email('josie@example.com', 'Welcome', 'Hello', company)
+    assert customer_email_auth.send_company_email('josie@example.com', 'Welcome', 'Hello', company) == 'ses-1'
     assert len(calls) == 1
 
 

@@ -443,14 +443,71 @@ async def gmail_push(company_id: str, request: Request, token: str = "", db: Ses
     return Response(status_code=204)
 
 
+def _email_message(row):
+    """An email as the lead's Email tab shows it."""
+    return {"message_id": row.id, "timestamp": int(row.sent_at.replace(tzinfo=timezone.utc).timestamp()),
+            "platform": "email", "role": "user" if row.direction == "in" else "agent",
+            "text": (row.subject + "\n\n" if row.subject else "") + row.body_text,
+            "subject": row.subject, "from_address": row.from_address}
+
+
 @router.get("/leads/{lead_id}/emails")
 def lead_emails(lead_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """The lead's emails (its company's Gmail), oldest first, as the lead's Email tab shows them."""
+    """The lead's emails (its company's Gmail, and those the CRM sent), oldest first, as the lead's Email tab shows them."""
     from models import Email, EmailLead
     from routes.leads import _get_visible_lead_or_404
     lead = _get_visible_lead_or_404(lead_id, user, db)
     rows = (db.query(Email).join(EmailLead, EmailLead.email_id == Email.id).filter(EmailLead.lead_id == lead.id)
             .order_by(Email.sent_at).all())
-    return {"messages": [{"message_id": row.id, "timestamp": int(row.sent_at.replace(tzinfo=timezone.utc).timestamp()),
-                          "platform": "email", "role": "user" if row.direction == "in" else "agent",
-                          "text": (row.subject + "\n\n" if row.subject else "") + row.body_text} for row in rows]}
+    return {"messages": [_email_message(row) for row in rows]}
+
+
+# An email sent by SES (a company without Gmail): its SES message id, marked, in place of a Gmail id.
+SES_EMAIL = "ses:"
+
+
+class LeadEmail(BaseModel):
+    to: str = Field(min_length=3, max_length=320)
+    subject: str = Field(min_length=1, max_length=998)
+    html: str = Field(min_length=1, max_length=500_000)
+    # The lead's email answered: the new one goes in its thread.
+    reply_to: str | None = Field(default=None, max_length=36)
+
+
+@router.post("/leads/{lead_id}/emails")
+def send_lead_email(lead_id: str, body: LeadEmail, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """An email to the lead from its Email tab, from the company's address: through its Gmail when it uses Gmail (in its
+    Sent folder; the customer's replies come back to the lead), else by SES. Saved on the lead, and returned as the tab
+    shows it. Only to one of the lead's email addresses."""
+    import gmail_mail
+    from customer_email_auth import send_company_email
+    from models import Email, EmailLead, LeadContact, contact_key
+    from routes.leads import _get_visible_lead_or_404, _html_to_text
+    from routes.public_moves import _company_for
+    lead = _get_visible_lead_or_404(lead_id, user, db)
+    to = contact_key("email", body.to)
+    addresses = {contact_key("email", lead.email)} | {key for (key,) in db.query(LeadContact.normalized).filter(
+        LeadContact.lead_id == lead.id, LeadContact.kind == "email")}
+    if "@" not in to or to not in addresses:
+        raise HTTPException(400, "Send only to one of this lead's email addresses.")
+    answered = None
+    if body.reply_to:
+        answered = db.query(Email).join(EmailLead, EmailLead.email_id == Email.id).filter(
+            Email.id == body.reply_to, EmailLead.lead_id == lead.id).first()
+        if answered is None:
+            raise HTTPException(404, "The email you are replying to was not found on this lead.")
+    company = _company_for(lead, db)
+    if company is None or not (company.sender_email or "").strip():
+        raise HTTPException(400, "This lead's company has no sender email set up, so the email can't be sent.")
+    subject, text = body.subject.strip(), _html_to_text(body.html)
+    if gmail_mail.uses_gmail(company):
+        # A reply goes in a Gmail thread; an email the CRM sent by SES before has none.
+        thread = answered if answered is not None and not answered.gmail_message_id.startswith(SES_EMAIL) else None
+        email = gmail_mail.send(company, to, subject, text, body.html, lead=lead, reply_to=thread)
+    else:
+        message_id = SES_EMAIL + send_company_email(to, subject, text, company, body.html)
+        email = gmail_mail.save_sent(company, lead, message_id, answered.thread_id if answered else message_id, to, subject, text)
+    db.commit()
+    return _email_message(email)
+
+
