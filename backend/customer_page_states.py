@@ -104,9 +104,11 @@ def items(db, lead_id=None, only=None):
 
 
 def row_event(db, lead_id):
-    """After a commit: the event carrying the lead's row as it now stands."""
+    """After a commit: the event carrying the lead's row as it now stands, for admins and the lead's rep (rep_ids)."""
     rows = items(db, lead_id)
-    return {'type': EVENT, 'row': rows[0] if rows else None, 'lead_ids': [] if rows else [lead_id]}
+    rep_id = db.query(Lead.assigned_to).filter(Lead.id == lead_id).scalar()
+    return {'type': EVENT, 'row': rows[0] if rows else None, 'lead_ids': [] if rows else [lead_id],
+            'rep_ids': [rep_id] if rep_id else []}
 
 
 def publish_row(db, lead_id):

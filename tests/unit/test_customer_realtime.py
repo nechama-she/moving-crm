@@ -58,6 +58,8 @@ def test_broadcast_never_crosses_customer_or_staff_boundaries(sockets, target, e
     ({'type':'lead_message','user_ids':['rep-1','admin-1']}, ['admin', 'rep']),
     # Any other staff event: admins only (a row without a role is an admin's).
     ({'type':'staff_event'}, ['admin', 'old-admin']),
+    # A lead's event naming its rep: admins and that rep; no other rep, never their customer page.
+    ({'type':'customer_activity','rep_ids':['rep-1']}, ['admin', 'old-admin', 'rep']),
 ])
 def test_staff_events_reach_their_users_only(sockets, payload, expected):
     table, client = sockets
@@ -72,7 +74,8 @@ def test_staff_events_reach_their_users_only(sockets, payload, expected):
     realtime_handler.handler({'action':'broadcast','payload':payload}, None)
     assert [c.kwargs['ConnectionId'] for c in client.post_to_connection.call_args_list] == expected
     # The users named are not sent to the browsers.
-    assert 'user_ids' not in json.loads(client.post_to_connection.call_args.kwargs['Data'])
+    sent = json.loads(client.post_to_connection.call_args.kwargs['Data'])
+    assert 'user_ids' not in sent and 'rep_ids' not in sent
 
 
 def test_sales_rep_connects_with_role(sockets):

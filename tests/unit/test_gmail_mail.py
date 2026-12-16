@@ -88,3 +88,48 @@ def test_a_customer_email_waits_until_someone_replies():
     gmail_mail.update_email_state(db, reply)
     db.commit()
     assert db.get(EmailState, ('c1', 't')) is None
+
+
+def test_a_new_customer_email_is_a_notice_for_admins_and_for_each_leads_rep(monkeypatch):
+    import base64
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    import gmail_mail
+    import realtime
+    from models import Base, Company, Lead, User
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    db = Session(engine)
+    db.add(Company(id='c1', name='Gorilla Haulers', sender_email='sales@gorillahaulers.com', mail_provider='google',
+                   gmail_history_id='1'))
+    db.add_all([User(id='eli', name='Eli', email='eli@example.com', password_hash='x', role='sales_rep'),
+                User(id='avi', name='Avi', email='avi@example.com', password_hash='x', role='sales_rep')])
+    db.add_all([Lead(id='l1', number=1, full_name='Josie', company_id='c1', email='josie@example.com', assigned_to='eli'),
+                Lead(id='l2', number=2, full_name='Pat', company_id='c1', email='pat@example.com', assigned_to='avi')])
+    db.commit()
+
+    def message(message_id, sender):
+        text = base64.urlsafe_b64encode(b'Hi').decode()
+        return {'id': message_id, 'threadId': f't-{message_id}', 'labelIds': ['INBOX'], 'internalDate': '1764770000000',
+                'payload': {'mimeType': 'text/plain', 'headers': [{'name': 'From', 'value': sender},
+                                                                   {'name': 'Subject', 'value': f'About {message_id}'}],
+                            'body': {'data': text}}}
+    messages = {'m1': message('m1', 'Josie <josie@example.com>'), 'm2': message('m2', 'Pat <pat@example.com>')}
+
+    def get(company, path, **params):
+        if path == '/history':
+            return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {
+                'historyId': '2', 'history': [{'messagesAdded': [{'message': {'id': 'm1'}}, {'message': {'id': 'm2'}}]}]})
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: messages[path.split('/')[2]])
+    monkeypatch.setattr(gmail_mail, '_get', get)
+    published = []
+    monkeypatch.setattr(realtime, 'publish_realtime_event', published.append)
+
+    assert gmail_mail.sync_mailbox(db, db.get(Company, 'c1'), 2) == 2
+
+    admins = [event for event in published if 'user_ids' not in event]
+    assert [(notice['client'], notice['subject']) for notice in admins[0]['emails']] == [('Josie', 'About m1'), ('Pat', 'About m2')]
+    reps = {event['user_ids'][0]: event for event in published if 'user_ids' in event}
+    # Each rep: only the email on their own lead, and the count of their own unanswered emails.
+    assert {rep: ([notice['client'] for notice in event['emails']], event['unanswered']) for rep, event in reps.items()} == {
+        'eli': (['Josie'], 1), 'avi': (['Pat'], 1)}

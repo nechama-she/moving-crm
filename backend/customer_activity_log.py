@@ -40,10 +40,14 @@ def activity_items(db, since=None, activity_id=None, limit=200, only=None):
 
 
 def publish(db, lead_id, activity_id):
-    """After the event is committed: the CRM's open pages show it (the work queue's list, and admins' notice)."""
+    """After the event is committed: the CRM's open pages show it (the work queue's list, and the notice of admins and
+    the lead's rep)."""
+    from models import Lead
     from realtime import publish_realtime_event
     items = activity_items(db, activity_id=activity_id, limit=1)
-    publish_realtime_event({'type': 'customer_activity', 'lead_id': lead_id, 'activity': items[0] if items else None})
+    rep_id = db.query(Lead.assigned_to).filter(Lead.id == lead_id).scalar()
+    publish_realtime_event({'type': 'customer_activity', 'lead_id': lead_id, 'activity': items[0] if items else None,
+                            'rep_ids': [rep_id] if rep_id else []})
 
 
 def log_estimate_changed(db, lead, job, by_rep):

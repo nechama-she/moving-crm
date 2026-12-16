@@ -527,7 +527,7 @@ def _text_chat_leads(db, item: dict) -> list[str]:
 
 def _publish_lead_message(db, lead_ids: list[str], channel: str, notify: bool, item: dict) -> None:
     """A new message, for each lead whose chat box shows it, to the users who can open the lead's chat, as the lead page
-    lets them (admins of its company or of every company, and its company's sales reps): their open chat box shows it,
+    lets them (admins of its company or of every company, and the lead's own rep): their open chat box shows it,
     else, for the customer's new message (notify), it is a notice: for the first lead only (a text on several leads:
     the newest). One query: the leads' names and users."""
     in_company = exists().where(UserCompany.user_id == User.id, UserCompany.company_id == Lead.company_id)
@@ -536,7 +536,7 @@ def _publish_lead_message(db, lead_ids: list[str], channel: str, notify: bool, i
         db.query(Lead.id, Lead.full_name, User.id)
         .join(User, or_(
             and_(User.role == "admin", or_(Lead.company_id.is_(None), in_company, every_company)),
-            and_(User.role == "sales_rep", in_company),
+            and_(User.role == "sales_rep", User.id == Lead.assigned_to),
         ))
         .filter(Lead.id.in_(lead_ids))
         .all()
@@ -605,6 +605,11 @@ def handler(event, context):
                 logger.exception("Failed message stream record %s", event_id)
                 failures.append({"itemIdentifier": event_id})
         if realtime_events:
+            # A customer page step also goes, by itself, to the lead's rep (the batch is the admins').
+            for event in realtime_events:
+                rep_ids = event.pop("rep_ids", None)
+                if rep_ids:
+                    publish_realtime_event({**event, "user_ids": rep_ids})
             publish_realtime_event({"type": "sales_work_queue_batch", "events": realtime_events})
         logger.info("Processed %d message state records; failures=%d realtime_events=%d", processed, len(failures), len(realtime_events))
         return {"batchItemFailures": failures}

@@ -5913,9 +5913,10 @@ def _create_lead(body, x_api_secret, db, *, created_in_smartmoving_here=False):
         "event_id": f"lead-created:{lead.id}",
         "action": "created",
         "lead_id": lead.id,
-        # For the admins' new lead notice.
+        # For the new lead notice of admins and the lead's rep.
         "full_name": lead.full_name,
         "company_name": company.name,
+        "rep_ids": [lead.assigned_to] if lead.assigned_to else [],
     })
 
     return {
