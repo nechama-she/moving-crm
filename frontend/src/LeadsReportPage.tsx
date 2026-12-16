@@ -53,9 +53,7 @@ function MultiFilter({ label, options: offered, names, chosen, onChange }: { lab
 
 /** Reports > Leads: every lead created in the range, one row each, filtered and sorted, with the totals of what is filtered. */
 export default function LeadsReportPage() {
-  const { token, user } = useAuth();
-  // A sales rep sees only their own leads: no Rep filter.
-  const isRep = user?.role === "sales_rep";
+  const { token } = useAuth();
   const [range, setRange] = useState(() => period("This Month"));
   const [companies, setCompanies] = useState<string[]>([]);
   const [reps, setReps] = useState<string[]>([]);
@@ -153,10 +151,10 @@ export default function LeadsReportPage() {
 
   const totals = report?.totals;
   return <main className="reports-page leads-report">
-    <header><div className="reports-eyebrow">Reports</div><h1>Leads</h1><p>{isRep ? "Your leads created in the range. Filter and sort to see what sold, by company, referral source, status and priority." : "Every lead created in the range. Filter and sort to see what sold, by company, rep, referral source, status and priority."}</p></header>
+    <header><div className="reports-eyebrow">Reports</div><h1>Leads</h1><p>Every lead created in the range. Filter and sort to see what sold, by company, referral source, status and priority.</p></header>
     <div className="leads-report-filters">
       <MultiFilter label="Company" options={options.companies} names={names.companies} chosen={companies} onChange={setCompanies} />
-      {!isRep && <MultiFilter label="Rep" options={options.reps} names={names.reps} chosen={reps} onChange={setReps} />}
+      <MultiFilter label="Rep" options={options.reps} names={names.reps} chosen={reps} onChange={setReps} />
       <MultiFilter label="Referral source" options={options.referral_sources} names={names.referral_sources} chosen={referralSources} onChange={setReferralSources} />
       <MultiFilter label="Status" options={options.statuses} names={names.statuses} chosen={statuses} onChange={setStatuses} />
       <MultiFilter label="Priority" options={options.priorities} names={names.priorities} chosen={priorities} onChange={setPriorities} />

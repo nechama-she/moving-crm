@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session, joinedload
 
-from auth import get_current_user, require_admin
+from auth import require_admin
 from database import get_db
 from models import Lead, LeadJob, User
 
@@ -143,26 +143,16 @@ def customer_page_bookings(_: User = Depends(require_admin), db: Session = Depen
     return {"items": items, "totals": totals, "card_fee_percent": float(CARD_FEE_PERCENT), "crm_fee_percent": float(CRM_FEE_PERCENT)}
 
 
-def _leads_report_scope(user: User = Depends(get_current_user)):
-    """Who may open the Leads report, and whose leads they see: admins (and approved system users) every lead, a sales rep
-    only the leads assigned to them."""
-    if user.role in ("admin", "system_user"):
-        return None
-    if user.role == "sales_rep":
-        return user.id
-    raise HTTPException(403, "Admin or sales rep access required")
-
-
 @router.get("/leads-report")
 def leads_report_rows(start: date, end: date, company_ids: list[str] = Query(default=[]), referral_sources: list[str] = Query(default=[]),
                       statuses: list[str] = Query(default=[]), priorities: list[int] = Query(default=[]), rep_ids: list[str] = Query(default=[]),
                       sort: str = "created", direction: str = Query(default="desc", pattern="^(asc|desc)$"), offset: int = Query(default=0, ge=0),
-                      only_rep: str | None = Depends(_leads_report_scope), db: Session = Depends(get_db)):
+                      _: User = Depends(require_admin), db: Session = Depends(get_db)):
     """Reports > Leads: the leads created in the range, filtered, sorted and one page at a time, with the totals."""
     from leads_report import leads_report
     if start > end:
         raise HTTPException(400, "Start date must be on or before end date")
-    return leads_report(db, start, end, company_ids, referral_sources, statuses, priorities, sort, direction, offset, rep_ids=rep_ids, only_rep=only_rep)
+    return leads_report(db, start, end, company_ids, referral_sources, statuses, priorities, sort, direction, offset, rep_ids=rep_ids)
 
 
 @router.get("/leads-report.xlsx")
@@ -170,13 +160,13 @@ def leads_report_excel_file(start: date, end: date, company_ids: list[str] = Que
                             statuses: list[str] = Query(default=[]), priorities: list[int] = Query(default=[]),
                             rep_ids: list[str] = Query(default=[]), sort: str = "created",
                             direction: str = Query(default="desc", pattern="^(asc|desc)$"),
-                            only_rep: str | None = Depends(_leads_report_scope), db: Session = Depends(get_db)):
+                            _: User = Depends(require_admin), db: Session = Depends(get_db)):
     """Reports > Leads as an Excel file: every lead the filters keep, in the table's order."""
     from fastapi import Response
     from leads_report import leads_report_excel
     if start > end:
         raise HTTPException(400, "Start date must be on or before end date")
-    data = leads_report_excel(db, start, end, company_ids, referral_sources, statuses, priorities, sort, direction, rep_ids=rep_ids, only_rep=only_rep)
+    data = leads_report_excel(db, start, end, company_ids, referral_sources, statuses, priorities, sort, direction, rep_ids=rep_ids)
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
         "Content-Disposition": f'attachment; filename="leads-{start.isoformat()}-to-{end.isoformat()}.xlsx"', "Cache-Control": "private, no-store"})
 

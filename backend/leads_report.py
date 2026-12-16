@@ -22,16 +22,12 @@ def _primary_job_value(db, column, fallback):
     return func.coalesce(func.nullif(func.trim(primary), ''), fallback)
 
 
-def filtered_leads(db: Session, start: date, end: date, company_ids=(), referral_sources=(), statuses=(), priorities=(), *, rep_ids=(),
-                   only_rep=None):
-    """The leads created from start to end (days in New York), with the filters given. only_rep: a sales rep's own leads
-    alone (a rep sees no one else's, whatever the filters)."""
+def filtered_leads(db: Session, start: date, end: date, company_ids=(), referral_sources=(), statuses=(), priorities=(), *, rep_ids=()):
+    """The leads created from start to end (days in New York), with the filters given."""
     # The range's first and last moments, in UTC, as created_at is saved.
     since = datetime.combine(start, time.min, EASTERN).astimezone(timezone.utc)
     until = datetime.combine(end + timedelta(days=1), time.min, EASTERN).astimezone(timezone.utc)
     query = db.query(Lead).filter(Lead.created_at >= since, Lead.created_at < until)
-    if only_rep:
-        query = query.filter(Lead.assigned_to == only_rep)
     if company_ids:
         unassigned = '__unassigned__' in company_ids
         chosen = [company_id for company_id in company_ids if company_id != '__unassigned__']
@@ -53,9 +49,9 @@ def filtered_leads(db: Session, start: date, end: date, company_ids=(), referral
 
 
 def leads_report(db: Session, start: date, end: date, company_ids=(), referral_sources=(), statuses=(), priorities=(), sort='created',
-                 direction='desc', offset=0, *, rep_ids=(), only_rep=None):
+                 direction='desc', offset=0, *, rep_ids=()):
     from lead_overview import TOTAL, amount
-    query = filtered_leads(db, start, end, company_ids, referral_sources, statuses, priorities, rep_ids=rep_ids, only_rep=only_rep)
+    query = filtered_leads(db, start, end, company_ids, referral_sources, statuses, priorities, rep_ids=rep_ids)
     # One read of the range's leads (only the columns needed) gives both the totals of everything filtered and what each
     # filter offers: the values of the leads the other filters' picks keep. A filter's own picks do not narrow its list,
     # so more of its values can still be added.
@@ -71,7 +67,7 @@ def leads_report(db: Session, start: date, end: date, company_ids=(), referral_s
     value = sold_value = Decimal(0)
     values = []
     columns = (Lead.id, Lead.company_id, Lead.assigned_to, Lead.referral_source, Lead.status, Lead.priority, *TOTAL)
-    for row in filtered_leads(db, start, end, only_rep=only_rep).with_entities(*columns).yield_per(1000):
+    for row in filtered_leads(db, start, end).with_entities(*columns).yield_per(1000):
         # The same tests as filtered_leads makes in the database.
         status = (row.status or '').strip().lower()
         source = (row.referral_source or '').strip()
@@ -156,13 +152,13 @@ EXCEL_COLUMNS = [('Created', 'created_at'), ('Customer', 'customer'), ('Company'
 
 
 def leads_report_excel(db: Session, start: date, end: date, company_ids=(), referral_sources=(), statuses=(), priorities=(),
-                       sort='created', direction='desc', *, rep_ids=(), only_rep=None):
+                       sort='created', direction='desc', *, rep_ids=()):
     """Every filtered lead (not one page), in the table's order and columns, as an Excel workbook's bytes."""
     from io import BytesIO
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Font
-    query = filtered_leads(db, start, end, company_ids, referral_sources, statuses, priorities, rep_ids=rep_ids, only_rep=only_rep)
+    query = filtered_leads(db, start, end, company_ids, referral_sources, statuses, priorities, rep_ids=rep_ids)
     labels = _priority_labels(db)
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet('Leads')
