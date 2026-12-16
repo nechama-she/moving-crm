@@ -72,9 +72,10 @@ def send_company_email(email, subject, text, company, html_body=None, lead=None)
         error = exc.response.get('Error', {})
         logger.error(json.dumps({'event': 'company_email_send', 'sender': sender, 'error_code': error.get('Code'),
                                  'error_message': str(error.get('Message', ''))[:1000]}))
-        raise HTTPException(502, 'Could not send email. Please retry.') from exc
+        raise gmail_mail.SendError('Could not send email. Please retry.',
+                                   f"Amazon SES error {error.get('Code', '')}: {error.get('Message', '')}") from exc
     except BotoCoreError as exc:
-        raise HTTPException(502, 'Could not confirm the email was sent. Please retry.') from exc
+        raise gmail_mail.SendError('Could not confirm the email was sent. Please retry.', f'Amazon SES error: {exc}') from exc
 
 
 def send_email_code(email, code, access_id, company=None):

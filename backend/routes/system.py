@@ -551,15 +551,19 @@ def send_lead_email(lead_id: str, body: Annotated[LeadEmail, Form()], user: User
     attachments += [_lead_file(ref, lead, user, db) for ref in dict.fromkeys(body.lead_files)]
     if sum(len(content) for _, content, _ in attachments) > ATTACHMENTS_LIMIT:
         raise HTTPException(400, "The attachments are over 25 MB in total. Remove some and send again.")
-    if gmail_mail.uses_gmail(company):
-        # A reply goes in a Gmail thread; an email the CRM sent by SES before has none.
-        thread = answered if answered is not None and not answered.gmail_message_id.startswith(SES_EMAIL) else None
-        email = gmail_mail.send(company, to, subject, text, body.html, lead=lead, reply_to=thread, attachments=attachments)
-    elif attachments:
-        raise HTTPException(400, "Attachments are sent through the company's Gmail: connect Gmail in the company's settings.")
-    else:
-        message_id = SES_EMAIL + send_company_email(to, subject, text, company, body.html)
-        email = gmail_mail.save_sent(company, lead, message_id, answered.thread_id if answered else message_id, to, subject, text)
+    try:
+        if gmail_mail.uses_gmail(company):
+            # A reply goes in a Gmail thread; an email the CRM sent by SES before has none.
+            thread = answered if answered is not None and not answered.gmail_message_id.startswith(SES_EMAIL) else None
+            email = gmail_mail.send(company, to, subject, text, body.html, lead=lead, reply_to=thread, attachments=attachments)
+        elif attachments:
+            raise HTTPException(400, "Attachments are sent through the company's Gmail: connect Gmail in the company's settings.")
+        else:
+            message_id = SES_EMAIL + send_company_email(to, subject, text, company, body.html)
+            email = gmail_mail.save_sent(company, lead, message_id, answered.thread_id if answered else message_id, to, subject, text)
+    except gmail_mail.SendError as failed:
+        # The Email tab shows the mail service's own error, whole.
+        raise HTTPException(failed.status_code, f"{failed.detail} {failed.original}") from failed
     db.commit()
     return _email_message(email)
 

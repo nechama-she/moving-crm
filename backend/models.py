@@ -1363,12 +1363,15 @@ class AppSetting(Base):
 # Message templates a user picks when writing to a lead (not the automatic messages below)
 # ---------------------------------------------------------------------------
 class MessageTemplate(Base):
-    """A message a user can pick when writing to a lead. Its text is the default for every company; a company can
-    have its own text for it (MessageTemplateOverride)."""
+    """A message a user can pick when writing to a lead: a text (channel sms) or an email (channel email: a subject and
+    an HTML body). Its text is the default for every company; a company can have its own text for it
+    (MessageTemplateOverride)."""
     __tablename__ = "message_templates"
 
     id = Column(String(36), primary_key=True, default=_uuid)
+    channel = Column(String(10), nullable=False, default="sms", server_default="sms", index=True)
     name = Column(String(120), nullable=False)
+    subject = Column(String(998), nullable=False, default="", server_default="")
     body = Column(Text, nullable=False)
     sort_order = Column(Integer, nullable=False, default=0)
     updated_by = Column(String(36), ForeignKey("users.id"))
@@ -1382,6 +1385,8 @@ class MessageTemplateOverride(Base):
 
     template_id = Column(String(36), ForeignKey("message_templates.id", ondelete="CASCADE"), primary_key=True)
     company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    # An email template's subject for the company (blank: the default subject).
+    subject = Column(String(998), nullable=False, default="", server_default="")
     body = Column(Text, nullable=False)
     updated_by = Column(String(36), ForeignKey("users.id"))
     updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)

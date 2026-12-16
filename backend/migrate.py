@@ -87,6 +87,13 @@ def migrate() -> None:
         add_column(connection, 'bill_of_lading_forms', 'used_in', "VARCHAR(30) NOT NULL DEFAULT 'bill_of_lading'")
         add_column(connection, 'bill_of_lading_forms', 'move_type', "VARCHAR(30) NOT NULL DEFAULT 'Long Distance'")
         add_column(connection, 'bill_of_lading_forms', 'enabled', "BOOLEAN NOT NULL DEFAULT FALSE")
+    # Email templates beside the text ones: each template's channel (every existing one is a text) and subject, and the
+    # company's own subject. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'message_templates', 'channel', "VARCHAR(10) NOT NULL DEFAULT 'sms'")
+        add_column(connection, 'message_templates', 'subject', "VARCHAR(998) NOT NULL DEFAULT ''")
+        add_column(connection, 'message_template_overrides', 'subject', "VARCHAR(998) NOT NULL DEFAULT ''")
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_message_templates_channel ON message_templates (channel)"))
     # admin@gorillamove.com was locked out: a temporary password (given to them; they choose their own at their next
     # login). Only the existing account's password changes. Once ever per database, kept by its app_settings row, so a
     # later deploy never undoes the password they chose. Remove after a deploy ran it.

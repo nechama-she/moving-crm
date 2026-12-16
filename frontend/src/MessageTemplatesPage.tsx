@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
+import HtmlEmailEditor from "./HtmlEmailEditor";
 
 type Company = { id: string; name: string };
-type Template = { id: string; name: string; body: string; override: string | null; sort_order: number };
+// An email template (channel email) has a subject and an HTML body; a text template only a body.
+type Channel = "sms" | "email";
+type Template = { id: string; channel: Channel; name: string; subject: string; body: string; override: string | null; override_subject: string | null; sort_order: number };
+type Draft = { name: string; subject: string; text: string };
 type Placeholder = { token: string; label: string; group: string };
 // A field of the Fields tab: whether the @ list offers it.
 type Field = Placeholder & { enabled: boolean };
@@ -19,17 +23,20 @@ function mentionAt(text: string, caret: number): { start: number; query: string 
   return match ? { start: caret - match[2].length - 1, query: match[2] } : null;
 }
 
-// Message templates users pick when writing to a lead. Each has a default text; a company can have its own.
+// Message templates users pick when writing to a lead: texts and emails. Each has a default; a company can have its own.
 export default function MessageTemplatesPage() {
   const { token, user } = useAuth();
   const isAdmin = user?.role === "admin";
   const [companies, setCompanies] = useState<Company[]>([]);
   const [companyId, setCompanyId] = useState(DEFAULT_ID);
+  const [channel, setChannel] = useState<Channel>("sms");
+  const email = channel === "email";
   const [templates, setTemplates] = useState<Template[]>([]);
   const [placeholders, setPlaceholders] = useState<Placeholder[]>([]);
   // What is being edited, per template: name and text (the company's own text when a company is chosen).
-  const [drafts, setDrafts] = useState<Record<string, { name: string; text: string }>>({});
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [newName, setNewName] = useState("");
+  const [newSubject, setNewSubject] = useState("");
   const [newBody, setNewBody] = useState("");
   const [loading, setLoading] = useState(false);
   const [savingId, setSavingId] = useState("");
@@ -56,22 +63,25 @@ export default function MessageTemplatesPage() {
   }, [token]);
 
   useEffect(() => {
-    void load(companyId);
+    void load(companyId, channel);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companyId]);
+  }, [companyId, channel]);
 
   function showTemplates(items: Template[], forDefault: boolean) {
     setTemplates(items);
-    setDrafts(Object.fromEntries(items.map((item) => [item.id, { name: item.name, text: forDefault ? item.body : item.override || "" }])));
+    setDrafts(Object.fromEntries(items.map((item) => [item.id, forDefault
+      ? { name: item.name, subject: item.subject, text: item.body }
+      : { name: item.name, subject: item.override_subject || "", text: item.override || "" }])));
   }
 
-  async function load(cid: string) {
+  async function load(cid: string, kind: Channel) {
     setLoading(true);
     setError("");
     setInfo("");
     try {
-      const query = cid === DEFAULT_ID ? "" : `?company_id=${encodeURIComponent(cid)}`;
-      const res = await fetch(`${API_BASE}/api/message-templates${query}`, { headers: authHeaders(token) });
+      const params = new URLSearchParams({ channel: kind });
+      if (cid !== DEFAULT_ID) params.set("company_id", cid);
+      const res = await fetch(`${API_BASE}/api/message-templates?${params}`, { headers: authHeaders(token) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { templates: Template[]; placeholders: Placeholder[] };
       setPlaceholders(data.placeholders || []);
@@ -111,28 +121,29 @@ export default function MessageTemplatesPage() {
   }
 
   const addTemplate = () => run("new", async () => {
-    const created = (await request("/api/message-templates", "POST", { name: newName.trim(), body: newBody })) as Template;
+    const created = (await request("/api/message-templates", "POST", { channel, name: newName.trim(), subject: newSubject.trim(), body: newBody })) as Template;
     // Only the new one is added: unsaved edits in the others stay.
     setTemplates((current) => [...current, created]);
-    setDrafts((current) => ({ ...current, [created.id]: { name: created.name, text: created.body } }));
+    setDrafts((current) => ({ ...current, [created.id]: { name: created.name, subject: created.subject, text: created.body } }));
     setNewName("");
+    setNewSubject("");
     setNewBody("");
   }, "Template added.");
 
   const saveTemplate = (template: Template) => run(template.id, async () => {
     const draft = drafts[template.id];
     const saved = (editingDefault
-      ? await request(`/api/message-templates/${template.id}`, "PUT", { name: draft.name.trim(), body: draft.text })
-      : await request(`/api/message-templates/${template.id}/companies/${companyId}`, "PUT", { body: draft.text })) as Template;
+      ? await request(`/api/message-templates/${template.id}`, "PUT", { channel, name: draft.name.trim(), subject: draft.subject.trim(), body: draft.text })
+      : await request(`/api/message-templates/${template.id}/companies/${companyId}`, "PUT", { subject: draft.subject.trim(), body: draft.text })) as Template;
     setTemplates((current) => current.map((item) => (item.id === saved.id ? saved : item)));
-    if (!editingDefault && !saved.override) setDrafts((current) => ({ ...current, [saved.id]: { ...current[saved.id], text: "" } }));
+    if (!editingDefault && !saved.override) setDrafts((current) => ({ ...current, [saved.id]: { ...current[saved.id], subject: "", text: "" } }));
   }, "Saved.");
 
   // The company goes back to the default text at once (its own version is removed).
   const switchToDefault = (template: Template) => run(template.id, async () => {
     const saved = (await request(`/api/message-templates/${template.id}/companies/${companyId}`, "PUT", { body: "" })) as Template;
     setTemplates((current) => current.map((item) => (item.id === saved.id ? saved : item)));
-    setDrafts((current) => ({ ...current, [saved.id]: { ...current[saved.id], text: "" } }));
+    setDrafts((current) => ({ ...current, [saved.id]: { ...current[saved.id], subject: "", text: "" } }));
   }, "This company now uses the default.");
 
   const deleteTemplate = (template: Template) => {
@@ -208,6 +219,9 @@ export default function MessageTemplatesPage() {
     </div>
   );
 
+  // The email editor's Insert placeholder list: the same fields, as @Token.
+  const placeholderNames = placeholders.map((item) => `@${item.token}`);
+
   // The fields matching what follows the @, in the list's order: Lead info, Company info, Rep info.
   const matches = (query: string) => {
     const needle = query.toLowerCase();
@@ -234,7 +248,7 @@ export default function MessageTemplatesPage() {
     });
   }
 
-  const textBox = (id: string, value: string, onChange: (value: string) => void, placeholder = "") => {
+  const textBox = (id: string, value: string, onChange: (value: string) => void, placeholder = "", rows = 6) => {
     const open = mention && mention.id === id ? mention : null;
     const options = open ? matches(open.query) : [];
     const active = open ? Math.min(open.active, Math.max(0, options.length - 1)) : 0;
@@ -247,7 +261,8 @@ export default function MessageTemplatesPage() {
           onClick={(event) => followCaret(id, event.currentTarget)}
           onKeyUp={(event) => { if (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "Home" || event.key === "End") followCaret(id, event.currentTarget); }}
           onKeyDown={(event) => {
-            if (!open || !options.length) return;
+            // A one-line box (an email's subject) takes no line break.
+            if (!open || !options.length) { if (rows === 1 && event.key === "Enter") event.preventDefault(); return; }
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
               const step = event.key === "ArrowDown" ? 1 : options.length - 1;
@@ -265,7 +280,7 @@ export default function MessageTemplatesPage() {
           onBlur={() => window.setTimeout(() => setMention((current) => (current && current.id === id ? null : current)), 200)}
           disabled={!isAdmin}
           placeholder={placeholder}
-          rows={6}
+          rows={rows}
           role="combobox"
           aria-expanded={!!open && options.length > 0}
           aria-autocomplete="list"
@@ -303,7 +318,7 @@ export default function MessageTemplatesPage() {
     <div style={{ padding: "20px 24px", overflow: "auto", height: "calc(100vh - 52px)", boxSizing: "border-box" }}>
       <h1 style={{ fontSize: 20, color: "#032d60", fontWeight: 700, marginBottom: 4 }}>Message Templates</h1>
       <p style={{ marginTop: 4, marginBottom: 16, color: "#706e6b", fontSize: 13 }}>
-        Messages to pick from when texting a lead. Write the default for all companies, or give one company its own version.
+        Messages to pick from when texting or emailing a lead. Write the default for all companies, or give one company its own version.
       </p>
 
       <div role="tablist" aria-label="Message templates" style={{ display: "flex", gap: 4, borderBottom: "1px solid #dddbda", marginBottom: 14 }}>
@@ -318,6 +333,13 @@ export default function MessageTemplatesPage() {
           Choose which fields the @ list offers when writing a template. A field added to the system later starts off. Turning one off does not change templates already using it.
         </p>
       ) : (<>
+      <div role="radiogroup" aria-label="Template kind" style={{ display: "inline-flex", border: "1px solid #c9c7c5", borderRadius: 4, overflow: "hidden", marginBottom: 12 }}>
+        {(["sms", "email"] as const).map((kind) => (
+          <button key={kind} type="button" role="radio" aria-checked={channel === kind} className="slds-button"
+            onClick={() => { setMention(null); setChannel(kind); }}
+            style={{ ...kindButton, ...(channel === kind ? { background: "#0176d3", color: "#fff" } : {}) }}>{kind === "sms" ? "SMS" : "Email"}</button>
+        ))}
+      </div>
       <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 12 }}>
         <label htmlFor="message-template-company" style={{ fontSize: 13, fontWeight: 600, color: "#3e3e3c" }}>Company</label>
         <select id="message-template-company" value={companyId} onChange={(event) => setCompanyId(event.target.value)}
@@ -329,7 +351,9 @@ export default function MessageTemplatesPage() {
       </div>
 
       <p style={{ ...desc, marginBottom: 14 }}>
-        Type @ in a message to add lead, company or rep info. It is filled in with the lead's details when the template is picked.
+        {email
+          ? "Type @ in the subject, or use Insert placeholder in the email, to add lead, company or rep info. It is filled in with the lead's details when the template is picked."
+          : "Type @ in a message to add lead, company or rep info. It is filled in with the lead's details when the template is picked."}
       </p>
       </>)}
 
@@ -338,9 +362,9 @@ export default function MessageTemplatesPage() {
 
       {tab === "fields" ? fieldsPanel : loading ? <div style={{ padding: 24, color: "#706e6b" }}>Loading...</div> : (
         <div style={{ display: "grid", gap: 14 }}>
-          {templates.length === 0 && <div style={{ ...card, color: "#706e6b", fontSize: 13 }}>No templates yet.{editingDefault && isAdmin ? " Add the first one below." : ""}</div>}
+          {templates.length === 0 && <div style={{ ...card, color: "#706e6b", fontSize: 13 }}>No {email ? "email " : ""}templates yet.{editingDefault && isAdmin ? " Add the first one below." : ""}</div>}
           {templates.map((template) => {
-            const draft = drafts[template.id] || { name: template.name, text: "" };
+            const draft = drafts[template.id] || { name: template.name, subject: "", text: "" };
             const ownText = !editingDefault && !!template.override;
             return (
               <section key={template.id} style={card}>
@@ -360,17 +384,27 @@ export default function MessageTemplatesPage() {
                       {editingDefault && <button type="button" className="slds-button" disabled={savingId === template.id} onClick={() => deleteTemplate(template)} style={dangerButton}>Delete</button>}
                       {ownText && <button type="button" className="slds-button" disabled={savingId === template.id}
                         onClick={() => void switchToDefault(template)} style={ghostButton}>Use default</button>}
-                      <button type="button" className="slds-button" disabled={savingId === template.id || (editingDefault && (!draft.name.trim() || !draft.text.trim()))}
+                      <button type="button" className="slds-button" disabled={savingId === template.id || (editingDefault && (!draft.name.trim() || !draft.text.trim() || (email && !draft.subject.trim())))}
                         onClick={() => void saveTemplate(template)} style={primaryButton}>{savingId === template.id ? "Saving..." : "Save"}</button>
                     </div>
                   )}
                 </div>
-                {textBox(template.id, draft.text, (text) => setDrafts((current) => ({ ...current, [template.id]: { ...draft, text } })),
-                  editingDefault ? "" : "Same as the default. Leave blank to keep using it.")}
+                {email && <>
+                  <div style={subjectLabel}>Subject</div>
+                  {textBox(`${template.id}:subject`, draft.subject, (subject) => setDrafts((current) => ({ ...current, [template.id]: { ...draft, subject } })),
+                    editingDefault ? "" : "Same as the default subject. Leave blank to keep using it.", 1)}
+                </>}
+                {email
+                  ? <HtmlEmailEditor value={draft.text} disabled={!isAdmin} placeholders={placeholderNames}
+                      onChange={(text) => setDrafts((current) => ({ ...current, [template.id]: { ...(current[template.id] || draft), text } }))} />
+                  : textBox(template.id, draft.text, (text) => setDrafts((current) => ({ ...current, [template.id]: { ...draft, text } })),
+                    editingDefault ? "" : "Same as the default. Leave blank to keep using it.")}
                 {!editingDefault && (
                   <details style={{ marginTop: 6 }}>
                     <summary style={{ fontSize: 12, color: "#0176d3", cursor: "pointer" }}>{ownText ? "View default" : "View default (in use)"}</summary>
-                    <pre style={defaultPre}>{template.body}</pre>
+                    {email
+                      ? <><div style={{ ...desc, marginTop: 6 }}>Subject: {template.subject}</div><HtmlEmailEditor value={template.body} disabled placeholders={[]} onChange={() => {}} /></>
+                      : <pre style={defaultPre}>{template.body}</pre>}
                   </details>
                 )}
               </section>
@@ -382,9 +416,15 @@ export default function MessageTemplatesPage() {
               <h2 style={sectionHeader}>New template</h2>
               <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Name, e.g. Follow-up after estimate"
                 aria-label="New template name" maxLength={120} style={{ ...nameInput, marginTop: 6 }} />
-              {textBox("new", newBody, setNewBody, "Message text")}
+              {email && <>
+                <div style={subjectLabel}>Subject</div>
+                {textBox("new:subject", newSubject, setNewSubject, "Subject, e.g. Your move on @MoveDate", 1)}
+              </>}
+              {email
+                ? <HtmlEmailEditor value={newBody} onChange={setNewBody} disabled={false} placeholders={placeholderNames} />
+                : textBox("new", newBody, setNewBody, "Message text")}
               <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
-                <button type="button" className="slds-button" disabled={savingId === "new" || !newName.trim() || !newBody.trim()} onClick={() => void addTemplate()} style={primaryButton}>
+                <button type="button" className="slds-button" disabled={savingId === "new" || !newName.trim() || !newBody.replace(/<[^>]*>|&nbsp;|\s/g, "") || (email && !newSubject.trim())} onClick={() => void addTemplate()} style={primaryButton}>
                   {savingId === "new" ? "Adding..." : "Add template"}
                 </button>
               </div>
@@ -396,6 +436,8 @@ export default function MessageTemplatesPage() {
   );
 }
 
+const kindButton: React.CSSProperties = { background: "#fff", color: "#0176d3", border: "none", borderRadius: 0, padding: "6px 18px", fontSize: 13, fontWeight: 600, cursor: "pointer" };
+const subjectLabel: React.CSSProperties = { marginTop: 10, fontSize: 12, fontWeight: 600, color: "#3e3e3c" };
 const card: React.CSSProperties = { border: "1px solid #dddbda", borderRadius: 4, background: "#fff", padding: 14, boxShadow: "0 1px 2px rgba(0,0,0,.06)" };
 const sectionHeader: React.CSSProperties = { margin: "0 0 4px", fontSize: 13, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: "#3e3e3c" };
 const desc: React.CSSProperties = { margin: 0, fontSize: 12, color: "#706e6b" };
