@@ -12,7 +12,7 @@ import { initials } from "./initials";
 type Source = Record<string, unknown>;
 type Contact = { key: string; lead_id: string; client: string; rep: string; company: string; timestamp: number; last_preview: string; channel: string; sources: Source[] };
 type TimelineItem = { id: string; kind: "message" | "call"; channel: string; direction: "inbound" | "outbound"; timestamp: number; text: string; attachments?: MessageAttachment[]; senderLabel?: string; answered?: boolean; reason?: string };
-type Cursors = { sms: string; meta: string; calls: string };
+type Cursors = { sms: string; meta: string; calls: string; email: string };
 
 // The Gorilla Haulers website chat bot (BoxBot). Read-only here: never waiting, never connected by hand;
 // it links to its lead by itself through lead_id once the visitor sends the request.
@@ -37,6 +37,7 @@ const PALETTE = [["#E4E6FF", "#3D3FE0"], ["#FFE3D3", "#8A3A12"], ["#DDF3E8", "#0
 const tint = (s: string) => PALETTE[[...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % PALETTE.length];
 const CHANNEL: Record<string, { label: string; icon: IconName; color: string }> = {
   sms: { label: "SMS", icon: "message", color: "#4B4DF7" },
+  email: { label: "Email", icon: "mail", color: "#B45309" },
   calls: { label: "Call", icon: "phone", color: "#0E9F8A" },
   messenger: { label: "Messenger", icon: "message", color: "#1877F2" },
   instagram: { label: "Instagram", icon: "message", color: "#C13584" },
@@ -108,8 +109,8 @@ export default function AuroraInbox() {
   const [repFilter, setRepFilter] = useState("");
   const [companyFilter, setCompanyFilter] = useState("");
   const [onlyWaiting, setOnlyWaiting] = useState(false);
-  const [cursors, setCursors] = useState<Cursors>({ sms: "", meta: "", calls: "" });
-  const [more, setMore] = useState({ sms: true, meta: true, calls: true });
+  const [cursors, setCursors] = useState<Cursors>({ sms: "", meta: "", calls: "", email: "" });
+  const [more, setMore] = useState({ sms: true, meta: true, calls: true, email: true });
   const [loadingMore, setLoadingMore] = useState(false);
   const [connectTarget, setConnectTarget] = useState<CommunicationTarget | null>(null);
   const [directory, setDirectory] = useState<{ reps: string[]; companies: string[] }>({ reps: [], companies: [] });
@@ -119,16 +120,16 @@ export default function AuroraInbox() {
   useEffect(() => { (async () => {
     setLoading(true);
     try {
-      const urls = ["/api/chats?source=sms&limit=20", "/api/chats?source=meta&limit=20", "/api/chats/calls?limit=50"];
+      const urls = ["/api/chats?source=sms&limit=20", "/api/chats?source=meta&limit=20", "/api/chats/calls?limit=50", "/api/chats/emails?limit=20"];
       const responses = await Promise.all(urls.map(u => fetch(`${API_BASE}${u}`, { headers: authHeaders(token) })));
       if (responses.some(r => !r.ok)) throw new Error("Could not load communications");
-      const [sms, meta, calls] = await Promise.all(responses.map(r => r.json()));
+      const [sms, meta, calls, emails] = await Promise.all(responses.map(r => r.json()));
       const map = new Map<string, Contact>();
-      merge(map, [...(sms.items || []), ...(meta.items || []), ...(calls.items || [])]);
+      merge(map, [...(sms.items || []), ...(meta.items || []), ...(calls.items || []), ...(emails.items || [])]);
       const next = [...map.values()].sort((a, b) => b.timestamp - a.timestamp);
       setContacts(next); setSelected(cur => cur || next[0]?.key || "");
-      setCursors({ sms: sms.next_cursor || "", meta: meta.next_cursor || "", calls: calls.next_cursor || "" });
-      setMore({ sms: Boolean(sms.has_more), meta: Boolean(meta.has_more), calls: Boolean(calls.has_more) });
+      setCursors({ sms: sms.next_cursor || "", meta: meta.next_cursor || "", calls: calls.next_cursor || "", email: emails.next_cursor || "" });
+      setMore({ sms: Boolean(sms.has_more), meta: Boolean(meta.has_more), calls: Boolean(calls.has_more), email: Boolean(emails.has_more) });
     } catch (e) { setError(e instanceof Error ? e.message : "Could not load communications"); } finally { setLoading(false); }
   })(); }, [token]);
 
@@ -146,10 +147,10 @@ export default function AuroraInbox() {
     if (loadingMoreRef.current || !Object.values(more).some(Boolean)) return;
     loadingMoreRef.current = true; setLoadingMore(true);
     try {
-      const allowed = channel === "calls" ? ["calls"] : channel === "sms" ? ["sms"] : ["messenger", "instagram", ...BOTS].includes(channel) ? ["meta"] : ["sms", "meta", "calls"];
-      const sources = (["sms", "meta", "calls"] as const).filter(s => allowed.includes(s) && more[s]);
+      const allowed = channel === "calls" ? ["calls"] : channel === "sms" ? ["sms"] : channel === "email" ? ["email"] : ["messenger", "instagram", ...BOTS].includes(channel) ? ["meta"] : ["sms", "meta", "calls", "email"];
+      const sources = (["sms", "meta", "calls", "email"] as const).filter(s => allowed.includes(s) && more[s]);
       if (!sources.length) return;
-      const responses = await Promise.all(sources.map(s => fetch(`${API_BASE}${s === "calls" ? "/api/chats/calls?limit=50" : `/api/chats?source=${s}&limit=20`}&cursor=${encodeURIComponent(cursors[s])}`, { headers: authHeaders(token) })));
+      const responses = await Promise.all(sources.map(s => fetch(`${API_BASE}${s === "calls" ? "/api/chats/calls?limit=50" : s === "email" ? "/api/chats/emails?limit=20" : `/api/chats?source=${s}&limit=20`}&cursor=${encodeURIComponent(cursors[s])}`, { headers: authHeaders(token) })));
       if (responses.some(r => !r.ok)) throw new Error("Could not load more communications");
       const pages = await Promise.all(responses.map(r => r.json()));
       setContacts(cur => { const map = new Map(cur.map(i => [i.key, { ...i, sources: [...i.sources] }])); merge(map, pages.flatMap(p => p.items || [])); return [...map.values()].sort((a, b) => b.timestamp - a.timestamp); });
@@ -173,6 +174,8 @@ export default function AuroraInbox() {
           urls.add(`/api/meta/${type}/${encodeURIComponent(partition)}`);
         } else if (BOTS.includes(type)) {
           urls.add(`/api/chats/${type}/${encodeURIComponent(partition)}`);
+        } else if (type === "email") {
+          urls.add(`/api/leads/${encodeURIComponent(partition)}/emails`);
         } else if (type === "calls") {
           const client = String(s.client_identifier || "");
           urls.add(`/api/chats/calls/history?phone=${encodeURIComponent(client)}&company_number=${encodeURIComponent(String(s.company_identifier || ""))}`);
@@ -236,7 +239,7 @@ export default function AuroraInbox() {
             <input type="search" aria-label="Search conversations" placeholder="Search people or numbers" value={search} onChange={e => setSearch(e.target.value)} />
           </label>
           <div className="aur-chips" role="group" aria-label="Channel">
-            {[["", "All"], ["sms", "SMS"], ["calls", "Calls"], ["messenger", "Messenger"], ["instagram", "Instagram"], [WEBSITE_BOT, "Website bot"], [CUSTOMER_PAGE_BOT, "Customer page bot"]].map(([v, l]) => (
+            {[["", "All"], ["sms", "SMS"], ["email", "Email"], ["calls", "Calls"], ["messenger", "Messenger"], ["instagram", "Instagram"], [WEBSITE_BOT, "Website bot"], [CUSTOMER_PAGE_BOT, "Customer page bot"]].map(([v, l]) => (
               <button key={v} type="button" className={`aur-chip${channel === v ? " is-active" : ""}`} aria-pressed={channel === v} onClick={() => setChannel(v)}>{l}</button>
             ))}
             <button type="button" className={`aur-chip${onlyWaiting ? " is-active" : ""}`} aria-pressed={onlyWaiting} onClick={() => setOnlyWaiting(w => !w)}>Waiting</button>

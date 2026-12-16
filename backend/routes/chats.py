@@ -3,13 +3,13 @@
 import logging
 import base64
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 from botocore.exceptions import ClientError
 from boto3.dynamodb.conditions import Attr, Key
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from auth import get_current_user
@@ -17,7 +17,7 @@ from database import get_db
 from db import calls_table, conversations_table, sms_messages_table
 from libs.common.phone import normalize_digits
 from libs.common.phone import phone_variants
-from models import CommunicationAssociation, Company, Lead, LeadContact, PublicMoveAccess, User, UserCompany
+from models import CommunicationAssociation, Company, Email, EmailLead, Lead, LeadContact, PublicMoveAccess, User, UserCompany
 
 logger = logging.getLogger("moving-crm")
 router = APIRouter(prefix="/api/chats", tags=["Chats"])
@@ -234,6 +234,71 @@ def get_latest_calls(
         "items": items,
         "next_cursor": _encode_cursor(next_key, None) if next_key else "",
         "has_more": bool(next_key),
+    }
+
+
+@router.get("/emails")
+def get_latest_emails(
+    cursor: str = Query(default=""),
+    limit: int = Query(default=20, ge=1, le=100),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """One row per lead with emails, the lead with the newest email first, showing that email. One query: each lead's
+    emails ranked newest first in the database, its latest joined to the lead, company and rep. The cursor is the last
+    row's email time and lead id."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can view all emails")
+    ranked = (
+        select(
+            EmailLead.lead_id.label("lead_id"),
+            Email.sent_at.label("sent_at"),
+            Email.subject.label("subject"),
+            func.substr(Email.body_text, 1, 200).label("preview"),
+            Email.direction.label("direction"),
+            func.row_number().over(partition_by=EmailLead.lead_id, order_by=(Email.sent_at.desc(), Email.id.desc())).label("rank"),
+        )
+        .join(Email, Email.id == EmailLead.email_id)
+        .subquery()
+    )
+    query = (
+        db.query(Lead, ranked.c.sent_at, ranked.c.subject, ranked.c.preview, ranked.c.direction)
+        .join(ranked, ranked.c.lead_id == Lead.id)
+        .filter(ranked.c.rank == 1)
+        .options(joinedload(Lead.company), joinedload(Lead.assignee))
+    )
+    if cursor:
+        try:
+            at, lead_id = cursor.split("|", 1)
+            after = datetime.fromisoformat(at)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid cursor") from exc
+        query = query.filter(or_(ranked.c.sent_at < after, and_(ranked.c.sent_at == after, Lead.id < lead_id)))
+    rows = query.order_by(ranked.c.sent_at.desc(), Lead.id.desc()).limit(limit + 1).all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    items = []
+    for lead, sent_at, subject, preview, direction in rows:
+        company = lead.company.name if lead.company else ""
+        items.append({
+            "conversation_id": f"email:{lead.id}",
+            "lead_id": lead.id,
+            "client": lead.full_name or lead.email or "Unknown client",
+            "rep": lead.assignee.name if lead.assignee else "",
+            "company": company,
+            "destination_name": company,
+            "destination_type": "company" if company else "",
+            "platform": "email",
+            "message": subject or preview,
+            "timestamp": sent_at.replace(tzinfo=timezone.utc).timestamp(),
+            "direction": "inbound" if direction == "in" else "outbound",
+            "message_partition_key": lead.id,
+        })
+    last = rows[-1] if rows else None
+    return {
+        "items": items,
+        "next_cursor": f"{last[1].isoformat()}|{last[0].id}" if has_more else "",
+        "has_more": has_more,
     }
 
 
