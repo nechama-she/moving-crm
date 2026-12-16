@@ -18,8 +18,9 @@ def record(db, lead_id, job_id, kind_id, actor='', by_rep=False, spot=None):
     return activity_id
 
 
-def activity_items(db, since=None, activity_id=None, limit=200):
-    """Customer Activity's rows, newest first: the last days (since), or the one event (activity_id)."""
+def activity_items(db, since=None, activity_id=None, limit=200, only=None):
+    """Customer Activity's rows, newest first: the last days (since), or the one event (activity_id). only: a condition
+    on the lead (a sales rep's own leads)."""
     from bill_of_lading_pdf import SIGN_SPOTS
     from models import Company, CustomerActivity, CustomerActivityKind, Lead, LeadJob, job_number
     query = (db.query(CustomerActivity, CustomerActivityKind.label, Lead, LeadJob, Company.name)
@@ -30,6 +31,8 @@ def activity_items(db, since=None, activity_id=None, limit=200):
         query = query.filter(CustomerActivity.id == activity_id)
     if since is not None:
         query = query.filter(CustomerActivity.created_at >= since)
+    if only is not None:
+        query = query.filter(only)
     return [{'id': activity.id, 'kind_id': activity.kind_id, 'label': label, 'spot': activity.spot, 'spots': SIGN_SPOTS, 'lead_id': lead.id,
              'client': lead.full_name or '', 'job_id': job.id, 'job_number': job_number(lead, job), 'company': company or '',
              'actor': activity.actor, 'by_rep': activity.by_rep, 'at': activity.created_at.isoformat() + 'Z'}

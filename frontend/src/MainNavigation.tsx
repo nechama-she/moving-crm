@@ -19,7 +19,9 @@ export default function MainNavigation({ role, mobile = false }: { role?: string
   const admin = role === 'admin', dispatch = role === 'dispatch', foreman = role === 'foreman', rep = role === 'sales_rep';
   const groups: Group[] = foreman ? [] : [
     ...(!dispatch ? [{ label: 'Sales', items: [
-      ...(admin ? [item('Communications', '/chats'), item('Sales Work Queue', '/sales-work-queue'), item('Pending Duplications', '/pending-duplications'), item('Outreach', '/outreach')] : []),
+      ...(admin ? [item('Communications', '/chats')] : []),
+      ...(admin || rep ? [item('Sales Work Queue', '/sales-work-queue')] : []),
+      ...(admin ? [item('Pending Duplications', '/pending-duplications'), item('Outreach', '/outreach')] : []),
     ] }] : []),
     { label: 'Calendars', items: [
       item('Sales Calendar', '/sales-calendar'),

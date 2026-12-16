@@ -2133,14 +2133,16 @@ def validate_smartmoving_leads(
     db: Session = Depends(get_db),
 ):
     """Manually validate queue leads and delete only confirmed SmartMoving misses."""
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admin can validate Sales Work Queue leads")
+    if user.role not in ("admin", "sales_rep"):
+        raise HTTPException(status_code=403, detail="Only admins and sales reps can validate Sales Work Queue leads")
     requested_ids = list(dict.fromkeys(value.strip() for value in body.lead_ids if value.strip()))
     if not requested_ids:
         return {"ok": True, "checked": 0, "removed_lead_ids": [], "skipped": [], "errors": []}
 
     company_ids = _get_user_company_ids(user, db)
-    leads = db.query(Lead).filter(Lead.id.in_(requested_ids), Lead.company_id.in_(company_ids)).all()
+    leads = db.query(Lead).filter(Lead.id.in_(requested_ids), Lead.company_id.in_(company_ids))
+    # A sales rep checks only their own leads.
+    leads = (leads.filter(Lead.assigned_to == user.id) if user.role == "sales_rep" else leads).all()
     checkable = {lead.id: (lead.smartmoving_id or "").strip() for lead in leads if (lead.smartmoving_id or "").strip()}
     skipped = [lead.id for lead in leads if not (lead.smartmoving_id or "").strip()]
     results: dict[str, dict] = {}

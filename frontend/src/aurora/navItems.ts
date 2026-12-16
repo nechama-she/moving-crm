@@ -11,8 +11,8 @@ export function navSections(role?: string): NavSection[] {
     ...(!dispatch ? [{ label: "Leads", to: "/", icon: "leads" as const, keywords: "customers directory" }] : []),
     ...(admin ? [
       { label: "Inbox", to: "/chats", icon: "inbox" as const, keywords: "communications messages sms calls" },
-      { label: "Work queue", to: "/sales-work-queue", icon: "queue" as const, keywords: "unanswered missed calls follow-ups" },
     ] : []),
+    ...(admin || rep ? [{ label: "Work queue", to: "/sales-work-queue", icon: "queue" as const, keywords: "unanswered missed calls follow-ups" }] : []),
   ];
   const sales: NavItem[] = dispatch ? [] : [
     ...(admin ? [

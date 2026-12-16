@@ -492,22 +492,27 @@ def test_overdue_view_only_reads_saved_tasks_and_applies_filters_in_sql(task_que
     source = Path(__file__).resolve().parents[2] / 'backend/routes/unanswered_messages.py'
     tree = ast.parse(source.read_text(encoding='utf-8'))
     tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                 and node.name in {'list_followup_calls', '_queue_lead_options', '_open_sales_status_filter', '_exclude_mirit_company_filter', '_with_smartmoving_links'}]
+                 and node.name in {'list_followup_calls', '_queue_lead_options', '_open_sales_status_filter', '_exclude_mirit_company_filter', '_with_smartmoving_links', '_only_mine'}]
     for node in tree.body:
         node.decorator_list = []
         if node.name == 'list_followup_calls':
             node.args.defaults = [ast.Constant(None) for _ in node.args.defaults]
     ast.fix_missing_locations(tree)
-    from sqlalchemy import func, or_, and_, cast, String
+    from sqlalchemy import func, or_, and_, cast, select, String, true
     scope = dict(Lead=Lead, Company=Company, User=User, Session=Session, Load=Load, joinedload=joinedload,
-                 datetime=datetime, timezone=timezone, func=func, or_=or_, and_=and_, cast=cast, String=String,
+                 datetime=datetime, timezone=timezone, func=func, or_=or_, and_=and_, cast=cast, String=String, select=select, true=true,
                  OPEN_SALES_STATUSES=('new', 'contacted', 'quoted'), MIRIT_COMPANY_NAME='mirit great american')
     exec(compile(tree, str(source), 'exec'), scope)
-    kwargs = dict(category='overdue', rep='', company='', refresh=False, limit=50, offset=0, _=None, db=db)
+    kwargs = dict(category='overdue', rep='', company='', refresh=False, limit=50, offset=0, user=SimpleNamespace(id='admin', role='admin'), db=db)
     result = scope['list_followup_calls'](**kwargs)
     assert [row['lead_id'] for row in result['items']] == ['lead']
     assert result['items'][0]['smartmoving_id'] == 'sm-1'
     assert scope['list_followup_calls'](**{**kwargs, 'company': 'Other'})['items'] == []
+    # A sales rep: their own leads' follow-ups only.
+    lead.assigned_to = 'rep-1'
+    db.commit()
+    assert [row['lead_id'] for row in scope['list_followup_calls'](**{**kwargs, 'user': SimpleNamespace(id='rep-1', role='sales_rep')})['items']] == ['lead']
+    assert scope['list_followup_calls'](**{**kwargs, 'user': SimpleNamespace(id='rep-2', role='sales_rep')})['items'] == []
     # Date filtering selects zero-priority leads without trimming their original schedule.
     from followup_tasks import lead_row
     tasks = db.query(Task).filter_by(lead_id=lead.id).all()
@@ -663,29 +668,33 @@ def test_first_contact_page_reads_only_saved_pending_rows():
     source = Path(__file__).resolve().parents[2] / "backend/routes/unanswered_messages.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                 and node.name in {"list_first_contact_leads", "_queue_lead_options", "_with_smartmoving_links"}]
+                 and node.name in {"list_first_contact_leads", "_queue_lead_options", "_with_smartmoving_links", "_only_mine"}]
     for node in tree.body:
         node.decorator_list = []
         if node.name == "list_first_contact_leads":
             node.args.defaults = [ast.Constant(None) for _ in node.args.defaults]
     ast.fix_missing_locations(tree)
+    from sqlalchemy import select, true
     scope = dict(Lead=Lead, Company=Company, User=User, FirstContactState=FirstContactState,
                  Session=Session, Load=Load, joinedload=joinedload, datetime=datetime,
-                 timezone=timezone, timedelta=timedelta)
+                 timezone=timezone, timedelta=timedelta, select=select, true=true)
     exec(compile(tree, str(source), "exec"), scope)
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     now = datetime.now(timezone.utc)
     with Session(engine) as db:
-        db.add_all([Lead(id="pending", full_name="Pending", smartmoving_id="sm-pending", quote_number="27210", created_at=now-timedelta(hours=1)),
+        db.add_all([Lead(id="pending", full_name="Pending", smartmoving_id="sm-pending", quote_number="27210", created_at=now-timedelta(hours=1), assigned_to="rep-1"),
                     Lead(id="contacted", full_name="Contacted", created_at=now-timedelta(hours=1))])
         db.flush()
         waiting_since = now - timedelta(days=2)
         db.add(FirstContactState(lead_id="pending", waiting_since=waiting_since))
         db.commit()
-        result = scope["list_first_contact_leads"](category="overdue", rep="", company="", refresh=False,
-                                                    limit=50, offset=0, _=None, db=db)
+        page = dict(category="overdue", rep="", company="", refresh=False, limit=50, offset=0, db=db)
+        result = scope["list_first_contact_leads"](**page, user=SimpleNamespace(id="admin", role="admin"))
         assert [row["lead_id"] for row in result["items"]] == ["pending"]
+        # A sales rep: their own leads only.
+        assert [row["lead_id"] for row in scope["list_first_contact_leads"](**page, user=SimpleNamespace(id="rep-1", role="sales_rep"))["items"]] == ["pending"]
+        assert scope["list_first_contact_leads"](**page, user=SimpleNamespace(id="rep-2", role="sales_rep"))["items"] == []
         assert result["items"][0]["smartmoving_id"] == "sm-pending"
         assert result["items"][0]["quote_number"] == "27210"
         assert result["global_counts"] == {"new": 0, "overdue": 1}

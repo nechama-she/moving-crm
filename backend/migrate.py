@@ -87,6 +87,19 @@ def migrate() -> None:
         add_column(connection, 'bill_of_lading_forms', 'used_in', "VARCHAR(30) NOT NULL DEFAULT 'bill_of_lading'")
         add_column(connection, 'bill_of_lading_forms', 'move_type', "VARCHAR(30) NOT NULL DEFAULT 'Long Distance'")
         add_column(connection, 'bill_of_lading_forms', 'enabled', "BOOLEAN NOT NULL DEFAULT FALSE")
+    # admin@gorillamove.com was locked out: a temporary password (given to them; they choose their own at their next
+    # login). Only the existing account's password changes. Once ever per database, kept by its app_settings row, so a
+    # later deploy never undoes the password they chose. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        first_time = connection.execute(text(
+            "INSERT INTO app_settings (key, value) VALUES ('migration.admin_password_reset_2026_12_15', 'done')"
+            " ON CONFLICT DO NOTHING RETURNING key")).first()
+        if first_time:
+            unlocked = connection.execute(text(
+                "UPDATE users SET must_change_password = TRUE,"
+                " password_hash = '$2b$12$iSGIO80FzII7YYbnuSFkOeNAxHiJqESWwg.lcRIof6fnDHCpSpcBS'"
+                " WHERE LOWER(email) = 'admin@gorillamove.com' RETURNING id")).first()
+            logger.info("admin@gorillamove.com password reset" if unlocked else "admin@gorillamove.com not found: nothing changed")
 
 
 # Per lead, its Messenger and Instagram chats connected in the CRM (communication_associations).
