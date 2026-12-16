@@ -9,7 +9,7 @@ export type SignatureRemoved = { removed_id: string; signature_status: 'unsigned
   bill_of_lading: { signed: boolean } | null; price_sheet: PriceSheet | null };
 import './PdfViewer.css';
 
-export default function EstimateViewer({ base, headers, customerName, version, url, error, onClose, alreadySigned = false, approved = true, rep = false, onApproved, filename, onSignatureRemoved, onSigned, signedElsewhere = 0, signatureRemovedElsewhere = 0 }: {
+export default function EstimateViewer({ base, headers, customerName, version, url, error, onClose, alreadySigned = false, approved = true, rep = false, onApproved, filename, onSignatureRemoved, onSigned, signedElsewhere = 0, signatureRemovedElsewhere = 0, fullDay = null }: {
   base: string; headers: Record<string, string>; customerName: string; version: string; filename: string;
   url: string; error: string; onClose: () => void;
   alreadySigned?: boolean;
@@ -24,6 +24,8 @@ export default function EstimateViewer({ base, headers, customerName, version, u
   signedElsewhere?: number;
   // Counts the signature removed on another open page (Re-sign): this one then shows the unsigned copy the page gives.
   signatureRemovedElsewhere?: number;
+  // On the rep page, the move day when it is marked Full on the dispatch calendar: an alert.
+  fullDay?: { day: string; company: string } | null;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [signing, setSigning] = useState(false);
@@ -37,6 +39,9 @@ export default function EstimateViewer({ base, headers, customerName, version, u
   const [signedUrl, setSignedUrl] = useState('');
   const [loadError, setLoadError] = useState('');
   useEffect(() => { dialog.current?.showModal(); }, []);
+  // The rep page's alert: the move day is marked Full on the dispatch calendar (each time the estimate opens unsigned).
+  const fullDayDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (fullDay) fullDayDialog.current?.showModal(); }, [fullDay]);
   useEffect(() => () => { if (signedUrl) URL.revokeObjectURL(signedUrl); }, [signedUrl]);
   async function resign() {
     setClearing(true); setLoadError('');
@@ -103,5 +108,16 @@ export default function EstimateViewer({ base, headers, customerName, version, u
       {url ? <PdfPages url={signedUrl || url} title={signed ? 'Signed estimate PDF' : 'Estimate PDF'} /> : !error && <p role="status">Preparing your latest estimate...</p>}
       {signing && <aside ref={signForm}><Signing base={base} headers={headers} customerName={customerName} disabled={false} version={version} hideHistory onClose={() => setSigning(false)} onSigned={signature => { onSigned(signature); void showSigned(signature.id); }} /></aside>}
     </div>
+    {fullDay && <dialog ref={fullDayDialog} className="day-full-notice" aria-labelledby="day-full-title" aria-describedby="day-full-message"
+      onCancel={e => e.stopPropagation()}>
+      <div className="day-full-notice-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3" y="4" width="18" height="17" rx="2" /><path d="M16 2v4M8 2v4M3 10h18M10 14l4 4M14 14l-4 4" />
+        </svg>
+      </div>
+      <h3 id="day-full-title">This day is full</h3>
+      <p id="day-full-message">{fullDay.day} is marked full on the {fullDay.company} dispatch calendar.</p>
+      <footer><button className="cm-primary" autoFocus onClick={() => fullDayDialog.current?.close()}>OK</button></footer>
+    </dialog>}
   </dialog>;
 }
