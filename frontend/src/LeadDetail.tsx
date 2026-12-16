@@ -11,6 +11,7 @@ import StopTypesEditor from "./StopTypesEditor";
 import LiveSwitchPanel from "./LiveSwitchPanel";
 import JobDatePicker from "./JobDatePicker";
 import ChatMessages from "./ChatMessages";
+import type { LeadFile } from "./EmailComposer";
 import TasksPanel from "./TasksPanel";
 import LeadLogsPanel from "./LeadLogsPanel";
 import { API_BASE } from "./apiConfig";
@@ -1860,6 +1861,24 @@ export default function LeadDetail() {
       panelSelector: ".lead-files-panel",
     },
   ];
+  // The lead's files an email can attach, as its Files show them: each job's documents, files and signing history,
+  // then the lead's own files. A link to a page (not a stored file) can't be attached.
+  const attachable = (file: LeadAttachment) => !file.is_external_link || Boolean(file.external_source?.endsWith("_s3")) || file.external_source === "smartmoving";
+  const emailLeadFiles: LeadFile[] = [
+    ...leadJobs.flatMap((job) => [
+      ...(groupedAttachments[job.id] || []).filter(attachable).map((file) => ({
+        ref: file.document ? `document:${job.id}:${file.id}` : `attachment:${file.id}`,
+        name: file.history ? `${file.file_name} (earlier signing)` : file.file_name,
+        group: `Job ${job.job_order} Files`,
+      })),
+      ...(signedPdfs[job.id] || []).map((pdf) => ({
+        ref: `signed:${pdf.id}`,
+        name: `Signed ${pdf.title}${pdf.spot ? ` (signature ${pdf.spot})` : ""} - ${pdf.signer_name}, ${new Date(pdf.signed_at).toLocaleDateString()}`,
+        group: `Job ${job.job_order} Files`,
+      })),
+    ]),
+    ...(groupedAttachments.__general__ || []).filter(attachable).map((file) => ({ ref: `attachment:${file.id}`, name: file.file_name, group: "Lead Files" })),
+  ];
   const conversationPanel = (
     user?.role === "admin" || chatUserId || instagramUserId || lead.phone_number ? (
       <ChatMessages
@@ -1877,6 +1896,9 @@ export default function LeadDetail() {
         companyName={lead.company_name ? String(lead.company_name) : ""}
         emailCount={Number(lead.email_count) || 0}
         leadEmail={lead.email ? String(lead.email) : ""}
+        leadFiles={emailLeadFiles}
+        leadFilesLoading={groupedAttachmentsLoading}
+        onLoadLeadFiles={() => void loadAllJobAttachments()}
         messengerChatEnabled={lead.messenger_chat_enabled !== false}
       />
     ) : (

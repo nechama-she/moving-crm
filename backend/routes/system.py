@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, desc
 from sqlalchemy.orm import Session
@@ -472,13 +474,65 @@ class LeadEmail(BaseModel):
     html: str = Field(min_length=1, max_length=500_000)
     # The lead's email answered: the new one goes in its thread.
     reply_to: str | None = Field(default=None, max_length=36)
+    # Files of the lead attached: "attachment:<id>" (its files), "document:<job id>:<id>" (a job's customer page
+    # documents) or "signed:<id>" (the signed PDF archive), as the lead's Files show them.
+    lead_files: list[str] = Field(default=[], max_length=50)
+    # Files uploaded from the computer.
+    files: list[UploadFile] = Field(default=[], max_length=50)
+
+
+# Gmail sends at most 25 MB of attachments.
+ATTACHMENTS_LIMIT = 25 * 1024 * 1024
+
+
+def _lead_file(ref, lead, user, db):
+    """(file name, bytes, content type) of one of the lead's files, as its Files show it (lead_files above)."""
+    from job_documents import job_document, job_document_items
+    from models import LeadAttachment, LeadJob, SignedPdfArchive
+    kind, _, key = ref.partition(":")
+    office = user.role not in ("dispatch", "foreman")
+    if kind == "attachment":
+        row = db.query(LeadAttachment).filter_by(id=key, lead_id=lead.id).first()
+        if row is not None:
+            from routes.leads import _clean_optional_text, _stored_attachment_bytes, download_opportunity_document
+            content = _stored_attachment_bytes(row)
+            smartmoving_id = _clean_optional_text(lead.smartmoving_id)
+            if content is None and (row.external_source or "").strip().lower() == "smartmoving" and smartmoving_id:
+                fetched = download_opportunity_document(smartmoving_id, document_id=(row.source_external_id or "").strip(),
+                                                        document_url=(row.external_url or "").strip())
+                content = fetched.get("content") if fetched.get("ok") else None
+            if content is None:
+                raise HTTPException(400, f"{row.file_name} is a link, not a stored file, so it can't be attached.")
+            return row.file_name, content, row.content_type
+    if kind == "document":
+        job_id, _, document_id = key.partition(":")
+        job = db.query(LeadJob).filter_by(id=job_id, lead_id=lead.id).first()
+        if job is not None:
+            names = {item["id"]: item["file_name"] for item in job_document_items(db, job, history=office)}
+            if document_id in names:
+                return names[document_id], job_document(db, job, document_id)[0], "application/pdf"
+    if kind == "signed" and office:
+        row = db.query(SignedPdfArchive).filter_by(id=key, lead_id=lead.id).first()
+        if row is not None:
+            import os
+            import boto3
+            from routes.signed_pdfs import KIND_TITLES
+            bucket = (os.getenv("ATTACHMENTS_BUCKET") or "").strip()
+            if not bucket:
+                raise HTTPException(500, "Attachment storage is not configured")
+            content = boto3.client("s3").get_object(Bucket=bucket, Key=row.s3_key)["Body"].read()
+            title = KIND_TITLES.get(row.kind, row.kind)
+            return f"Signed {title} - {row.signer_name}.pdf" if row.signer_name else f"Signed {title}.pdf", content, "application/pdf"
+    raise HTTPException(404, "A chosen file was not found on this lead.")
 
 
 @router.post("/leads/{lead_id}/emails")
-def send_lead_email(lead_id: str, body: LeadEmail, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def send_lead_email(lead_id: str, body: Annotated[LeadEmail, Form()], user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
     """An email to the lead from its Email tab, from the company's address: through its Gmail when it uses Gmail (in its
     Sent folder; the customer's replies come back to the lead), else by SES. Saved on the lead, and returned as the tab
-    shows it. Only to one of the lead's email addresses."""
+    shows it. Only to one of the lead's email addresses. Attachments: files uploaded and the lead's files chosen (Gmail
+    only)."""
     import gmail_mail
     from customer_email_auth import send_company_email
     from models import Email, EmailLead, LeadContact, contact_key
@@ -500,10 +554,16 @@ def send_lead_email(lead_id: str, body: LeadEmail, user: User = Depends(get_curr
     if company is None or not (company.sender_email or "").strip():
         raise HTTPException(400, "This lead's company has no sender email set up, so the email can't be sent.")
     subject, text = body.subject.strip(), _html_to_text(body.html)
+    attachments = [(upload.filename or "attachment", upload.file.read(), upload.content_type or "") for upload in body.files]
+    attachments += [_lead_file(ref, lead, user, db) for ref in dict.fromkeys(body.lead_files)]
+    if sum(len(content) for _, content, _ in attachments) > ATTACHMENTS_LIMIT:
+        raise HTTPException(400, "The attachments are over 25 MB in total. Remove some and send again.")
     if gmail_mail.uses_gmail(company):
         # A reply goes in a Gmail thread; an email the CRM sent by SES before has none.
         thread = answered if answered is not None and not answered.gmail_message_id.startswith(SES_EMAIL) else None
-        email = gmail_mail.send(company, to, subject, text, body.html, lead=lead, reply_to=thread)
+        email = gmail_mail.send(company, to, subject, text, body.html, lead=lead, reply_to=thread, attachments=attachments)
+    elif attachments:
+        raise HTTPException(400, "Attachments are sent through the company's Gmail: connect Gmail in the company's settings.")
     else:
         message_id = SES_EMAIL + send_company_email(to, subject, text, company, body.html)
         email = gmail_mail.save_sent(company, lead, message_id, answered.thread_id if answered else message_id, to, subject, text)
