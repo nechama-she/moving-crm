@@ -1,5 +1,5 @@
 import ConnectChatModal from "./ConnectChatModal";
-import EmailComposer from "./EmailComposer";
+import EmailComposer, { type LeadFile } from "./EmailComposer";
 import ToggleSwitch from "./ToggleSwitch";
 import { useEffect, useState, useRef } from "react";
 import { API_BASE } from "./apiConfig";
@@ -48,6 +48,10 @@ interface Props {
   emailCount?: number;
   // The lead's email address: a new email from the Email tab goes to it.
   leadEmail?: string;
+  // The lead's files an email can attach (its Files), read by onLoadLeadFiles when the email asks for them.
+  leadFiles?: LeadFile[];
+  leadFilesLoading?: boolean;
+  onLoadLeadFiles?: () => void;
   // The lead's chat switch (off: meta-webhook does not call the chat for its Messenger and Instagram messages).
   messengerChatEnabled?: boolean;
 }
@@ -62,7 +66,7 @@ const TABS = [
   { key: "customer_page_bot", label: "Customer page bot" },
 ] as const;
 
-export default function ChatMessages({ leadId, userId, instagramUserId = "", userName, phoneNumber, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0, leadEmail = "", messengerChatEnabled = true }: Props) {
+export default function ChatMessages({ leadId, userId, instagramUserId = "", userName, phoneNumber, aircallNumberId, repAircallNumberId, companyPhone, repPhone, companyName, emailCount = 0, leadEmail = "", leadFiles = [], leadFilesLoading = false, onLoadLeadFiles = () => {}, messengerChatEnabled = true }: Props) {
   const { token, user } = useAuth();
   const [chatEnabled, setChatEnabled] = useState(messengerChatEnabled);
   const [chatSwitchSaving, setChatSwitchSaving] = useState(false);
@@ -444,6 +448,7 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
   return (
     <div>
       {composer && <EmailComposer leadId={leadId} token={token} to={composer.to} subject={composer.subject} replyTo={composer.replyTo}
+        leadFiles={leadFiles} leadFilesLoading={leadFilesLoading} onLoadLeadFiles={onLoadLeadFiles}
         onClose={() => setComposer(null)} onSent={(email) => { setMessages((previous) => [...previous, email]); setComposer(null); }} />}
       {connectChannel && <ConnectChatModal leadId={leadId} channel={connectChannel} token={token} onClose={() => setConnectChannel(null)} onConnected={(client, history, company) => {
         // The chat's id replaces the lead's id for the channel: the replaced chat's messages leave the lead's chat.

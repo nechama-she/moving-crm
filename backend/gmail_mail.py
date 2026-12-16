@@ -83,9 +83,10 @@ def _token(company):
     return response.json()["access_token"]
 
 
-def send(company, to, subject, text, html_body=None, lead=None, reply_to=None):
+def send(company, to, subject, text, html_body=None, lead=None, reply_to=None, attachments=()):
     """Sends from the company's Gmail (it lands in its Sent folder). reply_to: an email of its Gmail, answered in its
-    thread. With lead, the email is saved on that lead, its thread the lead's only, and returned (not committed)."""
+    thread. attachments: (file name, bytes, content type) each. With lead, the email is saved on that lead, its thread
+    the lead's only, and returned (not committed)."""
     sender = company.sender_email.strip()
     message = EmailMessage()
     message["From"] = formataddr(((company.name or "").strip() or "Your moving team", sender))
@@ -104,6 +105,11 @@ def send(company, to, subject, text, html_body=None, lead=None, reply_to=None):
     message.set_content(text)
     if html_body:
         message.add_alternative(html_body, subtype="html")
+    for file_name, content, content_type in attachments:
+        maintype, _, subtype = (content_type or "").partition("/")
+        if not maintype or not subtype:
+            maintype, subtype = "application", "octet-stream"
+        message.add_attachment(content, maintype=maintype, subtype=subtype, filename=file_name)
     request["raw"] = base64.urlsafe_b64encode(message.as_bytes()).decode()
     response = httpx.post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
                           headers={"Authorization": "Bearer " + _token(company)}, json=request, timeout=30)
