@@ -4,7 +4,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from auth import get_current_user
+from auth import require_admin
 from database import get_db
 from models import Company, Lead, OutreachEvent, User, UserCompany
 
@@ -29,7 +29,7 @@ def _parse_iso_datetime(value: str) -> datetime:
 
 @router.get("/outreach-filters")
 def get_outreach_filters(
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     company_ids = _get_user_company_ids(user, db)
@@ -67,7 +67,7 @@ def get_outreach_events(
     start_at: str = Query(default=""),
     end_at: str = Query(default=""),
     sort_dir: str = Query(default="desc"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     company_ids = _get_user_company_ids(user, db)
