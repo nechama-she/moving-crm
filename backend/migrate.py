@@ -87,11 +87,6 @@ def migrate() -> None:
         add_column(connection, 'bill_of_lading_forms', 'used_in', "VARCHAR(30) NOT NULL DEFAULT 'bill_of_lading'")
         add_column(connection, 'bill_of_lading_forms', 'move_type', "VARCHAR(30) NOT NULL DEFAULT 'Long Distance'")
         add_column(connection, 'bill_of_lading_forms', 'enabled', "BOOLEAN NOT NULL DEFAULT FALSE")
-    # Booking on a Full dispatch calendar day, approved for a job: the day, by whom, when. Remove after a deploy ran it.
-    with engine.begin() as connection:
-        add_column(connection, 'lead_jobs', 'full_day_approved_date', "DATE")
-        add_column(connection, 'lead_jobs', 'full_day_approved_by', "VARCHAR(36) REFERENCES users(id)")
-        add_column(connection, 'lead_jobs', 'full_day_approved_at', "TIMESTAMP")
 
 
 # Per lead, its Messenger and Instagram chats connected in the CRM (communication_associations).
