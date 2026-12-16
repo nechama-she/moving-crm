@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
+import ResetPasswordButton from "./ResetPasswordButton";
 
 type AppUser = {
   id: string;
@@ -351,6 +352,7 @@ export default function AdminUsersPage() {
                 onUpdateSmartmovingId={updateSmartmovingRepId}
                 onAssign={assignCompany}
                 onUnassign={unassignCompany}
+                onPasswordReset={() => setUsers((list) => list.map((row) => row.id === admin.id ? { ...row, must_change_password: true } : row))}
               />
             ))}
           </tbody>
@@ -411,12 +413,15 @@ function AdminRow({
   onAssign,
   onUnassign,
   onUpdateSmartmovingId,
+  onPasswordReset,
 }: {
   adminUser: AppUser;
   companies: Company[];
   onAssign: (userId: string, companyId: string) => Promise<void>;
   onUnassign: (userId: string, companyId: string) => Promise<void>;
   onUpdateSmartmovingId: (userId: string, smartmovingRepId: string) => Promise<void>;
+  // A new temporary password was set: they must choose their own at their next login.
+  onPasswordReset: () => void;
 }) {
   const [selectedCompanyId, setSelectedCompanyId] = useState("");
   const [showCompanyManager, setShowCompanyManager] = useState(false);
@@ -505,7 +510,8 @@ function AdminRow({
           </button>
         </div> : <span style={{ color: "#706e6b", fontSize: 12 }}>Use Manage access</span>}
       </td>
-      <td data-label="Password Reset Pending" style={td}>{adminUser.must_change_password ? "Yes" : "No"}</td>
+      <td data-label="Password Reset Pending" style={td}>{adminUser.must_change_password ? "Yes" : "No"}
+        <ResetPasswordButton userId={adminUser.id} userName={adminUser.name} onReset={onPasswordReset} /></td>
     </tr>
   );
 }

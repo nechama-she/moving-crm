@@ -529,6 +529,29 @@ def update_user(
     return user.to_dict()
 
 
+class PasswordReset(BaseModel):
+    password: str = Field(max_length=200)
+
+
+@router.put("/{user_id}/password")
+def reset_user_password(
+    user_id: str,
+    body: PasswordReset,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """An admin sets a new temporary password for any user who doesn't know theirs: they choose their own at their next
+    login, as after being created."""
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    validate_password_strength(body.password)
+    user.password_hash = hash_password(body.password)
+    user.must_change_password = True
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/{user_id}/companies")
 def assign_company(
     user_id: str,
