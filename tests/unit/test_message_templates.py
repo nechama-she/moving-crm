@@ -119,6 +119,29 @@ def test_a_template_for_one_company_only(setup):
     assert [row['id'] for row in templates.list_templates('movers95', admin, db)['templates']] == [everyone['id']]
 
 
+def test_the_company_logo_shows_in_an_email_and_is_left_out_of_a_text(setup):
+    from models import Company
+    templates, db, admin = setup
+    logo = 'data:image/png;base64,iVBORw0KGgo='
+    db.get(Company, 'movers95').logo = logo
+    db.commit()
+    templates.create_template(templates.TemplateInput(name='Text', body='Hi @FirstName @CompanyLogo'), admin, db)
+    templates.create_template(templates.TemplateInput(channel='email', name='Email', subject='Hi @CompanyLogo',
+                                                      body='<p>@CompanyLogo</p><p>Hi @FirstName</p>'), admin, db)
+    email = templates.lead_templates('a', admin, db, channel='email')['items'][0]
+    assert email['text'] == (f'<p><img src="{logo}" alt="Movers 95" style="max-height:64px;max-width:200px;height:auto;width:auto">'
+                             '</p><p>Hi Gabrielle</p>')
+    # Not in a subject or a text: those are plain text.
+    assert email['subject'] == 'Hi '
+    assert templates.lead_templates('a', admin, db)['items'][0]['text'] == 'Hi Gabrielle '
+    # Offered in the @ list for emails only; a company with no logo: nothing.
+    assert 'CompanyLogo' in [row['token'] for row in templates.list_templates('', admin, db, channel='email')['placeholders']]
+    assert 'CompanyLogo' not in [row['token'] for row in templates.list_templates('', admin, db)['placeholders']]
+    db.get(Company, 'movers95').logo = None
+    db.commit()
+    assert templates.lead_templates('a', admin, db, channel='email')['items'][0]['text'] == '<p></p><p>Hi Gabrielle</p>'
+
+
 def test_deleting_a_template_removes_company_texts(setup):
     from models import MessageTemplateOverride
     templates, db, admin = setup
@@ -181,7 +204,8 @@ def test_a_new_column_is_offered_by_itself_and_internal_ones_never():
     from template_fields import fields
     offered = {token for token, _, _ in fields()}
     assert {'CompanyWebsite', 'CompanyOfficeAddress', 'MoveSize', 'CrewSize'} <= offered
-    for internal in ('CompanyLogo', 'CompanyColor', 'RepPasswordHash', 'RepRole', 'Notes', 'ForemanNotes', 'Source', 'CompanyAircallName'):
+    # (The logo is offered as an image for emails, built in: not its saved column.)
+    for internal in ('CompanyColor', 'RepPasswordHash', 'RepRole', 'Notes', 'ForemanNotes', 'Source', 'CompanyAircallName'):
         assert internal not in offered
     # A column added later: offered with no code change; a secret one is not.
     table = Company.__table__
@@ -204,7 +228,9 @@ def test_the_at_list_offers_only_fields_turned_on(setup):
     templates, db, admin = setup
     offered = lambda: [item['token'] for item in templates.list_templates('', admin, db)['placeholders']]
     # With nothing saved: the built-in fields are on, the columns (like one added later) are off.
-    assert set(offered()) == {token for token, *_ in BUILT_IN} and 'CompanyWebsite' not in offered()
+    from template_fields import HTML_FIELDS
+    # (A text's list: the built-in fields but the logo, which is for emails.)
+    assert set(offered()) == {token for token, *_ in BUILT_IN} - HTML_FIELDS and 'CompanyWebsite' not in offered()
     templates.set_field('CompanyWebsite', templates.FieldInput(enabled=True), admin, db)
     assert 'CompanyWebsite' in offered()
     listed = {item['token']: item['enabled'] for item in templates.list_fields(admin, db)['fields']}

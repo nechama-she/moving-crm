@@ -177,3 +177,22 @@ def test_a_refused_email_shows_the_mail_services_own_error_whole(lead_db, monkey
     with pytest.raises(HTTPException) as refused:
         gmail_mail.send(db.get(Company, 'c1'), 'josie@example.com', 'Code', '123456')
     assert refused.value.detail == 'Could not send email. Please retry.'
+
+
+def test_an_image_written_into_the_email_goes_inline_for_gmail(monkeypatch):
+    import base64
+    import email
+    import gmail_mail
+    sent = gmail(monkeypatch)
+    png = base64.b64encode(b'logo-bytes').decode()
+    company = SimpleNamespace(name='Gorilla', sender_email='sales@gorilla.com')
+    html = f'<p><img src="data:image/png;base64,{png}" alt="Gorilla"></p><p>Hi</p><img src=\'data:image/png;base64,{png}\'>'
+    gmail_mail.send(company, 'josie@example.com', 'Your estimate', 'Hi', html)
+    message = email.message_from_bytes(base64.urlsafe_b64decode(sent[0]['raw']))
+    [html_part] = [part for part in message.walk() if part.get_content_type() == 'text/html']
+    [image] = [part for part in message.walk() if part.get_content_maintype() == 'image']
+    cid = image['Content-ID'].strip('<>')
+    body = html_part.get_payload(decode=True).decode()
+    # Both copies point to the one inline image; no data: image is left.
+    assert body.count(f'cid:{cid}') == 2 and 'data:image' not in body
+    assert image.get_payload(decode=True) == b'logo-bytes'
