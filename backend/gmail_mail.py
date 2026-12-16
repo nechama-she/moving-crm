@@ -10,10 +10,11 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from email.utils import formataddr, getaddresses, parseaddr
+from email.utils import formataddr, getaddresses, make_msgid, parseaddr
 from urllib.parse import urlencode
 
 import httpx
@@ -79,8 +80,18 @@ def _token(company):
     if response.status_code != 200:
         logger.error(json.dumps({"event": "gmail_token", "company": company.id, "status": response.status_code,
                                  "error": response.text[:500]}))
-        raise HTTPException(502, "Gmail is disconnected: click Connect Gmail in the company's settings again.")
+        raise SendError("Gmail is disconnected: click Connect Gmail in the company's settings again.",
+                        f"Google error {response.status_code}: {response.text}")
     return response.json()["access_token"]
+
+
+class SendError(HTTPException):
+    """The email was not sent: the short message for everyone, and the mail service's own error (original) for the CRM
+    pages that show it whole."""
+
+    def __init__(self, detail, original):
+        super().__init__(502, detail)
+        self.original = original
 
 
 def send(company, to, subject, text, html_body=None, lead=None, reply_to=None, attachments=()):
@@ -104,7 +115,13 @@ def send(company, to, subject, text, html_body=None, lead=None, reply_to=None, a
                 message["In-Reply-To"] = message["References"] = answered
     message.set_content(text)
     if html_body:
+        html_body, images = _inline_images(html_body)
         message.add_alternative(html_body, subtype="html")
+        # An image written into the HTML (data:, such as the company logo) goes with the email as an inline part:
+        # Gmail does not show data: images.
+        html_part = message.get_payload()[1]
+        for cid, (maintype, subtype, content) in images.items():
+            html_part.add_related(content, maintype=maintype, subtype=subtype, cid=f"<{cid}>")
     for file_name, content, content_type in attachments:
         maintype, _, subtype = (content_type or "").partition("/")
         if not maintype or not subtype:
@@ -116,11 +133,33 @@ def send(company, to, subject, text, html_body=None, lead=None, reply_to=None, a
     if response.status_code != 200:
         logger.error(json.dumps({"event": "gmail_send", "sender": sender, "status": response.status_code,
                                  "error": response.text[:500]}))
-        raise HTTPException(502, "Could not send email. Please retry.")
+        raise SendError("Could not send email. Please retry.", f"Gmail error {response.status_code}: {response.text}")
     if lead is not None:
         data = response.json()
         return save_sent(company, lead, data["id"], data["threadId"], to, subject, text)
     return None
+
+
+_DATA_IMAGE = re.compile(r"""src=(["'])data:image/(png|jpe?g|gif|webp);base64,([A-Za-z0-9+/=\s]+)\1""", re.IGNORECASE)
+
+
+def _inline_images(html_body):
+    """The HTML with each data: image pointing to an inline part (cid:), and those parts: {cid: (type, subtype, bytes)}.
+    The same image twice is one part."""
+    images, by_data = {}, {}
+
+    def swap(match):
+        quote, subtype, data = match.group(1), match.group(2).lower(), re.sub(r"\s", "", match.group(3))
+        try:
+            content = base64.b64decode(data, validate=True)
+        except ValueError:
+            return match.group(0)
+        cid = by_data.get(data)
+        if cid is None:
+            cid = by_data[data] = make_msgid(domain="crm").strip("<>")
+            images[cid] = ("image", "jpeg" if subtype == "jpg" else subtype, content)
+        return f"src={quote}cid:{cid}{quote}"
+    return _DATA_IMAGE.sub(swap, html_body), images
 
 
 def save_sent(company, lead, message_id, thread_id, to, subject, text):

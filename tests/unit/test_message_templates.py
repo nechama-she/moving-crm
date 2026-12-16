@@ -56,6 +56,92 @@ def test_default_text_filled_in_and_a_companys_own_text(setup):
     assert templates.lead_templates('a', admin, db)['items'][0]['text'].startswith('Hi Gabrielle')
 
 
+def test_email_templates_have_a_subject_and_html_and_stay_apart_from_texts(setup):
+    from pydantic import ValidationError
+    templates, db, admin = setup
+    text = templates.create_template(templates.TemplateInput(name='Text', body='Hi @FirstName'), admin, db)
+    email = templates.create_template(templates.TemplateInput(
+        channel='email', name='Estimate', subject='Your move on @MoveDate',
+        body='<p>Hi <b>@FirstName</b>, write to office@movers95.com</p>'), admin, db)
+    # Each list holds its own kind.
+    assert [row['id'] for row in templates.lead_templates('a', admin, db)['items']] == [text['id']]
+    assert [row['id'] for row in templates.list_templates('', admin, db, channel='email')['templates']] == [email['id']]
+    filled = templates.lead_templates('a', admin, db, channel='email')['items']
+    assert filled == [{'id': email['id'], 'name': 'Estimate', 'subject': 'Your move on 12/23/2026',
+                       'text': '<p>Hi <b>Gabrielle</b>, write to office@movers95.com</p>'}]
+    # A detail is escaped in the HTML, never read as HTML.
+    from models import Lead
+    db.get(Lead, 'a').full_name = '<i>Gabrielle</i> Taylor'
+    db.commit()
+    assert '&lt;i&gt;Gabrielle&lt;/i&gt;' in templates.lead_templates('a', admin, db, channel='email')['items'][0]['text']
+    # A company's own subject and body; a blank subject keeps the default subject.
+    templates.save_company_text(email['id'], 'movers95', templates.OverrideInput(subject='Movers 95: @FirstName', body='<p>Own</p>'), admin, db)
+    # (The subject is plain text: not escaped.)
+    assert templates.lead_templates('a', admin, db, channel='email')['items'][0]['subject'] == 'Movers 95: <i>Gabrielle</i>'
+    templates.save_company_text(email['id'], 'movers95', templates.OverrideInput(body='<p>Own</p>'), admin, db)
+    assert templates.lead_templates('a', admin, db, channel='email')['items'][0]['subject'].startswith('Your move on')
+    # An email template needs a subject; a template stays a text or an email.
+    with pytest.raises(ValidationError):
+        templates.TemplateInput(channel='email', name='No subject', body='<p>x</p>')
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        templates.update_template(text['id'], templates.TemplateInput(channel='email', name='Text', subject='s', body='x'), admin, db)
+    assert refused.value.status_code == 400
+
+
+def test_a_template_for_one_company_only(setup):
+    from fastapi import HTTPException
+    templates, db, admin = setup
+    everyone = templates.create_template(templates.TemplateInput(name='Everyone', body='Hi @FirstName'), admin, db)
+    own = templates.create_template(templates.TemplateInput(company_id='movers95', name='Movers 95 only', body='Hi from @CompanyName'), admin, db)
+    own_email = templates.create_template(templates.TemplateInput(
+        channel='email', company_id='movers95', name='Own email', subject='Hi @FirstName', body='<p>Movers 95</p>'), admin, db)
+    assert own['company_id'] == 'movers95' and everyone['company_id'] is None
+    # Listed for its company with the templates for every company; not in the default list nor another company's.
+    assert [row['id'] for row in templates.list_templates('movers95', admin, db)['templates']] == [everyone['id'], own['id']]
+    assert [row['id'] for row in templates.list_templates('', admin, db)['templates']] == [everyone['id']]
+    assert [row['id'] for row in templates.list_templates('gorilla', admin, db)['templates']] == [everyone['id']]
+    assert [row['id'] for row in templates.list_templates('movers95', admin, db, channel='email')['templates']] == [own_email['id']]
+    # The company's leads get it, filled in; another company's leads do not.
+    assert [row['text'] for row in templates.lead_templates('a', admin, db)['items']] == ['Hi Gabrielle', 'Hi from Movers 95']
+    assert [row['id'] for row in templates.lead_templates('b', admin, db)['items']] == [everyone['id']]
+    assert templates.lead_templates('a', admin, db, channel='email')['items'][0]['subject'] == 'Hi Gabrielle'
+    # Edited as itself, keeping its company; it has no company version of its own.
+    edited = templates.update_template(own['id'], templates.TemplateInput(name='Renamed', body='New text'), admin, db)
+    assert (edited['name'], edited['body'], edited['company_id']) == ('Renamed', 'New text', 'movers95')
+    with pytest.raises(HTTPException) as refused:
+        templates.save_company_text(own['id'], 'movers95', templates.OverrideInput(body='x'), admin, db)
+    assert refused.value.status_code == 400
+    with pytest.raises(HTTPException) as missing:
+        templates.create_template(templates.TemplateInput(company_id='nope', name='X', body='x'), admin, db)
+    assert missing.value.status_code == 404
+    templates.delete_template(own['id'], admin, db)
+    assert [row['id'] for row in templates.list_templates('movers95', admin, db)['templates']] == [everyone['id']]
+
+
+def test_the_company_logo_shows_in_an_email_and_is_left_out_of_a_text(setup):
+    from models import Company
+    templates, db, admin = setup
+    logo = 'data:image/png;base64,iVBORw0KGgo='
+    db.get(Company, 'movers95').logo = logo
+    db.commit()
+    templates.create_template(templates.TemplateInput(name='Text', body='Hi @FirstName @CompanyLogo'), admin, db)
+    templates.create_template(templates.TemplateInput(channel='email', name='Email', subject='Hi @CompanyLogo',
+                                                      body='<p>@CompanyLogo</p><p>Hi @FirstName</p>'), admin, db)
+    email = templates.lead_templates('a', admin, db, channel='email')['items'][0]
+    assert email['text'] == (f'<p><img src="{logo}" alt="Movers 95" style="max-height:64px;max-width:200px;height:auto;width:auto">'
+                             '</p><p>Hi Gabrielle</p>')
+    # Not in a subject or a text: those are plain text.
+    assert email['subject'] == 'Hi '
+    assert templates.lead_templates('a', admin, db)['items'][0]['text'] == 'Hi Gabrielle '
+    # Offered in the @ list for emails only; a company with no logo: nothing.
+    assert 'CompanyLogo' in [row['token'] for row in templates.list_templates('', admin, db, channel='email')['placeholders']]
+    assert 'CompanyLogo' not in [row['token'] for row in templates.list_templates('', admin, db)['placeholders']]
+    db.get(Company, 'movers95').logo = None
+    db.commit()
+    assert templates.lead_templates('a', admin, db, channel='email')['items'][0]['text'] == '<p></p><p>Hi Gabrielle</p>'
+
+
 def test_deleting_a_template_removes_company_texts(setup):
     from models import MessageTemplateOverride
     templates, db, admin = setup
@@ -118,7 +204,8 @@ def test_a_new_column_is_offered_by_itself_and_internal_ones_never():
     from template_fields import fields
     offered = {token for token, _, _ in fields()}
     assert {'CompanyWebsite', 'CompanyOfficeAddress', 'MoveSize', 'CrewSize'} <= offered
-    for internal in ('CompanyLogo', 'CompanyColor', 'RepPasswordHash', 'RepRole', 'Notes', 'ForemanNotes', 'Source', 'CompanyAircallName'):
+    # (The logo is offered as an image for emails, built in: not its saved column.)
+    for internal in ('CompanyColor', 'RepPasswordHash', 'RepRole', 'Notes', 'ForemanNotes', 'Source', 'CompanyAircallName'):
         assert internal not in offered
     # A column added later: offered with no code change; a secret one is not.
     table = Company.__table__
@@ -141,7 +228,9 @@ def test_the_at_list_offers_only_fields_turned_on(setup):
     templates, db, admin = setup
     offered = lambda: [item['token'] for item in templates.list_templates('', admin, db)['placeholders']]
     # With nothing saved: the built-in fields are on, the columns (like one added later) are off.
-    assert set(offered()) == {token for token, *_ in BUILT_IN} and 'CompanyWebsite' not in offered()
+    from template_fields import HTML_FIELDS
+    # (A text's list: the built-in fields but the logo, which is for emails.)
+    assert set(offered()) == {token for token, *_ in BUILT_IN} - HTML_FIELDS and 'CompanyWebsite' not in offered()
     templates.set_field('CompanyWebsite', templates.FieldInput(enabled=True), admin, db)
     assert 'CompanyWebsite' in offered()
     listed = {item['token']: item['enabled'] for item in templates.list_fields(admin, db)['fields']}

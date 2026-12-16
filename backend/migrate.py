@@ -87,6 +87,17 @@ def migrate() -> None:
         add_column(connection, 'bill_of_lading_forms', 'used_in', "VARCHAR(30) NOT NULL DEFAULT 'bill_of_lading'")
         add_column(connection, 'bill_of_lading_forms', 'move_type', "VARCHAR(30) NOT NULL DEFAULT 'Long Distance'")
         add_column(connection, 'bill_of_lading_forms', 'enabled', "BOOLEAN NOT NULL DEFAULT FALSE")
+    # Email templates beside the text ones: each template's channel (every existing one is a text) and subject, and the
+    # company's own subject. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'message_templates', 'channel', "VARCHAR(10) NOT NULL DEFAULT 'sms'")
+        add_column(connection, 'message_templates', 'subject', "VARCHAR(998) NOT NULL DEFAULT ''")
+        add_column(connection, 'message_template_overrides', 'subject', "VARCHAR(998) NOT NULL DEFAULT ''")
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_message_templates_channel ON message_templates (channel)"))
+    # A template for one company only (blank: every company, as every existing one). Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'message_templates', 'company_id', "VARCHAR(36) REFERENCES companies(id) ON DELETE CASCADE")
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_message_templates_company_id ON message_templates (company_id)"))
 
 
 # Per lead, its Messenger and Instagram chats connected in the CRM (communication_associations).

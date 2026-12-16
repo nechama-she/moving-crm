@@ -30,6 +30,10 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
   const [picked, setPicked] = useState<string[]>([]);
   const [attachMenu, setAttachMenu] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Email templates (Settings, Message templates), filled in with this lead's details: loaded each time the list opens.
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [templates, setTemplates] = useState<{ id: string; name: string; subject: string; text: string }[] | null>(null);
+  const [templatesError, setTemplatesError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   const pickedFiles = leadFiles.filter(file => picked.includes(file.ref));
@@ -41,6 +45,27 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
     if (total > ATTACHMENTS_LIMIT) { setError(`The attachments are over 25 MB in total (${MB(total)}). Choose smaller files.`); return; }
     setError("");
     setUploads(previous => [...previous, ...added]);
+  }
+  async function toggleTemplates() {
+    setAttachMenu(false);
+    if (templatesOpen) { setTemplatesOpen(false); return; }
+    setTemplatesOpen(true);
+    setTemplates(null);
+    setTemplatesError("");
+    try {
+      const response = await fetch(`${API_BASE}/api/leads/${encodeURIComponent(leadId)}/message-templates?channel=email`, { headers: authHeaders(token) });
+      if (!response.ok) throw new Error(`Could not load the templates (error ${response.status}).`);
+      const data = await response.json();
+      setTemplates(Array.isArray(data.items) ? data.items : []);
+    } catch (reason) { setTemplatesError(reason instanceof Error ? reason.message : "Could not load the templates."); }
+  }
+  // A picked template fills the email (asking first when it already has text); a reply keeps its "Re:" subject, so it
+  // stays in its thread.
+  function pickTemplate(template: { subject: string; text: string }) {
+    if (!empty && html !== template.text && !window.confirm("Replace the email you are writing with this template?")) return;
+    setHtml(template.text);
+    if (!replyTo) setSubject(template.subject);
+    setTemplatesOpen(false);
   }
   function openLeadFiles() {
     setAttachMenu(false);
@@ -62,8 +87,12 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
       const response = await fetch(`${API_BASE}/api/leads/${encodeURIComponent(leadId)}/emails`, {
         method: "POST", headers: authHeaders(token), body: form,
       });
-      const body = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not send the email (error ${response.status}). Please try again.`);
+      const raw = await response.text();
+      let body: { detail?: unknown } | null = null;
+      try { body = JSON.parse(raw); } catch { body = null; }
+      // An error is shown whole: the CRM's message as it sent it, or else whatever answered (its status and text).
+      if (!response.ok) throw new Error(typeof body?.detail === "string" ? body.detail
+        : `Could not send the email (error ${response.status}${response.statusText ? ` ${response.statusText}` : ""}): ${body?.detail !== undefined ? JSON.stringify(body.detail) : raw || "no details were given"}`);
       onSent(body as SentEmail);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not send the email. Please try again."); }
     finally { setSending(false); }
@@ -102,7 +131,20 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
     {error && <p role="alert" className="crm-email-composer-error">{error}</p>}
     <footer>
       <div className="crm-email-composer-attach">
-        <button type="button" className="slds-button slds-button_neutral" aria-haspopup="menu" aria-expanded={attachMenu} disabled={sending} onClick={() => setAttachMenu(open => !open)}>
+        <button type="button" className="slds-button slds-button_neutral" aria-haspopup="listbox" aria-expanded={templatesOpen} disabled={sending} onClick={() => void toggleTemplates()}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></svg>
+          Templates
+        </button>
+        {templatesOpen && <div role="listbox" aria-label="Email templates" className="crm-email-composer-templates">
+          {templatesError ? <p className="crm-email-composer-error">{templatesError}</p>
+            : templates === null ? <p>Loading templates...</p>
+            : templates.length === 0 ? <p>No email templates yet. An admin can add them in Settings, Message templates.</p>
+            : templates.map(template => <button key={template.id} type="button" role="option" aria-selected={false} onClick={() => pickTemplate(template)}>
+                <strong>{template.name}</strong><span>{template.subject}</span>
+              </button>)}
+        </div>}
+        <span className="crm-email-composer-attach-button">
+        <button type="button" className="slds-button slds-button_neutral" aria-haspopup="menu" aria-expanded={attachMenu} disabled={sending} onClick={() => { setTemplatesOpen(false); setAttachMenu(open => !open); }}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" /></svg>
           Attach
         </button>
@@ -111,6 +153,7 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
           <button type="button" role="menuitem" onClick={openLeadFiles}>From lead files</button>
         </div>}
         <input ref={fileInput} type="file" multiple hidden onChange={event => { addUploads(event.target.files); event.target.value = ""; }} />
+        </span>
       </div>
       <button type="button" className="slds-button slds-button_brand" disabled={sending || !subject.trim() || empty} onClick={() => void send()}>{sending ? "Sending..." : "Send"}</button>
     </footer>

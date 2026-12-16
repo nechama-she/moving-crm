@@ -39,7 +39,9 @@ def lead_db(monkeypatch):
     db.flush()
     db.add_all([EmailLead(email_id='in1', lead_id='l1'), EmailLead(email_id='other1', lead_id='l2')])
     db.commit()
-    monkeypatch.setattr('routes.leads._get_visible_lead_or_404', lambda lead_id, user, db: db.get(Lead, lead_id))
+    # The leads module in use (another test may load a second copy of it).
+    import routes.leads  # noqa: F401
+    monkeypatch.setattr(sys.modules['routes.leads'], '_get_visible_lead_or_404', lambda lead_id, user, db: db.get(Lead, lead_id))
     yield db, system
     db.close()
     engine.dispose()
@@ -156,3 +158,41 @@ def test_uploaded_files_and_the_leads_files_go_out_attached(lead_db, monkeypatch
     refused = client.post('/api/leads/l1/emails', data={**form, 'lead_files': []}, files=[('files', ('big.bin', b'123456', 'application/octet-stream'))])
     assert refused.status_code == 400 and '25 MB' in refused.json()['detail']
     assert len(sent) == 1
+
+
+def test_a_refused_email_shows_the_mail_services_own_error_whole(lead_db, monkeypatch):
+    db, system = lead_db
+    import gmail_mail
+    from models import Company, Email
+    monkeypatch.setattr(gmail_mail, '_token', lambda company: 'token')
+    google = '{"error": {"code": 403, "message": "Request had insufficient authentication scopes.", "status": "PERMISSION_DENIED"}}'
+    monkeypatch.setattr(gmail_mail.httpx, 'post', lambda url, headers, json, timeout: SimpleNamespace(status_code=403, text=google))
+    user = SimpleNamespace(id='u1', role='sales_rep')
+    with pytest.raises(HTTPException) as refused:
+        system.send_lead_email('l1', system.LeadEmail(to='josie@example.com', subject='Hi', html='<p>Hi</p>'), user, db)
+    assert refused.value.status_code == 502
+    assert refused.value.detail == f'Could not send email. Please retry. Gmail error 403: {google}'
+    assert db.query(Email).filter_by(direction='out').count() == 0
+    # Elsewhere (a customer's code email) the short message alone.
+    with pytest.raises(HTTPException) as refused:
+        gmail_mail.send(db.get(Company, 'c1'), 'josie@example.com', 'Code', '123456')
+    assert refused.value.detail == 'Could not send email. Please retry.'
+
+
+def test_an_image_written_into_the_email_goes_inline_for_gmail(monkeypatch):
+    import base64
+    import email
+    import gmail_mail
+    sent = gmail(monkeypatch)
+    png = base64.b64encode(b'logo-bytes').decode()
+    company = SimpleNamespace(name='Gorilla', sender_email='sales@gorilla.com')
+    html = f'<p><img src="data:image/png;base64,{png}" alt="Gorilla"></p><p>Hi</p><img src=\'data:image/png;base64,{png}\'>'
+    gmail_mail.send(company, 'josie@example.com', 'Your estimate', 'Hi', html)
+    message = email.message_from_bytes(base64.urlsafe_b64decode(sent[0]['raw']))
+    [html_part] = [part for part in message.walk() if part.get_content_type() == 'text/html']
+    [image] = [part for part in message.walk() if part.get_content_maintype() == 'image']
+    cid = image['Content-ID'].strip('<>')
+    body = html_part.get_payload(decode=True).decode()
+    # Both copies point to the one inline image; no data: image is left.
+    assert body.count(f'cid:{cid}') == 2 and 'data:image' not in body
+    assert image.get_payload(decode=True) == b'logo-bytes'
