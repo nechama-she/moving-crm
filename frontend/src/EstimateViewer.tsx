@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import Signing, { type SignResult } from './Signing';
-import { useAuth } from './AuthContext';
+import { authHeaders, useAuth } from './AuthContext';
 import PdfPages from './PdfPages';
 
 // The Re-sign answer: the signature removed, and the estimate's status without it.
@@ -28,39 +28,52 @@ export default function EstimateViewer({ base, headers, customerName, version, u
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [signing, setSigning] = useState(false);
-  // Signed in to the CRM: before signing, a move day marked Full on the dispatch calendar stops a rep and asks admin
-  // and dispatch. The customer on their own signs as before.
-  const { user } = useAuth();
-  const [checkingDay, setCheckingDay] = useState(false);
-  // The notice shown over the estimate: the day is full (canBook: admin and dispatch may book it anyway), or the
-  // calendar could not be checked.
+  // Each time the estimate opens: a move day marked Full on the dispatch calendar that nobody approved booking on yet.
+  // The customer is told their moving team needs to approve it; a rep that it can't be booked; an admin, or the
+  // dispatcher the lead is assigned to (signed in to the CRM), is asked and can approve it. The server enforces the
+  // same on approving and signing.
+  const { user, token } = useAuth();
+  const canApproveDay = rep && !!token && (user?.role === 'admin' || user?.role === 'dispatch');
+  const [blockedDay, setBlockedDay] = useState(false);
+  const [approvingDay, setApprovingDay] = useState(false);
   const [dayNotice, setDayNotice] = useState<{ title: string; message: string; canBook: boolean } | null>(null);
   const dayNoticeDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { if (dayNotice) dayNoticeDialog.current?.showModal(); }, [dayNotice]);
-  async function startSigning() {
-    const role = user?.role || '';
-    if (!['sales_rep', 'admin', 'dispatch'].includes(role)) { setSigning(true); return; }
-    setCheckingDay(true);
-    try {
-      const response = await fetch(base + '/full-day', { headers, cache: 'no-store' });
-      const day = await response.json().catch(() => null) as { full?: boolean; day?: string; company?: string; detail?: string } | null;
-      if (!response.ok) {
-        setDayNotice({ title: "Couldn't check the dispatch calendar", message: day?.detail || 'Try again in a moment.', canBook: false });
-        return;
-      }
-      if (!day?.full) { setSigning(true); return; }
+  useEffect(() => {
+    if (alreadySigned) return;
+    let cancelled = false;
+    void (async () => {
+      const response = await fetch(base + '/full-day', { headers, cache: 'no-store' }).catch(() => null);
+      const day = response?.ok ? await response.json().catch(() => null) as { full?: boolean; approved?: boolean; day?: string; company?: string } | null : null;
+      if (cancelled || !day?.full || day.approved) return;
+      setBlockedDay(true);
       const calendar = day.company ? `the ${day.company} dispatch calendar` : 'the dispatch calendar';
-      setDayNotice(role === 'sales_rep'
-        ? { title: 'This day is full', message: `${day.day} is marked full on ${calendar}, so a job can't be booked on it. Ask dispatch, or choose another date.`, canBook: false }
-        : { title: 'This day is full', message: `${day.day} is marked full on ${calendar}. Are you sure you want to book on this day?`, canBook: true });
-    } finally {
-      setCheckingDay(false);
+      setDayNotice(!rep
+        ? { title: 'Your move date needs approval', message: `${day.day} needs to be approved by your moving team before you can sign. Please contact your rep.`, canBook: false }
+        : canApproveDay
+          ? { title: 'This day is full', message: `${day.day} is marked full on ${calendar}. Are you sure you want to book on this day?`, canBook: true }
+          : { title: 'This day is full', message: `${day.day} is marked full on ${calendar}, so a job can't be booked on it. Ask dispatch, or choose another date.`, canBook: false });
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  async function closeDayNotice(book: boolean) {
+    if (book) {
+      setApprovingDay(true);
+      try {
+        const response = await fetch(base + '/full-day-approval', { method: 'POST', headers: authHeaders(token), cache: 'no-store' });
+        const body = await response.json().catch(() => null) as { detail?: string } | null;
+        if (!response.ok) {
+          setDayNotice({ title: "Couldn't approve this day", message: body?.detail || 'Try again in a moment.', canBook: false });
+          return;
+        }
+        setBlockedDay(false);
+      } finally {
+        setApprovingDay(false);
+      }
     }
-  }
-  function closeDayNotice(book: boolean) {
     dayNoticeDialog.current?.close();
     setDayNotice(null);
-    if (book) setSigning(true);
   }
   // On a phone the form opens above the pages: brought into view when it opens.
   const signForm = useRef<HTMLElement>(null);
@@ -122,11 +135,11 @@ export default function EstimateViewer({ base, headers, customerName, version, u
   }, [signatureRemovedElsewhere]);
   return <dialog ref={dialog} className="pdf-viewer" aria-labelledby="estimate-viewer-title" onCancel={e => { e.preventDefault(); if (!signing && !clearing) onClose(); }}>
     <header className="pdf-viewer-header">
-      <div><h2 id="estimate-viewer-title">Your estimate</h2><p>{signed ? 'Your signature has been saved.' : !approved ? (rep ? 'Review this estimate, then approve it for signing.' : 'Your moving team is reviewing this estimate. You can sign it once they approve it.') : 'Review your estimate, then sign here.'}</p></div>
+      <div><h2 id="estimate-viewer-title">Your estimate</h2><p>{signed ? 'Your signature has been saved.' : blockedDay ? (rep ? 'The move day is full on the dispatch calendar.' : 'Your moving team needs to approve your move date before you can sign.') : !approved ? (rep ? 'Review this estimate, then approve it for signing.' : 'Your moving team is reviewing this estimate. You can sign it once they approve it.') : 'Review your estimate, then sign here.'}</p></div>
       <div className="pdf-viewer-actions">
         {url && version && signed && <button className="cm-secondary-btn" disabled={clearing} onClick={() => void resign()} title="Remove the saved signature and sign this estimate again">{clearing ? 'Removing signature...' : 'Re-sign'}</button>}
-        {url && version && !signed && !approved && rep && <button className="cm-primary" disabled={approving} onClick={() => void approve()}>{approving ? 'Approving...' : 'Approve for signing'}</button>}
-        {url && version && !signed && approved && <button className="cm-primary" disabled={checkingDay} onClick={() => void startSigning()}>Sign estimate</button>}
+        {url && version && !signed && !approved && rep && <button className="cm-primary" disabled={approving || blockedDay} title={blockedDay ? 'The move day is full on the dispatch calendar' : undefined} onClick={() => void approve()}>{approving ? 'Approving...' : 'Approve for signing'}</button>}
+        {url && version && !signed && approved && <button className="cm-primary" disabled={blockedDay} title={blockedDay ? 'Your moving team needs to approve the move date first' : undefined} onClick={() => setSigning(true)}>Sign estimate</button>}
         {(signedUrl || ((!signed || alreadySigned) && url)) && <a className="cm-secondary-btn" href={signedUrl || url} download={filename}>Download PDF</a>}
         <button className="cm-secondary-btn" disabled={signing || clearing} onClick={onClose} aria-label="Close estimate">Close</button>
       </div>
@@ -139,7 +152,7 @@ export default function EstimateViewer({ base, headers, customerName, version, u
       {signing && <aside ref={signForm}><Signing base={base} headers={headers} customerName={customerName} disabled={false} version={version} hideHistory onClose={() => setSigning(false)} onSigned={signature => { onSigned(signature); void showSigned(signature.id); }} /></aside>}
     </div>
     {dayNotice && <dialog ref={dayNoticeDialog} className="day-full-notice" aria-labelledby="day-full-title" aria-describedby="day-full-message"
-      onCancel={e => { e.preventDefault(); e.stopPropagation(); closeDayNotice(false); }}>
+      onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!approvingDay) void closeDayNotice(false); }}>
       <div className="day-full-notice-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <rect x="3" y="4" width="18" height="17" rx="2" /><path d="M16 2v4M8 2v4M3 10h18M10 14l4 4M14 14l-4 4" />
@@ -149,9 +162,9 @@ export default function EstimateViewer({ base, headers, customerName, version, u
       <p id="day-full-message">{dayNotice.message}</p>
       <footer>
         {dayNotice.canBook
-          ? <><button className="cm-secondary-btn" onClick={() => closeDayNotice(false)}>Cancel</button>
-            <button className="cm-primary" onClick={() => closeDayNotice(true)}>Book anyway</button></>
-          : <button className="cm-primary" autoFocus onClick={() => closeDayNotice(false)}>OK</button>}
+          ? <><button className="cm-secondary-btn" disabled={approvingDay} onClick={() => void closeDayNotice(false)}>Cancel</button>
+            <button className="cm-primary" disabled={approvingDay} onClick={() => void closeDayNotice(true)}>{approvingDay ? 'Approving...' : 'Book anyway'}</button></>
+          : <button className="cm-primary" autoFocus onClick={() => void closeDayNotice(false)}>OK</button>}
       </footer>
     </dialog>}
   </dialog>;

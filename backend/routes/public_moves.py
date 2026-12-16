@@ -1185,22 +1185,36 @@ def list_estimate_signatures(access: PublicMoveAccess = Depends(verified), db: S
     return {'items': signed_estimates(db, access.lead_id, access.job_id)}
 
 
-@router.get('/api/public-moves/{access_id}/full-day')
-def move_day_full(access: PublicMoveAccess = Depends(verified), db: Session = Depends(get_db)):
-    """The job's move day, when it is marked Full on the dispatch calendar of the company doing the job: Sign estimate
-    asks this first (a rep can't book it; admin and dispatch are asked)."""
+def full_move_day(job, db):
+    """The job's move day when it is marked Full on the dispatch calendar of the company doing the job (its
+    subcontractor, else its company), with that company; (None, None) otherwise."""
     from models import DispatchCalendarDay
     from routes.leads import _parse_booked_move_date
-    job = db.get(LeadJob, access.job_id)
     day = _parse_booked_move_date(job.move_date or '') if job else None
     company_id = job and (job.dispatch_company_id or job.company_id)
-    full = bool(day and company_id and db.query(DispatchCalendarDay.id).filter(
-        DispatchCalendarDay.company_id == company_id, DispatchCalendarDay.day_date == day,
-        DispatchCalendarDay.is_full.is_(True)).first())
-    if not full:
-        return {'full': False, 'day': '', 'company': ''}
-    company = db.get(Company, company_id)
-    return {'full': True, 'day': f'{day:%a, %b} {day.day}, {day.year}', 'company': company.name if company else ''}
+    if not (day and company_id and db.query(DispatchCalendarDay.id).filter(
+            DispatchCalendarDay.company_id == company_id, DispatchCalendarDay.day_date == day,
+            DispatchCalendarDay.is_full.is_(True)).first()):
+        return None, None
+    return day, db.get(Company, company_id)
+
+
+def _full_day_blocks(job, db):
+    """The Full move day nobody approved booking on yet, else None."""
+    day, _ = full_move_day(job, db)
+    return day if day and job.full_day_approved_date != day else None
+
+
+@router.get('/api/public-moves/{access_id}/full-day')
+def move_day_full(access: PublicMoveAccess = Depends(verified), db: Session = Depends(get_db)):
+    """The job's move day, when it is marked Full on the dispatch calendar of the company doing the job, and whether
+    booking on it was approved: the estimate checks this each time it opens."""
+    job = db.get(LeadJob, access.job_id)
+    day, company = full_move_day(job, db)
+    if not day:
+        return {'full': False, 'day': '', 'company': '', 'approved': False}
+    return {'full': True, 'day': f'{day:%a, %b} {day.day}, {day.year}', 'company': company.name if company else '',
+            'approved': job.full_day_approved_date == day}
 
 
 class EstimateViewing(BaseModel):
@@ -1263,6 +1277,8 @@ def approve_estimate(signature_id: str, access: PublicMoveAccess = Depends(verif
     if estimate_state(current_data, current_rows) != estimate_state(snapshot['data'], snapshot['rows']):
         raise HTTPException(409, 'The estimate changed while you were reviewing it. Close this viewer and open the current estimate to approve it.')
     job = db.get(LeadJob, access.job_id)
+    if _full_day_blocks(job, db):
+        raise HTTPException(409, 'The move day is full on the dispatch calendar. An admin, or the dispatcher this lead is assigned to, needs to approve booking on it first.')
     job.estimate_approved_id, job.estimate_approved_at = record.id, datetime.utcnow()
     db.commit()
     return {'approved': True}
@@ -1302,6 +1318,8 @@ def sign_estimate(signature_id: str, body: SigningInput, access: PublicMoveAcces
         raise HTTPException(409, 'The estimate changed while you were reviewing it. Close this viewer and open the current estimate to review and sign.')
     if db.get(LeadJob, access.job_id).estimate_approved_id != record.id:
         raise HTTPException(409, 'Your moving team needs to approve this estimate before you can sign it.')
+    if _full_day_blocks(db.get(LeadJob, access.job_id), db):
+        raise HTTPException(409, 'Your move date needs to be approved by your moving team before you can sign. Please contact your rep.')
     signed_at = datetime.utcnow()
     signature = {'name': name, 'signed_at': signed_at.isoformat() + 'Z', 'strokes': body.strokes, 'estimate_id': record.id}
     snapshot['data']['signature'] = signature
@@ -2794,8 +2812,9 @@ def upload(background_tasks: BackgroundTasks, file: UploadFile = File(...), x_up
 
 def staff_access(lead_id, user, db):
     lead = _get_visible_lead_or_404(lead_id, user, db)
-    if user.role not in ('admin', 'sales_rep'): raise HTTPException(403, 'Staff access required')
-    if user.role == 'sales_rep' and lead.assigned_to != user.id: raise HTTPException(403, 'Only the assigned rep can manage this move')
+    if user.role not in ('admin', 'sales_rep', 'dispatch'): raise HTTPException(403, 'Staff access required')
+    # Reps and dispatch users: only the leads assigned to them.
+    if user.role != 'admin' and lead.assigned_to != user.id: raise HTTPException(403, 'Only the assigned rep can manage this move')
     db.query(Lead).filter(Lead.id == lead.id).with_for_update().one()
     access = db.query(PublicMoveAccess).filter_by(lead_id=lead.id).with_for_update().first()
     if not access: raise HTTPException(404, 'This lead has no customer page')
@@ -2815,6 +2834,25 @@ def open_rep_session(lead_id: str, user: User = Depends(get_current_user), db: S
     set_move_page_cookie(response, access, token, expires_at, True)
     return {'url': public_url(access, rep=True), 'access_id': access.id,
             'session': token, 'expires_at': expires_at.isoformat() + 'Z'}
+
+
+@router.post('/api/public-moves/{access_id}/full-day-approval')
+def approve_full_day(access_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Book on the move day although it is marked Full on the dispatch calendar: an admin, or the dispatch user the lead
+    is assigned to (staff_access), signed in to the CRM. For this day only; the customer can then sign and the rep
+    approve."""
+    page = db.get(PublicMoveAccess, access_id)
+    if not page:
+        raise HTTPException(404, 'This move page was not found')
+    _, access = staff_access(page.lead_id, user, db)
+    if user.role not in ('admin', 'dispatch'):
+        raise HTTPException(403, 'Only an admin, or the dispatcher this lead is assigned to, can approve booking on a full day.')
+    job = db.get(LeadJob, access.job_id)
+    day, _ = full_move_day(job, db)
+    if day:
+        job.full_day_approved_date, job.full_day_approved_by, job.full_day_approved_at = day, user.id, datetime.utcnow()
+    db.commit()
+    return {'approved': bool(day)}
 
 
 @router.get('/api/leads/{lead_id}/customer-page')

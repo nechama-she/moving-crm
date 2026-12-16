@@ -783,6 +783,11 @@ class LeadJob(Base):
     # The estimate copy a rep approved for signing; any saved change to the estimate clears it (estimate_approval.py).
     estimate_approved_id = Column(String(36))
     estimate_approved_at = Column(DateTime)
+    # Booking on a move day marked Full on the dispatch calendar, approved by an admin or the lead's dispatch user: for
+    # this day only (a new move day needs a new approval).
+    full_day_approved_date = Column(Date)
+    full_day_approved_by = Column(String(36), ForeignKey("users.id"), nullable=True)
+    full_day_approved_at = Column(DateTime)
     lead_id = Column(String(36), ForeignKey("leads.id"), nullable=False, index=True)
     company_id = Column(String(36), ForeignKey("companies.id"), nullable=True, index=True)
     dispatch_company_id = Column(String(36), ForeignKey("companies.id"), nullable=True, index=True)
