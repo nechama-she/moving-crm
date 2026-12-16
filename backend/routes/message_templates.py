@@ -21,9 +21,14 @@ _TOKEN = re.compile(r"(?<![A-Za-z0-9])@([A-Za-z]+)")
 
 
 def fill(text, values, as_html=False):
-    """Each @Token replaced by its value (escaped in an email's HTML); any other @word (an email address, a handle) is
-    left as written."""
-    value = (lambda token: html.escape(values[token])) if as_html else values.get
+    """Each @Token replaced by its value (escaped in an email's HTML, except an HTML field such as the logo, which a
+    text leaves out); any other @word (an email address, a handle) is left as written."""
+    from template_fields import HTML_FIELDS
+
+    def value(token):
+        if token in HTML_FIELDS:
+            return values[token] if as_html else ""
+        return html.escape(values[token]) if as_html else values[token]
     return _TOKEN.sub(lambda match: value(match.group(1)) if match.group(1) in values else match.group(0), text)
 
 
@@ -98,8 +103,9 @@ def list_templates(company_id: str = "", user: User = Depends(get_current_user),
     if company_id:
         overrides = {row.template_id: row for row in db.query(MessageTemplateOverride).filter_by(company_id=company_id)}
     templates = _templates(db, channel, company_id)
-    from template_fields import offered
-    return {"placeholders": [{"token": token, "label": label, "group": group} for token, label, group in offered(db)],
+    from template_fields import HTML_FIELDS, offered
+    return {"placeholders": [{"token": token, "label": label, "group": group} for token, label, group in offered(db)
+                             if channel == "email" or token not in HTML_FIELDS],
             "templates": [_item(template, overrides.get(template.id)) for template in templates]}
 
 

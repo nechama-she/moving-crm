@@ -115,6 +115,20 @@ def _total(move):
     return f"${total:,.2f}" if total else ""
 
 
+def _logo(move):
+    """The company's logo as an image, for an email (HTML_FIELDS); blank with no logo."""
+    import html
+    logo = (move.company.logo or "") if move.company else ""
+    if not logo.startswith("data:image/"):
+        return ""
+    return (f'<img src="{html.escape(logo)}" alt="{html.escape(move.company.name or "")}"'
+            ' style="max-height:64px;max-width:200px;height:auto;width:auto">')
+
+
+# Fields whose value is HTML: put in an email as they are, and left out of a text.
+HTML_FIELDS = {"CompanyLogo"}
+
+
 def _job_number(move):
     from models import job_number
     return job_number(move.lead, move.job) if move.job else (move.lead.number or "")
@@ -142,6 +156,7 @@ BUILT_IN = [
     ("ParticipantLink", "Video call link (LiveSwitch)", LEAD, set(), lambda m: m.links.get("participant", "")),
     ("CompanyEmail", "Email", COMPANY, {("companies", "sender_email")},
      lambda m: (m.company.sender_email or "") if m.company else ""),
+    ("CompanyLogo", "Logo (emails only)", COMPANY, set(), _logo),
     ("RepFirstName", "First name", REP, {("users", "name")}, lambda m: m.rep_names[0] if m.rep_names else ""),
     ("RepName", "Full name", REP, set(), lambda m: " ".join(m.rep_names)),
     ("RepPhone", "Phone", REP, {("users", "phone")},
