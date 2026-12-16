@@ -89,6 +89,36 @@ def test_email_templates_have_a_subject_and_html_and_stay_apart_from_texts(setup
     assert refused.value.status_code == 400
 
 
+def test_a_template_for_one_company_only(setup):
+    from fastapi import HTTPException
+    templates, db, admin = setup
+    everyone = templates.create_template(templates.TemplateInput(name='Everyone', body='Hi @FirstName'), admin, db)
+    own = templates.create_template(templates.TemplateInput(company_id='movers95', name='Movers 95 only', body='Hi from @CompanyName'), admin, db)
+    own_email = templates.create_template(templates.TemplateInput(
+        channel='email', company_id='movers95', name='Own email', subject='Hi @FirstName', body='<p>Movers 95</p>'), admin, db)
+    assert own['company_id'] == 'movers95' and everyone['company_id'] is None
+    # Listed for its company with the templates for every company; not in the default list nor another company's.
+    assert [row['id'] for row in templates.list_templates('movers95', admin, db)['templates']] == [everyone['id'], own['id']]
+    assert [row['id'] for row in templates.list_templates('', admin, db)['templates']] == [everyone['id']]
+    assert [row['id'] for row in templates.list_templates('gorilla', admin, db)['templates']] == [everyone['id']]
+    assert [row['id'] for row in templates.list_templates('movers95', admin, db, channel='email')['templates']] == [own_email['id']]
+    # The company's leads get it, filled in; another company's leads do not.
+    assert [row['text'] for row in templates.lead_templates('a', admin, db)['items']] == ['Hi Gabrielle', 'Hi from Movers 95']
+    assert [row['id'] for row in templates.lead_templates('b', admin, db)['items']] == [everyone['id']]
+    assert templates.lead_templates('a', admin, db, channel='email')['items'][0]['subject'] == 'Hi Gabrielle'
+    # Edited as itself, keeping its company; it has no company version of its own.
+    edited = templates.update_template(own['id'], templates.TemplateInput(name='Renamed', body='New text'), admin, db)
+    assert (edited['name'], edited['body'], edited['company_id']) == ('Renamed', 'New text', 'movers95')
+    with pytest.raises(HTTPException) as refused:
+        templates.save_company_text(own['id'], 'movers95', templates.OverrideInput(body='x'), admin, db)
+    assert refused.value.status_code == 400
+    with pytest.raises(HTTPException) as missing:
+        templates.create_template(templates.TemplateInput(company_id='nope', name='X', body='x'), admin, db)
+    assert missing.value.status_code == 404
+    templates.delete_template(own['id'], admin, db)
+    assert [row['id'] for row in templates.list_templates('movers95', admin, db)['templates']] == [everyone['id']]
+
+
 def test_deleting_a_template_removes_company_texts(setup):
     from models import MessageTemplateOverride
     templates, db, admin = setup

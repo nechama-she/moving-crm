@@ -6,7 +6,7 @@ import HtmlEmailEditor from "./HtmlEmailEditor";
 type Company = { id: string; name: string };
 // An email template (channel email) has a subject and an HTML body; a text template only a body.
 type Channel = "sms" | "email";
-type Template = { id: string; channel: Channel; name: string; subject: string; body: string; override: string | null; override_subject: string | null; sort_order: number };
+type Template = { id: string; channel: Channel; company_id: string | null; name: string; subject: string; body: string; override: string | null; override_subject: string | null; sort_order: number };
 type Draft = { name: string; subject: string; text: string };
 type Placeholder = { token: string; label: string; group: string };
 // A field of the Fields tab: whether the @ list offers it.
@@ -23,7 +23,8 @@ function mentionAt(text: string, caret: number): { start: number; query: string 
   return match ? { start: caret - match[2].length - 1, query: match[2] } : null;
 }
 
-// Message templates users pick when writing to a lead: texts and emails. Each has a default; a company can have its own.
+// Message templates users pick when writing to a lead: texts and emails. A template is for every company (a company can
+// have its own version of it) or for one company only.
 export default function MessageTemplatesPage() {
   const { token, user } = useAuth();
   const isAdmin = user?.role === "admin";
@@ -69,7 +70,7 @@ export default function MessageTemplatesPage() {
 
   function showTemplates(items: Template[], forDefault: boolean) {
     setTemplates(items);
-    setDrafts(Object.fromEntries(items.map((item) => [item.id, forDefault
+    setDrafts(Object.fromEntries(items.map((item) => [item.id, forDefault || item.company_id
       ? { name: item.name, subject: item.subject, text: item.body }
       : { name: item.name, subject: item.override_subject || "", text: item.override || "" }])));
   }
@@ -121,7 +122,7 @@ export default function MessageTemplatesPage() {
   }
 
   const addTemplate = () => run("new", async () => {
-    const created = (await request("/api/message-templates", "POST", { channel, name: newName.trim(), subject: newSubject.trim(), body: newBody })) as Template;
+    const created = (await request("/api/message-templates", "POST", { channel, company_id: editingDefault ? "" : companyId, name: newName.trim(), subject: newSubject.trim(), body: newBody })) as Template;
     // Only the new one is added: unsaved edits in the others stay.
     setTemplates((current) => [...current, created]);
     setDrafts((current) => ({ ...current, [created.id]: { name: created.name, subject: created.subject, text: created.body } }));
@@ -132,11 +133,11 @@ export default function MessageTemplatesPage() {
 
   const saveTemplate = (template: Template) => run(template.id, async () => {
     const draft = drafts[template.id];
-    const saved = (editingDefault
+    const saved = (editingDefault || template.company_id
       ? await request(`/api/message-templates/${template.id}`, "PUT", { channel, name: draft.name.trim(), subject: draft.subject.trim(), body: draft.text })
       : await request(`/api/message-templates/${template.id}/companies/${companyId}`, "PUT", { subject: draft.subject.trim(), body: draft.text })) as Template;
     setTemplates((current) => current.map((item) => (item.id === saved.id ? saved : item)));
-    if (!editingDefault && !saved.override) setDrafts((current) => ({ ...current, [saved.id]: { ...current[saved.id], subject: "", text: "" } }));
+    if (!editingDefault && !saved.company_id && !saved.override) setDrafts((current) => ({ ...current, [saved.id]: { ...current[saved.id], subject: "", text: "" } }));
   }, "Saved.");
 
   // The company goes back to the default text at once (its own version is removed).
@@ -147,7 +148,7 @@ export default function MessageTemplatesPage() {
   }, "This company now uses the default.");
 
   const deleteTemplate = (template: Template) => {
-    if (!window.confirm(`Delete the template "${template.name}" for every company?`)) return;
+    if (!window.confirm(`Delete the template "${template.name}"${template.company_id ? "" : " for every company"}?`)) return;
     void run(template.id, async () => {
       await request(`/api/message-templates/${template.id}`, "DELETE");
       // Only this one is removed: unsaved edits in the others stay.
@@ -318,7 +319,7 @@ export default function MessageTemplatesPage() {
     <div style={{ padding: "20px 24px", overflow: "auto", height: "calc(100vh - 52px)", boxSizing: "border-box" }}>
       <h1 style={{ fontSize: 20, color: "#032d60", fontWeight: 700, marginBottom: 4 }}>Message Templates</h1>
       <p style={{ marginTop: 4, marginBottom: 16, color: "#706e6b", fontSize: 13 }}>
-        Messages to pick from when texting or emailing a lead. Write the default for all companies, or give one company its own version.
+        Messages to pick from when texting or emailing a lead. Write the default for all companies, give one company its own version, or add templates for one company only.
       </p>
 
       <div role="tablist" aria-label="Message templates" style={{ display: "flex", gap: 4, borderBottom: "1px solid #dddbda", marginBottom: 14 }}>
@@ -362,14 +363,17 @@ export default function MessageTemplatesPage() {
 
       {tab === "fields" ? fieldsPanel : loading ? <div style={{ padding: 24, color: "#706e6b" }}>Loading...</div> : (
         <div style={{ display: "grid", gap: 14 }}>
-          {templates.length === 0 && <div style={{ ...card, color: "#706e6b", fontSize: 13 }}>No {email ? "email " : ""}templates yet.{editingDefault && isAdmin ? " Add the first one below." : ""}</div>}
+          {templates.length === 0 && <div style={{ ...card, color: "#706e6b", fontSize: 13 }}>No {email ? "email " : ""}templates yet.{isAdmin ? " Add the first one below." : ""}</div>}
           {templates.map((template) => {
             const draft = drafts[template.id] || { name: template.name, subject: "", text: "" };
-            const ownText = !editingDefault && !!template.override;
+            // A template of this company only: edited, renamed and deleted like a default one.
+            const companyOnly = !!template.company_id;
+            const whole = editingDefault || companyOnly;
+            const ownText = !whole && !!template.override;
             return (
               <section key={template.id} style={card}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-                  {editingDefault ? (
+                  {whole ? (
                     <input value={draft.name} disabled={!isAdmin} aria-label="Template name" maxLength={120}
                       onChange={(event) => setDrafts((current) => ({ ...current, [template.id]: { ...draft, name: event.target.value } }))}
                       style={nameInput} />
@@ -381,10 +385,10 @@ export default function MessageTemplatesPage() {
                   )}
                   {isAdmin && (
                     <div style={{ display: "flex", gap: 6 }}>
-                      {editingDefault && <button type="button" className="slds-button" disabled={savingId === template.id} onClick={() => deleteTemplate(template)} style={dangerButton}>Delete</button>}
+                      {whole && <button type="button" className="slds-button" disabled={savingId === template.id} onClick={() => deleteTemplate(template)} style={dangerButton}>Delete</button>}
                       {ownText && <button type="button" className="slds-button" disabled={savingId === template.id}
                         onClick={() => void switchToDefault(template)} style={ghostButton}>Use default</button>}
-                      <button type="button" className="slds-button" disabled={savingId === template.id || (editingDefault && (!draft.name.trim() || !draft.text.trim() || (email && !draft.subject.trim())))}
+                      <button type="button" className="slds-button" disabled={savingId === template.id || (whole && (!draft.name.trim() || !draft.text.trim() || (email && !draft.subject.trim())))}
                         onClick={() => void saveTemplate(template)} style={primaryButton}>{savingId === template.id ? "Saving..." : "Save"}</button>
                     </div>
                   )}
@@ -392,14 +396,15 @@ export default function MessageTemplatesPage() {
                 {email && <>
                   <div style={subjectLabel}>Subject</div>
                   {textBox(`${template.id}:subject`, draft.subject, (subject) => setDrafts((current) => ({ ...current, [template.id]: { ...draft, subject } })),
-                    editingDefault ? "" : "Same as the default subject. Leave blank to keep using it.", 1)}
+                    whole ? "" : "Same as the default subject. Leave blank to keep using it.", 1)}
                 </>}
                 {email
                   ? <HtmlEmailEditor value={draft.text} disabled={!isAdmin} placeholders={placeholderNames}
                       onChange={(text) => setDrafts((current) => ({ ...current, [template.id]: { ...(current[template.id] || draft), text } }))} />
                   : textBox(template.id, draft.text, (text) => setDrafts((current) => ({ ...current, [template.id]: { ...draft, text } })),
-                    editingDefault ? "" : "Same as the default. Leave blank to keep using it.")}
-                {!editingDefault && (
+                    whole ? "" : "Same as the default. Leave blank to keep using it.")}
+                {companyOnly && <p style={{ ...desc, marginTop: 6 }}>Only for this company.</p>}
+                {!whole && (
                   <details style={{ marginTop: 6 }}>
                     <summary style={{ fontSize: 12, color: "#0176d3", cursor: "pointer" }}>{ownText ? "View default" : "View default (in use)"}</summary>
                     {email
@@ -411,9 +416,9 @@ export default function MessageTemplatesPage() {
             );
           })}
 
-          {editingDefault && isAdmin && (
+          {isAdmin && (
             <section style={card}>
-              <h2 style={sectionHeader}>New template</h2>
+              <h2 style={sectionHeader}>{editingDefault ? "New template for all companies" : `New template for ${companies.find((company) => company.id === companyId)?.name || "this company"} only`}</h2>
               <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Name, e.g. Follow-up after estimate"
                 aria-label="New template name" maxLength={120} style={{ ...nameInput, marginTop: 6 }} />
               {email && <>

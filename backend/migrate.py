@@ -94,6 +94,10 @@ def migrate() -> None:
         add_column(connection, 'message_templates', 'subject', "VARCHAR(998) NOT NULL DEFAULT ''")
         add_column(connection, 'message_template_overrides', 'subject', "VARCHAR(998) NOT NULL DEFAULT ''")
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_message_templates_channel ON message_templates (channel)"))
+    # A template for one company only (blank: every company, as every existing one). Remove after a deploy ran it.
+    with engine.begin() as connection:
+        add_column(connection, 'message_templates', 'company_id', "VARCHAR(36) REFERENCES companies(id) ON DELETE CASCADE")
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_message_templates_company_id ON message_templates (company_id)"))
 
 
 # Per lead, its Messenger and Instagram chats connected in the CRM (communication_associations).

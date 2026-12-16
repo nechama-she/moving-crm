@@ -1364,12 +1364,13 @@ class AppSetting(Base):
 # ---------------------------------------------------------------------------
 class MessageTemplate(Base):
     """A message a user can pick when writing to a lead: a text (channel sms) or an email (channel email: a subject and
-    an HTML body). Its text is the default for every company; a company can have its own text for it
-    (MessageTemplateOverride)."""
+    an HTML body). With no company it is for every company, and a company can have its own text for it
+    (MessageTemplateOverride); with a company it is that company's only."""
     __tablename__ = "message_templates"
 
     id = Column(String(36), primary_key=True, default=_uuid)
     channel = Column(String(10), nullable=False, default="sms", server_default="sms", index=True)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
     name = Column(String(120), nullable=False)
     subject = Column(String(998), nullable=False, default="", server_default="")
     body = Column(Text, nullable=False)

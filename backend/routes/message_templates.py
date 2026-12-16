@@ -1,12 +1,13 @@
 """Message templates a user picks when writing to a lead: texts (SMS, Messenger) and emails (a subject and an HTML body,
-for the lead's Email tab). Each template has a default text for every company, and a company can have its own text for
-it. Not the automatic messages (routes/templates.py)."""
+for the lead's Email tab). A template is for every company, where a company can have its own text for it, or for one
+company only. Not the automatic messages (routes/templates.py)."""
 import html
 import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from auth import get_current_user, require_admin
@@ -33,6 +34,8 @@ Channel = Literal["sms", "email"]
 
 class TemplateInput(BaseModel):
     channel: Channel = "sms"
+    # A new template for this company only; blank: for every company. A template keeps its company.
+    company_id: str = ""
     name: str = Field(min_length=1, max_length=120)
     subject: str = Field(default="", max_length=998)
     body: str = Field(min_length=1, max_length=500_000)
@@ -64,7 +67,8 @@ class OverrideInput(BaseModel):
 
 
 def _item(template, override=None):
-    return {"id": template.id, "channel": template.channel, "name": template.name, "subject": template.subject,
+    return {"id": template.id, "channel": template.channel, "company_id": template.company_id, "name": template.name,
+            "subject": template.subject,
             "body": template.body, "override": override.body if override else None,
             "override_subject": override.subject if override else None, "sort_order": template.sort_order}
 
@@ -76,20 +80,24 @@ def _template_or_404(template_id, db):
     return template
 
 
-def _templates(db, channel):
-    return (db.query(MessageTemplate).filter(MessageTemplate.channel == channel)
+def _templates(db, channel, company_id=None):
+    """The channel's templates for every company, and the company's own when a company is given."""
+    company = MessageTemplate.company_id.is_(None)
+    if company_id:
+        company = or_(company, MessageTemplate.company_id == company_id)
+    return (db.query(MessageTemplate).filter(MessageTemplate.channel == channel, company)
             .order_by(MessageTemplate.sort_order, MessageTemplate.name).all())
 
 
 @router.get("/message-templates")
 def list_templates(company_id: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db),
                    channel: Channel = "sms"):
-    """Every template of the channel (texts or emails) with its default text, and the company's own text when a company
-    is chosen; and the fields the @ list offers."""
+    """The channel's templates (texts or emails) for every company with their default text; when a company is chosen,
+    its own text for them and the company's own templates too. And the fields the @ list offers."""
     overrides = {}
     if company_id:
         overrides = {row.template_id: row for row in db.query(MessageTemplateOverride).filter_by(company_id=company_id)}
-    templates = _templates(db, channel)
+    templates = _templates(db, channel, company_id)
     from template_fields import offered
     return {"placeholders": [{"token": token, "label": label, "group": group} for token, label, group in offered(db)],
             "templates": [_item(template, overrides.get(template.id)) for template in templates]}
@@ -121,9 +129,11 @@ def set_field(token: str, body: FieldInput, user: User = Depends(require_admin),
 @router.post("/message-templates")
 def create_template(body: TemplateInput, user: User = Depends(require_admin), db: Session = Depends(get_db)):
     from sqlalchemy import func
+    if body.company_id and not db.get(Company, body.company_id):
+        raise HTTPException(404, "Company not found")
     last = db.query(func.max(MessageTemplate.sort_order)).scalar()
-    template = MessageTemplate(channel=body.channel, name=body.name.strip(), subject=body.subject.strip(), body=body.body,
-                               sort_order=(last or 0) + 1, updated_by=user.id)
+    template = MessageTemplate(channel=body.channel, company_id=body.company_id or None, name=body.name.strip(),
+                               subject=body.subject.strip(), body=body.body, sort_order=(last or 0) + 1, updated_by=user.id)
     db.add(template)
     db.commit()
     return _item(template)
@@ -152,6 +162,8 @@ def delete_template(template_id: str, user: User = Depends(require_admin), db: S
 def save_company_text(template_id: str, company_id: str, body: OverrideInput, user: User = Depends(require_admin), db: Session = Depends(get_db)):
     """The company's own text for the template (an email's: its subject too); blank returns the company to the default."""
     template = _template_or_404(template_id, db)
+    if template.company_id:
+        raise HTTPException(400, "This template is the company's own: edit the template itself")
     if not db.get(Company, company_id):
         raise HTTPException(404, "Company not found")
     if len(body.body) > BODY_LIMIT[template.channel]:
@@ -189,7 +201,7 @@ def lead_templates(lead_id: str, user: User = Depends(get_current_user), db: Ses
     if lead.company_id:
         overrides = {row.template_id: row for row in db.query(MessageTemplateOverride).filter_by(company_id=lead.company_id)}
     rows = []
-    for template in _templates(db, channel):
+    for template in _templates(db, channel, lead.company_id):
         own = overrides.get(template.id)
         rows.append((template, (own.subject if own else "") or template.subject, own.body if own else template.body))
     # The customer page link is made only when a template uses it.
