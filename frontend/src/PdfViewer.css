@@ -27,3 +27,10 @@
   .pdf-viewer-content .pdf-pages { flex: none; overflow: visible; padding: 6px; }
   .pdf-viewer-content aside { width: auto; overflow: visible; order: -1; }
 }
+/* The alert over the estimate when the move day is full on the dispatch calendar (EstimateViewer). */
+.day-full-notice { width: min(420px, calc(100vw - 32px)); padding: 24px; border: 1px solid #ddd; border-radius: 16px; background: #fff; color: inherit; box-shadow: 0 20px 60px rgb(0 0 0 / 25%); }
+.day-full-notice::backdrop { background: rgb(0 0 0 / 35%); }
+.day-full-notice-icon { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 14px; border-radius: 50%; color: #b45309; background: #fef3c7; }
+.day-full-notice h3 { margin: 0 0 8px; font-size: 18px; }
+.day-full-notice p { margin: 0; line-height: 1.5; color: #444; }
+.day-full-notice footer { display: flex; justify-content: flex-end; margin-top: 22px; }

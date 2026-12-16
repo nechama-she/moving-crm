@@ -1185,17 +1185,39 @@ def list_estimate_signatures(access: PublicMoveAccess = Depends(verified), db: S
     return {'items': signed_estimates(db, access.lead_id, access.job_id)}
 
 
+def _full_move_day(job, db):
+    """The job's move day when it is marked Full on the dispatch calendar of the company doing the job (its
+    subcontractor, else its company): {'day', 'company'}, else None. The rep page's estimate alerts it."""
+    from models import DispatchCalendarDay
+    from routes.leads import _parse_booked_move_date
+    day = _parse_booked_move_date(job.move_date or '')
+    company_id = job.dispatch_company_id or job.company_id
+    if not (day and company_id and db.query(DispatchCalendarDay.id).filter(
+            DispatchCalendarDay.company_id == company_id, DispatchCalendarDay.day_date == day,
+            DispatchCalendarDay.is_full.is_(True)).first()):
+        return None
+    return {'day': f'{day:%a, %b} {day.day}, {day.year}', 'company': db.get(Company, company_id).name}
+
+
 class EstimateViewing(BaseModel):
     # The copy the page is showing, when it asks again because the estimate changed or was approved while it was open.
     viewing: str | None = Field(default=None, max_length=36)
 
 
 @router.post('/api/public-moves/{access_id}/estimate-signatures')
-def prepare_estimate_signature(access: PublicMoveAccess = Depends(verified), db: Session = Depends(get_db), body: EstimateViewing | None = None):
+def prepare_estimate_signature(access: PublicMoveAccess = Depends(verified), db: Session = Depends(get_db), body: EstimateViewing | None = None,
+                               request: Request = None):
+    """The unsigned estimate to show; on the rep page, with its move day when that is marked Full on the dispatch
+    calendar (full_day), for the estimate's alert."""
+    job = db.get(LeadJob, access.job_id)
+    full_day = _full_move_day(job, db) if is_rep_request(access, request) else None
+    return {**_prepared_estimate(access, db, body, job), **({'full_day': full_day} if full_day else {})}
+
+
+def _prepared_estimate(access, db, body, job):
     from fastapi.encoders import jsonable_encoder
     from models import EstimateSignature
     from estimate_pdf import build_estimate_pdf
-    job = db.get(LeadJob, access.job_id)
     if job.estimate_approved_id:
         # The copy the rep approved, exactly as saved: nothing is built. same: the copy the page shows says the same, so
         # the page keeps it on screen and signs the approved one.

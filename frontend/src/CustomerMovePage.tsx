@@ -768,6 +768,8 @@ export default function CustomerMovePage() {
   const [preparedEstimate, setPreparedEstimate] = useState('');
   const [preparedSigned, setPreparedSigned] = useState(false);
   const [preparedApproved, setPreparedApproved] = useState(false);
+  // On the rep page, the move day when it is marked Full on the dispatch calendar: the estimate alerts it.
+  const [estimateFullDay, setEstimateFullDay] = useState<{ day: string; company: string } | null>(null);
   const shownEstimate = useRef('');
   shownEstimate.current = preparedEstimate;
   // Whether the open estimate shows a signature (signed here, elsewhere, or opened signed).
@@ -895,6 +897,7 @@ export default function CustomerMovePage() {
     setPreparedEstimate('');
     setPreparedSigned(false);
     setPreparedApproved(false);
+    setEstimateFullDay(null);
     try {
       // Signed: open the signed copy as saved. Otherwise a new estimate from what the page shows.
       const prepared = signatureId ? {id: signatureId, approved: true}
@@ -914,6 +917,7 @@ export default function CustomerMovePage() {
       setPreparedSigned(prepared.signed === true);
       viewerSigned.current = prepared.signed === true;
       setPreparedApproved(prepared.signed === true || prepared.approved === true);
+      setEstimateFullDay(prepared.full_day || null);
     } catch (error) {
       const failure = error as Error & {detail?: {unanswered_questions?: string[]}};
       const message = failure.message || 'Could not prepare the estimate. Please try again.';
@@ -1836,7 +1840,7 @@ export default function CustomerMovePage() {
 
               {!estimateViewerOpen && pageSections.every(section => sections[section].ready) && <Signing key={accessId} base={base} headers={headers} customerName={data.name || ''} version="" onClose={() => {}} reportIds={(data.report_history || []).map(report => report.id)}
                 disabled={!data.estimate || data.spark?.status !== 'completed' || pdfBusy || answersSaving || calculatingPrice || busy || pricingLoading || !!pricingLoadError} />}
-              {estimateViewerOpen && <EstimateViewer key={estimateOpening} signedElsewhere={estimateSignedElsewhere} signatureRemovedElsewhere={estimateSignatureRemovedElsewhere} filename={pdfName('Estimate')} onSignatureRemoved={openCurrentEstimate} onSigned={signature => { viewerSigned.current = true; showSignature(signature); }} alreadySigned={preparedSigned} approved={preparedApproved} rep={repPage} onApproved={() => setPreparedApproved(true)} base={base} headers={headers} customerName={data.name || ''} version={preparedEstimate} url={estimatePdfUrl} error={pdfError} onClose={() => setEstimateViewerOpen(false)} />}
+              {estimateViewerOpen && <EstimateViewer key={estimateOpening} signedElsewhere={estimateSignedElsewhere} signatureRemovedElsewhere={estimateSignatureRemovedElsewhere} filename={pdfName('Estimate')} onSignatureRemoved={openCurrentEstimate} onSigned={signature => { viewerSigned.current = true; showSignature(signature); }} alreadySigned={preparedSigned} approved={preparedApproved} rep={repPage} fullDay={estimateFullDay} onApproved={() => setPreparedApproved(true)} base={base} headers={headers} customerName={data.name || ''} version={preparedEstimate} url={estimatePdfUrl} error={pdfError} onClose={() => setEstimateViewerOpen(false)} />}
               {data.estimate_needs_update && !!inventorySummary?.items && !priceProblem && <p role="status">Your inventory has changed. The displayed price needs to be recalculated. Open the estimate to update it before signing.</p>}
               <ReportHistory signatureStatus={data.signature_status} requiresResign={data.signature_status === 'changed'} reports={data.report_history || []} onSelect={selectReport} disabled={busy || calculatingPrice || answersSaving || reportState === 'running' || readOnly} fetchSignedPdf={fetchSignedPdf} fetchBillOfLadingPdf={fetchBillOfLadingPdf} />
               {!showQuestions && answersSaving && <p role="status">Saving your answers in the background...</p>}
