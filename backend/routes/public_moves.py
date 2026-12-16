@@ -2844,10 +2844,10 @@ def approve_full_day(access_id: str, user: User = Depends(get_current_user), db:
     page = db.get(PublicMoveAccess, access_id)
     if not page:
         raise HTTPException(404, 'This move page was not found')
-    _, access = staff_access(page.lead_id, user, db)
+    staff_access(page.lead_id, user, db)
     if user.role not in ('admin', 'dispatch'):
         raise HTTPException(403, 'Only an admin, or the dispatcher this lead is assigned to, can approve booking on a full day.')
-    job = db.get(LeadJob, access.job_id)
+    job = db.get(LeadJob, page.job_id)
     day, _ = full_move_day(job, db)
     if day:
         job.full_day_approved_date, job.full_day_approved_by, job.full_day_approved_at = day, user.id, datetime.utcnow()

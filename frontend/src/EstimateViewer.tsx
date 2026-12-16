@@ -61,9 +61,9 @@ export default function EstimateViewer({ base, headers, customerName, version, u
     if (book) {
       setApprovingDay(true);
       try {
-        const response = await fetch(base + '/full-day-approval', { method: 'POST', headers: authHeaders(token), cache: 'no-store' });
-        const body = await response.json().catch(() => null) as { detail?: string } | null;
-        if (!response.ok) {
+        const response = await fetch(base + '/full-day-approval', { method: 'POST', headers: authHeaders(token), cache: 'no-store' }).catch(() => null);
+        const body = await response?.json().catch(() => null) as { detail?: string } | null;
+        if (!response?.ok) {
           setDayNotice({ title: "Couldn't approve this day", message: body?.detail || 'Try again in a moment.', canBook: false });
           return;
         }
