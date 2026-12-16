@@ -39,7 +39,9 @@ def lead_db(monkeypatch):
     db.flush()
     db.add_all([EmailLead(email_id='in1', lead_id='l1'), EmailLead(email_id='other1', lead_id='l2')])
     db.commit()
-    monkeypatch.setattr('routes.leads._get_visible_lead_or_404', lambda lead_id, user, db: db.get(Lead, lead_id))
+    # The leads module in use (another test may load a second copy of it).
+    import routes.leads  # noqa: F401
+    monkeypatch.setattr(sys.modules['routes.leads'], '_get_visible_lead_or_404', lambda lead_id, user, db: db.get(Lead, lead_id))
     yield db, system
     db.close()
     engine.dispose()

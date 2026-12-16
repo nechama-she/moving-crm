@@ -70,6 +70,14 @@ def test_a_rep_sees_and_works_only_their_own_leads_items(db):
     assert [row['lead_id'] for row in list_missed_calls(limit=100, rep='', company='', user=eli, db=db)['items']] == ['mine']
     assert [row['lead_id'] for row in list_all_message_states(user=eli, db=db)['items']] == ['mine']
     assert [row['lead_id'] for row in list_email_states(ended=False, user=eli, db=db)['items']] == ['mine']
+    # An email on his lead and another rep's: listed with his lead and him, never the other rep's lead.
+    from models import EmailLead
+    db.add(EmailLead(email_id='e-theirs', lead_id='mine'))
+    db.commit()
+    rows = list_email_states(ended=False, user=eli, db=db)['items']
+    assert sorted((row['email_id'], row['lead_id'], row['rep']) for row in rows) == [('e-mine', 'mine', 'eli'), ('e-theirs', 'mine', 'eli')]
+    db.query(EmailLead).filter_by(email_id='e-theirs', lead_id='mine').delete()
+    db.commit()
 
     # Another rep's items (and items on no lead) are not his to act on: nothing changes.
     for message_id in ('m-theirs', 'm-unknown'):

@@ -21,7 +21,7 @@ from dateutil import parser as date_parser
 from fastapi import APIRouter, HTTPException, Query, Depends, Header, UploadFile, File, Request
 from fastapi.responses import Response, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, cast, text, or_
+from sqlalchemy import and_, func, cast, text, or_, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -2285,6 +2285,9 @@ def _company_or_calendar_leads(user: User, company_ids: list[str]):
 def _get_visible_lead_or_404(lead_id: str, user: User, db: Session, with_contacts: bool = False) -> Lead:
     company_ids = _get_user_company_ids(user, db)
     visible = or_(Lead.company_id.in_(company_ids), Lead.company_id.is_(None)) if user.role == "admin" else _company_or_calendar_leads(user, company_ids)
+    if user.role == "sales_rep":
+        # A sales rep opens only the leads assigned to them, as their leads list shows.
+        visible = and_(visible, Lead.assigned_to == user.id)
     query = db.query(Lead).options(joinedload(Lead.contacts)) if with_contacts else db.query(Lead)
     lead = query.filter(Lead.id == lead_id, visible).first()
     if not lead:
@@ -2305,7 +2308,8 @@ def _get_visible_lead_by_smartmoving_or_404(smartmoving_id: str, user: User, db:
     company_ids = _get_user_company_ids(user, db)
     lead = (
         db.query(Lead)
-        .filter(Lead.smartmoving_id == smartmoving_id, _company_or_calendar_leads(user, company_ids))
+        .filter(Lead.smartmoving_id == smartmoving_id, _company_or_calendar_leads(user, company_ids),
+                Lead.assigned_to == user.id if user.role == "sales_rep" else true())
         .first()
     )
     if not lead:

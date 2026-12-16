@@ -1063,9 +1063,11 @@ def list_email_states(ended: bool = Query(False), user: User = Depends(queue_use
     rows = (db.query(EmailState, Email, Company.name).join(Email, Email.id == EmailState.email_id)
             .join(Company, Company.id == EmailState.company_id)
             .filter(visible, EmailState.conversation_ended.is_(ended)).order_by(EmailState.occurred_at.desc()).limit(200).all())
-    # The lead each row opens: the email's first lead (an email on several leads is still one row).
+    # The lead each row opens: the email's first lead (an email on several leads is still one row); for a sales rep, one
+    # of their own (never another rep's lead).
     lead_ids = {}
-    for email_id, lead_id in db.query(EmailLead.email_id, EmailLead.lead_id).filter(EmailLead.email_id.in_([email.id for _, email, _ in rows])):
+    for email_id, lead_id in db.query(EmailLead.email_id, EmailLead.lead_id).filter(
+            EmailLead.email_id.in_([email.id for _, email, _ in rows]), _only_mine(EmailLead.lead_id, user)):
         lead_ids.setdefault(email_id, lead_id)
     leads = {lead.id: lead for lead in db.query(Lead).options(*_queue_lead_options()).filter(Lead.id.in_(set(lead_ids.values())))}
     items = []

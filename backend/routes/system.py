@@ -488,7 +488,7 @@ ATTACHMENTS_LIMIT = 25 * 1024 * 1024
 def _lead_file(ref, lead, user, db):
     """(file name, bytes, content type) of one of the lead's files, as its Files show it (lead_files above)."""
     from job_documents import job_document, job_document_items
-    from models import LeadAttachment, LeadJob, SignedPdfArchive
+    from models import LeadAttachment, LeadJob
     kind, _, key = ref.partition(":")
     office = user.role not in ("dispatch", "foreman")
     if kind == "attachment":
@@ -512,17 +512,10 @@ def _lead_file(ref, lead, user, db):
             if document_id in names:
                 return names[document_id], job_document(db, job, document_id)[0], "application/pdf"
     if kind == "signed" and office:
-        row = db.query(SignedPdfArchive).filter_by(id=key, lead_id=lead.id).first()
-        if row is not None:
-            import os
-            import boto3
-            from routes.signed_pdfs import KIND_TITLES
-            bucket = (os.getenv("ATTACHMENTS_BUCKET") or "").strip()
-            if not bucket:
-                raise HTTPException(500, "Attachment storage is not configured")
-            content = boto3.client("s3").get_object(Bucket=bucket, Key=row.s3_key)["Body"].read()
-            title = KIND_TITLES.get(row.kind, row.kind)
-            return f"Signed {title} - {row.signer_name}.pdf" if row.signer_name else f"Signed {title}.pdf", content, "application/pdf"
+        from routes.signed_pdfs import signed_pdf_file
+        found = signed_pdf_file(db, lead, key)
+        if found is not None:
+            return (*found, "application/pdf")
     raise HTTPException(404, "A chosen file was not found on this lead.")
 
 

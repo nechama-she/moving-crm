@@ -70,3 +70,20 @@ def test_other_roles_keep_the_company_rule(db, monkeypatch):
     _get_visible_lead_or_404 = visible_lead(monkeypatch)
     with pytest.raises(HTTPException):
         _get_visible_lead_or_404('subcontracted', SimpleNamespace(id='alonzo', role='sales_rep'), db)
+
+
+def test_a_sales_rep_opens_only_the_leads_assigned_to_them(db, monkeypatch):
+    from fastapi import HTTPException
+    from models import Lead, UserCompany
+    _get_visible_lead_or_404 = visible_lead(monkeypatch)
+    db.add(UserCompany(user_id='devin', company_id='haulers'))
+    db.get(Lead, 'other').assigned_to = 'devin'
+    db.get(Lead, 'not-booked').assigned_to = 'eli'
+    db.commit()
+    devin = SimpleNamespace(id='devin', role='sales_rep')
+    assert _get_visible_lead_or_404('other', devin, db).id == 'other'
+    # Another rep's lead, or one with no rep, in his own company: not found.
+    for lead_id in ('not-booked', 'subcontracted'):
+        with pytest.raises(HTTPException) as refused:
+            _get_visible_lead_or_404(lead_id, devin, db)
+        assert refused.value.status_code == 404

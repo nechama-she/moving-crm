@@ -13,6 +13,9 @@ os.environ.setdefault('JWT_SECRET', 'test-only-secret-with-at-least-32-character
 
 
 def test_an_admin_resets_a_reps_password(monkeypatch):
+    # The real auth and users modules (tests elsewhere leave fakes of them behind); put back after the test.
+    for name in ('auth', 'routes.users'):
+        monkeypatch.delitem(sys.modules, name, raising=False)
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
     from auth import hash_password, verify_password
