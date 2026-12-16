@@ -312,7 +312,7 @@ export default function LeadsList() {
             ))}
           </select>
         )}
-        {reps.length > 0 && (
+        {reps.length > 0 && user?.role !== "sales_rep" && (
           <select
             aria-label="Sales representative" value={assignedToFilter}
             onChange={(e) => setAssignedToFilter(e.target.value)}

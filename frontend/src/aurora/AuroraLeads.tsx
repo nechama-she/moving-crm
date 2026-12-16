@@ -312,7 +312,7 @@ export default function AuroraLeads() {
                 {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             )}
-            {reps.length > 0 && (
+            {reps.length > 0 && user?.role !== "sales_rep" && (
               <select className="aur-select" aria-label="Sales representative" value={rep} onChange={e => setRep(e.target.value)}>
                 <option value="">All reps</option>
                 <option value="__unassigned__">Unassigned</option>

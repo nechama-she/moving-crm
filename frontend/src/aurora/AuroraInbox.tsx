@@ -95,7 +95,7 @@ const reps = (c: Contact) => [...new Set([c.rep, ...c.sources.filter(s => s.dest
 const companies = (c: Contact) => [...new Set([c.company, ...c.sources.filter(s => s.destination_type === "company").map(s => String(s.destination_name || ""))].filter(Boolean))];
 
 export default function AuroraInbox() {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [selected, setSelected] = useState("");
   // Phones show the list or one conversation (aurora.css): a tapped conversation opens, the back button returns to the list.
@@ -245,7 +245,7 @@ export default function AuroraInbox() {
             <button type="button" className={`aur-chip${onlyWaiting ? " is-active" : ""}`} aria-pressed={onlyWaiting} onClick={() => setOnlyWaiting(w => !w)}>Waiting</button>
           </div>
           <div className="aur-inbox-selects">
-            <select className="aur-select" aria-label="Filter by rep" value={repFilter} onChange={e => setRepFilter(e.target.value)}><option value="">All reps</option>{repOptions.map(v => <option key={v} value={v}>{v}</option>)}</select>
+            {user?.role !== "sales_rep" && <select className="aur-select" aria-label="Filter by rep" value={repFilter} onChange={e => setRepFilter(e.target.value)}><option value="">All reps</option>{repOptions.map(v => <option key={v} value={v}>{v}</option>)}</select>}
             <select className="aur-select" aria-label="Filter by company" value={companyFilter} onChange={e => setCompanyFilter(e.target.value)}><option value="">All companies</option>{companyOptions.map(v => <option key={v} value={v}>{v}</option>)}</select>
           </div>
         </div>
