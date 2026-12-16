@@ -79,8 +79,18 @@ def _token(company):
     if response.status_code != 200:
         logger.error(json.dumps({"event": "gmail_token", "company": company.id, "status": response.status_code,
                                  "error": response.text[:500]}))
-        raise HTTPException(502, "Gmail is disconnected: click Connect Gmail in the company's settings again.")
+        raise SendError("Gmail is disconnected: click Connect Gmail in the company's settings again.",
+                        f"Google error {response.status_code}: {response.text}")
     return response.json()["access_token"]
+
+
+class SendError(HTTPException):
+    """The email was not sent: the short message for everyone, and the mail service's own error (original) for the CRM
+    pages that show it whole."""
+
+    def __init__(self, detail, original):
+        super().__init__(502, detail)
+        self.original = original
 
 
 def send(company, to, subject, text, html_body=None, lead=None, reply_to=None, attachments=()):
@@ -116,7 +126,7 @@ def send(company, to, subject, text, html_body=None, lead=None, reply_to=None, a
     if response.status_code != 200:
         logger.error(json.dumps({"event": "gmail_send", "sender": sender, "status": response.status_code,
                                  "error": response.text[:500]}))
-        raise HTTPException(502, "Could not send email. Please retry.")
+        raise SendError("Could not send email. Please retry.", f"Gmail error {response.status_code}: {response.text}")
     if lead is not None:
         data = response.json()
         return save_sent(company, lead, data["id"], data["threadId"], to, subject, text)

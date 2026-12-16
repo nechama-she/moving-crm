@@ -46,7 +46,7 @@ export default function SettingsPage() {
       entry("Automated SMS templates", "/settings/templates", "Welcome, assignment and follow-up messages."),
       entry("Automated email templates", "/settings/email-templates", "The welcome email."),
       entry("Automated Messenger/Instagram templates", "/settings/meta-templates", "The welcome message on Messenger or Instagram."),
-      entry("Message templates", "/settings/message-templates", "Messages to pick from when texting a lead, per company."),
+      entry("Message templates", "/settings/message-templates", "Texts and emails to pick from when writing to a lead, per company."),
       entry("Ignored numbers", "/settings/ignored-call-numbers", "Exclude numbers from the sales work queue."),
       entry("Customer page embedding", "/settings/embed-sites", "Websites allowed to show the customer page inside them."),
       entry("Messenger & Instagram chat", "/settings/messenger-chat", "Whether the chat answers Messenger and Instagram messages: all of them, leads with no rep and your own leads."),

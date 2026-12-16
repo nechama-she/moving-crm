@@ -156,3 +156,22 @@ def test_uploaded_files_and_the_leads_files_go_out_attached(lead_db, monkeypatch
     refused = client.post('/api/leads/l1/emails', data={**form, 'lead_files': []}, files=[('files', ('big.bin', b'123456', 'application/octet-stream'))])
     assert refused.status_code == 400 and '25 MB' in refused.json()['detail']
     assert len(sent) == 1
+
+
+def test_a_refused_email_shows_the_mail_services_own_error_whole(lead_db, monkeypatch):
+    db, system = lead_db
+    import gmail_mail
+    from models import Company, Email
+    monkeypatch.setattr(gmail_mail, '_token', lambda company: 'token')
+    google = '{"error": {"code": 403, "message": "Request had insufficient authentication scopes.", "status": "PERMISSION_DENIED"}}'
+    monkeypatch.setattr(gmail_mail.httpx, 'post', lambda url, headers, json, timeout: SimpleNamespace(status_code=403, text=google))
+    user = SimpleNamespace(id='u1', role='sales_rep')
+    with pytest.raises(HTTPException) as refused:
+        system.send_lead_email('l1', system.LeadEmail(to='josie@example.com', subject='Hi', html='<p>Hi</p>'), user, db)
+    assert refused.value.status_code == 502
+    assert refused.value.detail == f'Could not send email. Please retry. Gmail error 403: {google}'
+    assert db.query(Email).filter_by(direction='out').count() == 0
+    # Elsewhere (a customer's code email) the short message alone.
+    with pytest.raises(HTTPException) as refused:
+        gmail_mail.send(db.get(Company, 'c1'), 'josie@example.com', 'Code', '123456')
+    assert refused.value.detail == 'Could not send email. Please retry.'

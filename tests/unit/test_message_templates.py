@@ -56,6 +56,39 @@ def test_default_text_filled_in_and_a_companys_own_text(setup):
     assert templates.lead_templates('a', admin, db)['items'][0]['text'].startswith('Hi Gabrielle')
 
 
+def test_email_templates_have_a_subject_and_html_and_stay_apart_from_texts(setup):
+    from pydantic import ValidationError
+    templates, db, admin = setup
+    text = templates.create_template(templates.TemplateInput(name='Text', body='Hi @FirstName'), admin, db)
+    email = templates.create_template(templates.TemplateInput(
+        channel='email', name='Estimate', subject='Your move on @MoveDate',
+        body='<p>Hi <b>@FirstName</b>, write to office@movers95.com</p>'), admin, db)
+    # Each list holds its own kind.
+    assert [row['id'] for row in templates.lead_templates('a', admin, db)['items']] == [text['id']]
+    assert [row['id'] for row in templates.list_templates('', admin, db, channel='email')['templates']] == [email['id']]
+    filled = templates.lead_templates('a', admin, db, channel='email')['items']
+    assert filled == [{'id': email['id'], 'name': 'Estimate', 'subject': 'Your move on 12/23/2026',
+                       'text': '<p>Hi <b>Gabrielle</b>, write to office@movers95.com</p>'}]
+    # A detail is escaped in the HTML, never read as HTML.
+    from models import Lead
+    db.get(Lead, 'a').full_name = '<i>Gabrielle</i> Taylor'
+    db.commit()
+    assert '&lt;i&gt;Gabrielle&lt;/i&gt;' in templates.lead_templates('a', admin, db, channel='email')['items'][0]['text']
+    # A company's own subject and body; a blank subject keeps the default subject.
+    templates.save_company_text(email['id'], 'movers95', templates.OverrideInput(subject='Movers 95: @FirstName', body='<p>Own</p>'), admin, db)
+    # (The subject is plain text: not escaped.)
+    assert templates.lead_templates('a', admin, db, channel='email')['items'][0]['subject'] == 'Movers 95: <i>Gabrielle</i>'
+    templates.save_company_text(email['id'], 'movers95', templates.OverrideInput(body='<p>Own</p>'), admin, db)
+    assert templates.lead_templates('a', admin, db, channel='email')['items'][0]['subject'].startswith('Your move on')
+    # An email template needs a subject; a template stays a text or an email.
+    with pytest.raises(ValidationError):
+        templates.TemplateInput(channel='email', name='No subject', body='<p>x</p>')
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        templates.update_template(text['id'], templates.TemplateInput(channel='email', name='Text', subject='s', body='x'), admin, db)
+    assert refused.value.status_code == 400
+
+
 def test_deleting_a_template_removes_company_texts(setup):
     from models import MessageTemplateOverride
     templates, db, admin = setup
