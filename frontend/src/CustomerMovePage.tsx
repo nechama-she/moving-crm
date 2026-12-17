@@ -247,6 +247,7 @@ export default function CustomerMovePage() {
   const [reportState,setReportState]=useState<'idle'|'running'|'done'>('idle');
   const [startingReport, setStartingReport] = useState(false);
   const reportStartPending = useRef(false);
+  const [confirmRebuild, setConfirmRebuild] = useState(false);
   const [reportNotice,setReportNotice]=useState('');
   const [resendAt,setResendAt]=useState(0),[clock,setClock]=useState(Date.now());
   const [showQuestions, setShowQuestions] = useState(false);
@@ -1369,6 +1370,28 @@ export default function CustomerMovePage() {
     setVerifyRound(round => round + 1);
     setError('Your contact details changed. Please verify with your new phone or email.');
   }
+  async function startReport() {
+    if (!data) return;
+    const hasVideo = (data.editable_files || data.files).some(file => file.content_type?.startsWith('video/'));
+    reportStartPending.current = true;
+    setStartingReport(true);
+    setReportState('running');
+    setReportNotice('');
+    try {
+      await call('/generate-inventory-report', {});
+      setReportState('done');
+      setReportNotice(hasVideo
+        ? "Your video inventory report usually takes 5 to 15 minutes. Return to this page to check when it's ready."
+        : "Your report combines your files and saved list into one inventory and estimate.");
+      void refreshDetails();
+    } catch (err) {
+      setReportState('idle');
+      setError((err as Error).message);
+    } finally {
+      reportStartPending.current = false;
+      setStartingReport(false);
+    }
+  }
 
   return (
     <div className="customer-move" style={paletteStyle}>
@@ -1568,29 +1591,11 @@ export default function CustomerMovePage() {
                       type="button"
                       className="slds-button cm-primary cm-spark-btn"
                       disabled={!sectionReady('inventory', 'media') || busy || startingReport || data.spark?.status === 'queued' || data.spark?.status === 'running' || files.some(file => file.status !== 'Uploaded') || readOnly}
-                      onClick={async () => {
+                      onClick={() => {
                         if (reportStartPending.current || data.spark?.status === 'queued' || data.spark?.status === 'running') return;
-                        // A click by mistake would rebuild the inventory and hold it for up to 15 minutes: asked first when there is one.
-                        if ((inventorySummary ? !!inventorySummary.items : data.spark?.status === 'completed')
-                          && !window.confirm("This will create your inventory again from your media files. It takes up to 15 minutes, and it can't be stopped once it starts.\n\nAre you sure you want to continue?")) return;
-                        reportStartPending.current = true;
-                        setStartingReport(true);
-                        setReportState('running');
-                        setReportNotice('');
-                        try {
-                          await call('/generate-inventory-report', {});
-                          setReportState('done');
-                          setReportNotice((data.editable_files || data.files).some(file => file.content_type?.startsWith('video/'))
-                            ? "Your video inventory report usually takes 5 to 15 minutes. Return to this page to check when it's ready."
-                            : "Your report combines your files and saved list into one inventory and estimate.");
-                          void refreshDetails();
-                        } catch (err) {
-                          setReportState('idle');
-                          setError((err as Error).message);
-                        } finally {
-                          reportStartPending.current = false;
-                          setStartingReport(false);
-                        }
+                        // A new report replaces the items the last media report made (the customer's own stay): asked first when there are some.
+                        if (data.report_history?.some(report => report.status === 'completed' && report.source !== 'manual')) setConfirmRebuild(true);
+                        else void startReport();
                       }}
                     >
                       {startingReport ? 'Starting report...' : data.spark?.status === 'queued' || data.spark?.status === 'running' ? 'Report running...' : data.spark ? 'Update report & estimate' : 'Generate report & get estimate'}
@@ -1988,6 +1993,22 @@ export default function CustomerMovePage() {
 
                   </div>
                   {<small className="cm-answer-autosave-note" role="status" aria-live="polite">{readOnly ? '' : answersSaving ? 'Saving...' : failedAnswers.current.size ? 'Could not save all answers. Please retry.' : answerSaveStarted ? <><span className="cm-save-check" aria-hidden="true">&#10003;</span> Saved</> : 'Your answers save automatically.'}</small>}
+                </div>
+              </div>
+            )}
+            {confirmRebuild && (
+              <div className="cm-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="cm-rebuild-title" onClick={event => { if (event.target === event.currentTarget) setConfirmRebuild(false); }} onKeyDown={event => { if (event.key === 'Escape') setConfirmRebuild(false); }}>
+                <div className="cm-modal-card cm-confirm-card">
+                  <div className="cm-modal-header">
+                    <div>
+                      <h3 id="cm-rebuild-title">Create your inventory again?</h3>
+                      <p>This will create your inventory again from your media files. It takes up to 15 minutes, and it can't be stopped once it starts.</p>
+                    </div>
+                  </div>
+                  <div className="cm-modal-footer">
+                    <button type="button" className="cm-secondary-btn" autoFocus onClick={() => setConfirmRebuild(false)}>Cancel</button>
+                    <button type="button" className="slds-button cm-primary" onClick={() => { setConfirmRebuild(false); void startReport(); }}>Yes, continue</button>
+                  </div>
                 </div>
               </div>
             )}
