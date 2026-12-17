@@ -98,6 +98,10 @@ def migrate() -> None:
     with engine.begin() as connection:
         add_column(connection, 'message_templates', 'company_id', "VARCHAR(36) REFERENCES companies(id) ON DELETE CASCADE")
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_message_templates_company_id ON message_templates (company_id)"))
+    # The lead priorities each duplication rule does not copy. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        from models import LeadDuplicationRuleExcludedPriority
+        LeadDuplicationRuleExcludedPriority.__table__.create(connection, checkfirst=True)
 
 
 # Per lead, its Messenger and Instagram chats connected in the CRM (communication_associations).
