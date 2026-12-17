@@ -69,6 +69,8 @@ def _process(body: dict) -> dict:
         json={
             "company_id": matches[0]["id"],
             "referral_source": target_referral_source,
+            # An admin's approval or Run now copies whatever the priority; a scheduled copy follows the rule.
+            "skip_excluded_priority": not body.get("approved"),
         },
         headers=headers,
         timeout=40,
@@ -78,6 +80,9 @@ def _process(body: dict) -> dict:
             f"Moving CRM HTTP {copy_response.status_code}: {copy_response.text[:1000]}"
         )
     result = copy_response.json()
+    if result.get("skipped"):
+        logger.info("Skipped duplicating lead %s to %s: %s", lead_id, target_company_name, result["skipped"])
+        return {"status": "priority_excluded", "reason": result["skipped"]}
     logger.info("Duplicated lead %s to %s through Moving CRM", lead_id, target_company_name)
     return {
         "status": "created",
@@ -88,13 +93,13 @@ def _process(body: dict) -> dict:
     }
 
 
-def _record_result(body, error=None, awaiting_approval=False):
-    """Keep failed schedules visible; remove them only after a confirmed copy."""
+def _record_result(body, error=None, awaiting_approval=False, skipped=""):
+    """Keep failed and skipped schedules visible; remove them only after a confirmed copy."""
     name = body.get("schedule_name")
     if not name:
         return
     scheduler = boto3.client("scheduler")
-    if error is None and not awaiting_approval:
+    if error is None and not awaiting_approval and not skipped:
         scheduler.delete_schedule(Name=name, GroupName="default")
         return
     schedule = scheduler.get_schedule(Name=name, GroupName="default")
@@ -104,12 +109,13 @@ def _record_result(body, error=None, awaiting_approval=False):
         "State", "KmsKeyArn", "Target", "FlexibleTimeWindow",
     ) if key in schedule}
     settings["Target"] = {**settings["Target"], "Input": json.dumps(body)}
-    if awaiting_approval:
+    if awaiting_approval or skipped:
         settings["State"] = "DISABLED"
     scheduler.update_schedule(
         Name=name, GroupName="default", **settings,
         ActionAfterCompletion="NONE",
-        Description="Awaiting duplication approval" if awaiting_approval else ("Duplication failed: " + str(error))[:512],
+        Description="Awaiting duplication approval" if awaiting_approval
+        else ("Duplication skipped: " + skipped)[:512] if skipped else ("Duplication failed: " + str(error))[:512],
     )
 
 
@@ -123,7 +129,8 @@ def _run(body):
             logger.exception("Could not save duplication failure on its schedule")
         raise
     try:
-        _record_result(body, awaiting_approval=result.get("status") == "awaiting_approval")
+        _record_result(body, awaiting_approval=result.get("status") == "awaiting_approval",
+                       skipped=result["reason"] if result.get("status") == "priority_excluded" else "")
     except Exception:
         # Do not retry a successful copy because schedule cleanup failed.
         logger.exception("Copy succeeded but its pending schedule could not be removed")

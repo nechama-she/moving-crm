@@ -358,6 +358,16 @@ class LeadDuplicationRule(Base):
 
     source_company = relationship("Company", foreign_keys=[source_company_id])
     target_company = relationship("Company", foreign_keys=[target_company_id])
+    excluded_priorities = relationship("LeadDuplicationRuleExcludedPriority", cascade="all, delete-orphan",
+                                       passive_deletes=True, lazy="selectin", order_by="LeadDuplicationRuleExcludedPriority.priority")
+
+
+class LeadDuplicationRuleExcludedPriority(Base):
+    """A lead priority a duplication rule does not copy (Settings > Duplication rules): its copy is skipped."""
+    __tablename__ = "lead_duplication_rule_excluded_priorities"
+
+    rule_id = Column(String(36), ForeignKey("lead_duplication_rules.id", ondelete="CASCADE"), primary_key=True)
+    priority = Column(Integer, ForeignKey("lead_priorities.number", ondelete="CASCADE"), primary_key=True)
 
 
 class SmartMovingReferralSource(Base):

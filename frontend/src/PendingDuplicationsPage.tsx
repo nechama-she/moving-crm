@@ -15,6 +15,7 @@ type PendingDuplication = {
   created_at: string;
   is_sample?: boolean;
   error?: string;
+  skipped?: string;
   requires_approval?: boolean;
 };
 
@@ -253,7 +254,11 @@ export default function PendingDuplicationsPage() {
                       ) : <strong>{item.lead_name || "Unknown lead"}</strong>}
                       {item.is_sample ? <span style={demoBadge}>DEV SAMPLE</span> : null}
                       {item.requires_approval && <div style={{ marginTop: 8, color: '#825101', fontWeight: 600 }}>Awaiting approval - will not duplicate automatically</div>}
-                      {item.error ? (
+                      {item.skipped ? (
+                        <div role="status" style={{ marginTop: 8, padding: 8, borderLeft: "3px solid #706e6b", background: "#f3f3f3", color: "#3e3e3c", overflowWrap: "anywhere" }}>
+                          <strong>Duplication skipped</strong><div>{item.skipped}</div>
+                        </div>
+                      ) : item.error ? (
                         <div role="status" style={{ marginTop: 8, padding: 8, borderLeft: "3px solid #ba0517", background: "#fef1ee", color: "#8e030f", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                           <strong>Duplication failed</strong><div>{item.error}</div>
                         </div>

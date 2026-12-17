@@ -48,7 +48,7 @@ from libs.smartmoving.client import (
     finish_request_capture,
     update_opportunity_salesperson,
 )
-from models import Lead, LeadContact, LeadPayment, contact_key, lead_estimated_total, LeadUpdateLog, User, UserCompany, Company, OutreachEvent, AdminUnavailability, AdminUnavailabilityRep, RepAvailabilityWindow, AutoAssignEvent, LeadAttachment, DispatchCalendarDay, LeadJob, LeadJobCharge, Followup, SentMessage, Task, AppSetting, LeadDuplicationRule, MessageState, MissedCallState, CommunicationAssociation, PublicMoveAccess, job_number
+from models import Lead, LeadContact, LeadPayment, contact_key, lead_estimated_total, LeadUpdateLog, User, UserCompany, Company, OutreachEvent, AdminUnavailability, AdminUnavailabilityRep, RepAvailabilityWindow, AutoAssignEvent, LeadAttachment, DispatchCalendarDay, LeadJob, LeadJobCharge, Followup, SentMessage, Task, AppSetting, LeadDuplicationRule, LeadDuplicationRuleExcludedPriority, LeadPriority, MessageState, MissedCallState, CommunicationAssociation, PublicMoveAccess, job_number
 from realtime import publish_realtime_event
 from referral_assignment_rules import configured_rep_ids_for_referral
 from routes.templates import complete_message, get_company_template
@@ -760,6 +760,8 @@ def list_pending_lead_duplications(
             "created_at": detail.get("CreationDate") or schedule.get("CreationDate"),
             "error": (detail.get("Description") or "").removeprefix("Duplication failed: ")
                      if (detail.get("Description") or "").startswith("Duplication failed: ") else "",
+            "skipped": (detail.get("Description") or "").removeprefix("Duplication skipped: ")
+                       if (detail.get("Description") or "").startswith("Duplication skipped: ") else "",
         })
 
     items.sort(key=lambda item: item["fire_at"])
@@ -1795,6 +1797,8 @@ class CopyLeadRequest(BaseModel):
     company_id: str
     referral_source: str = ""
     assigned_to: str = ""
+    # A scheduled duplication (not an admin's own copy): skipped when its rule excludes the lead's priority.
+    skip_excluded_priority: bool = False
 
 
 class NewCrmLead(BaseModel):
@@ -2056,6 +2060,23 @@ def copy_lead(
             ),
         )
     referral_source = _clean_optional_text(body.referral_source) or f"Facebook-{target_company.name}-HHG"
+    if body.skip_excluded_priority:
+        # The lead's priority now, as the rule that scheduled this copy excludes it or not.
+        excluded = (
+            db.query(LeadPriority.number, LeadPriority.label)
+            .join(LeadDuplicationRuleExcludedPriority, LeadDuplicationRuleExcludedPriority.priority == LeadPriority.number)
+            .join(LeadDuplicationRule, LeadDuplicationRule.id == LeadDuplicationRuleExcludedPriority.rule_id)
+            .filter(
+                LeadPriority.number == (source_lead.priority or 0),
+                LeadDuplicationRule.source_company_id == source_lead.company_id,
+                LeadDuplicationRule.source_referral_source == source_lead.referral_source,
+                LeadDuplicationRule.target_company_id == target_company.id,
+                LeadDuplicationRule.target_referral_source == referral_source,
+            )
+            .first()
+        )
+        if excluded:
+            return {"ok": True, "skipped": f"Priority {excluded.number} ({excluded.label}) is excluded by the rule"}
     copied_lead, creation_result = create_lead_through_copy_path(
         db=db,
         target_company=target_company,

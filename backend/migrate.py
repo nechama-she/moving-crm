@@ -98,6 +98,10 @@ def migrate() -> None:
     with engine.begin() as connection:
         add_column(connection, 'message_templates', 'company_id', "VARCHAR(36) REFERENCES companies(id) ON DELETE CASCADE")
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_message_templates_company_id ON message_templates (company_id)"))
+    # The lead priorities each duplication rule does not copy. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        from models import LeadDuplicationRuleExcludedPriority
+        LeadDuplicationRuleExcludedPriority.__table__.create(connection, checkfirst=True)
     # admin@gorillamove.com was locked out: a temporary password (given to them; they choose their own at their next
     # login). Only the existing account's password changes. Once ever per database, kept by its app_settings row, so a
     # later deploy never undoes the password they chose. Remove after a deploy ran it.
