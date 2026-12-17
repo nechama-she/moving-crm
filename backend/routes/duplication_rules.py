@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from auth import require_admin
 from database import get_db
-from models import Company, Lead, LeadDuplicationRule, User
+from models import Company, Lead, LeadDuplicationRule, LeadDuplicationRuleExcludedPriority, LeadPriority, User
 
 
 router = APIRouter(prefix="/api/lead-duplication-rules", tags=["Lead Duplication Rules"])
@@ -18,6 +18,8 @@ class RuleBody(BaseModel):
     target_referral_source: str
     delay_minutes: int = Field(ge=0, le=525600)
     active: bool = True
+    # Priorities this rule does not copy: their copy is skipped (and stays in Pending as skipped).
+    excluded_priorities: list[int] = Field(default_factory=list, max_length=100)
 
 
 def _serialize(rule: LeadDuplicationRule) -> dict:
@@ -31,6 +33,7 @@ def _serialize(rule: LeadDuplicationRule) -> dict:
         "target_referral_source": rule.target_referral_source,
         "delay_minutes": rule.delay_minutes,
         "active": rule.active,
+        "excluded_priorities": [row.priority for row in rule.excluded_priorities],
     }
 
 
@@ -45,7 +48,20 @@ def _validate(body: RuleBody, db: Session) -> tuple[Company, Company, str, str]:
     target_referral = body.target_referral_source.strip()
     if not source_referral or not target_referral:
         raise HTTPException(status_code=400, detail="Source and target campaigns are required")
+    excluded = set(body.excluded_priorities)
+    if excluded and db.query(LeadPriority.number).filter(LeadPriority.number.in_(excluded)).count() != len(excluded):
+        raise HTTPException(status_code=400, detail="Excluded priorities must be from the priority list")
     return source, target, source_referral, target_referral
+
+
+def _set_excluded(rule: LeadDuplicationRule, priorities: list[int]) -> None:
+    """Only the priorities that changed are added or removed."""
+    wanted = set(priorities)
+    for row in list(rule.excluded_priorities):
+        if row.priority not in wanted:
+            rule.excluded_priorities.remove(row)
+    have = {row.priority for row in rule.excluded_priorities}
+    rule.excluded_priorities.extend(LeadDuplicationRuleExcludedPriority(priority=number) for number in sorted(wanted - have))
 
 
 @router.get("")
@@ -94,6 +110,7 @@ def create_rule(body: RuleBody, _: User = Depends(require_admin), db: Session = 
         delay_minutes=body.delay_minutes,
         active=body.active,
     )
+    _set_excluded(rule, body.excluded_priorities)
     db.add(rule)
     try:
         db.commit()
@@ -118,6 +135,7 @@ def update_rule(rule_id: str, body: RuleBody, _: User = Depends(require_admin), 
     rule.target_referral_source = target_referral
     rule.delay_minutes = body.delay_minutes
     rule.active = body.active
+    _set_excluded(rule, body.excluded_priorities)
     try:
         db.commit()
     except IntegrityError:

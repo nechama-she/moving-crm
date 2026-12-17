@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
+import { PRIORITY_LABELS } from "./leadUtils";
 
 type Company = { id: string; name: string };
 type Rule = {
@@ -13,6 +14,7 @@ type Rule = {
   target_referral_source: string;
   delay_minutes: number;
   active: boolean;
+  excluded_priorities: number[];
 };
 type FormState = Omit<Rule, "id" | "source_company_name" | "target_company_name">;
 
@@ -23,6 +25,7 @@ const blankForm: FormState = {
   target_referral_source: "",
   delay_minutes: 480,
   active: true,
+  excluded_priorities: [],
 };
 
 async function responseError(response: Response): Promise<string> {
@@ -112,6 +115,7 @@ export default function LeadDuplicationRulesPage() {
       target_referral_source: rule.target_referral_source,
       delay_minutes: rule.delay_minutes,
       active: rule.active,
+      excluded_priorities: rule.excluded_priorities,
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -168,6 +172,7 @@ export default function LeadDuplicationRulesPage() {
         target_referral_source: rule.target_referral_source,
         delay_minutes: rule.delay_minutes,
         active: !rule.active,
+        excluded_priorities: rule.excluded_priorities,
       }),
     });
     if (!response.ok) {
@@ -218,6 +223,22 @@ export default function LeadDuplicationRulesPage() {
             <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} /> Enabled
           </label>
         </div>
+        {/* Read here, not when the file loads: PRIORITY_LABELS is filled when the app opens. */}
+        {Object.keys(PRIORITY_LABELS).length ? (
+          <fieldset style={priorityBox}>
+            <legend style={{ padding: "0 4px", color: "#181818", fontSize: 13, fontWeight: 600 }}>Don't duplicate leads with priority</legend>
+            {Object.entries(PRIORITY_LABELS).map(([number, name]) => (
+              <label key={number} style={priorityOption}>
+                <input type="checkbox" checked={form.excluded_priorities.includes(Number(number))}
+                  onChange={(e) => setForm({ ...form, excluded_priorities: e.target.checked
+                    ? [...form.excluded_priorities, Number(number)]
+                    : form.excluded_priorities.filter((value) => value !== Number(number)) })} />
+                {number} - {name}
+              </label>
+            ))}
+            <span style={{ width: "100%", color: "#706e6b", fontSize: 12 }}>Checked when the copy is due: it is skipped, and stays in Pending Duplications as skipped.</span>
+          </fieldset>
+        ) : null}
         <div style={actions}>
           <button className="slds-button" type="submit" disabled={saving} style={primaryButton}>{saving ? "Saving..." : editingId ? "Save Changes" : "Add Rule"}</button>
           {editingId ? <button className="slds-button" type="button" onClick={cancelEdit} style={secondaryButton}>Cancel</button> : null}
@@ -228,15 +249,16 @@ export default function LeadDuplicationRulesPage() {
         <h2 style={cardTitle}>Configured Rules ({rules.length})</h2>
         <div style={{ overflowX: "auto" }}>
           <table style={table}>
-            <thead><tr><th style={th}>Source</th><th style={th}>Source Campaign</th><th style={th}>Duplicate To</th><th style={th}>Target Campaign</th><th style={th}>Delay</th><th style={th}>Status</th><th style={th}>Actions</th></tr></thead>
+            <thead><tr><th style={th}>Source</th><th style={th}>Source Campaign</th><th style={th}>Duplicate To</th><th style={th}>Target Campaign</th><th style={th}>Delay</th><th style={th}>Skipped priorities</th><th style={th}>Status</th><th style={th}>Actions</th></tr></thead>
             <tbody>
               {rules.map((rule) => <tr key={rule.id} style={{ opacity: rule.active ? 1 : 0.6 }}>
                 <td style={td}>{rule.source_company_name}</td><td style={td}>{rule.source_referral_source}</td><td style={td}>{rule.target_company_name}</td><td style={td}>{rule.target_referral_source}</td><td style={td}>{formatDelay(rule.delay_minutes)}</td>
+                <td style={td}>{rule.excluded_priorities.length ? rule.excluded_priorities.map((number) => `${number} - ${PRIORITY_LABELS[String(number)] || ""}`).join(", ") : "None"}</td>
                 <td style={td}><button className="slds-button" type="button" onClick={() => void toggle(rule)} style={statusButton}>{rule.active ? "Enabled" : "Disabled"}</button></td>
                 <td style={{ ...td, whiteSpace: "nowrap" }}><button className="slds-button" type="button" onClick={() => editRule(rule)} style={linkButton}>Edit</button><button className="slds-button" type="button" onClick={() => void remove(rule)} style={{ ...linkButton, color: "#ba0517" }}>Delete</button></td>
               </tr>)}
-              {!loading && rules.length === 0 ? <tr><td colSpan={7} style={{ ...td, textAlign: "center", color: "#706e6b", padding: 30 }}>No duplication rules configured.</td></tr> : null}
-              {loading ? <tr><td colSpan={7} style={{ ...td, textAlign: "center", padding: 30 }}>Loading rules...</td></tr> : null}
+              {!loading && rules.length === 0 ? <tr><td colSpan={8} style={{ ...td, textAlign: "center", color: "#706e6b", padding: 30 }}>No duplication rules configured.</td></tr> : null}
+              {loading ? <tr><td colSpan={8} style={{ ...td, textAlign: "center", padding: 30 }}>Loading rules...</td></tr> : null}
             </tbody>
           </table>
         </div>
@@ -252,6 +274,8 @@ const card: React.CSSProperties = { background: "#fff", border: "1px solid #dddb
 const cardTitle: React.CSSProperties = { color: "#032d60", fontSize: 16, margin: "0 0 14px" };
 const formGrid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 };
 const label: React.CSSProperties = { display: "flex", flexDirection: "column", gap: 6, color: "#181818", fontSize: 13, fontWeight: 600 };
+const priorityBox: React.CSSProperties = { marginTop: 14, border: "1px solid #e5e5e5", borderRadius: 4, padding: "10px 12px", display: "flex", flexWrap: "wrap", gap: "8px 18px" };
+const priorityOption: React.CSSProperties = { display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "#181818" };
 const input: React.CSSProperties = { minHeight: 38, border: "1px solid #c9c7c5", borderRadius: 4, padding: "7px 10px", boxSizing: "border-box", background: "#fff" };
 const actions: React.CSSProperties = { display: "flex", gap: 8, marginTop: 16 };
 const primaryButton: React.CSSProperties = { border: 0, borderRadius: 4, padding: "9px 16px", background: "#0176d3", color: "#fff", fontWeight: 600, cursor: "pointer" };
