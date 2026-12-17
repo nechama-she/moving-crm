@@ -42,3 +42,12 @@ def test_rep_updates_only_their_own_lead(monkeypatch):
         leads._apply_lead_update('mine', leads.LeadUpdate(full_name='Changed'), rep, db)
         db.expire_all()
         assert db.get(Lead, 'mine').full_name == 'Changed'
+
+
+def test_rep_reaches_tasks_and_followups_only_on_their_own_lead():
+    from types import SimpleNamespace
+    from routes.tasks import _can_see_lead
+    rep = SimpleNamespace(id='rep', role='sales_rep')
+    assert _can_see_lead(rep, SimpleNamespace(assigned_to='other', company_id='co'), None) is False
+    admin = SimpleNamespace(id='admin', role='admin')
+    assert _can_see_lead(admin, SimpleNamespace(assigned_to='other', company_id='co'), None) is True
