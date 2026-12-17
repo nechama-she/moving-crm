@@ -1570,6 +1570,9 @@ export default function CustomerMovePage() {
                       disabled={!sectionReady('inventory', 'media') || busy || startingReport || data.spark?.status === 'queued' || data.spark?.status === 'running' || files.some(file => file.status !== 'Uploaded') || readOnly}
                       onClick={async () => {
                         if (reportStartPending.current || data.spark?.status === 'queued' || data.spark?.status === 'running') return;
+                        // A click by mistake would rebuild the inventory and hold it for up to 15 minutes: asked first when there is one.
+                        if ((inventorySummary ? !!inventorySummary.items : data.spark?.status === 'completed')
+                          && !window.confirm("This will create your inventory again from your media files. It takes up to 15 minutes, and it can't be stopped once it starts.\n\nAre you sure you want to continue?")) return;
                         reportStartPending.current = true;
                         setStartingReport(true);
                         setReportState('running');
