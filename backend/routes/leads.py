@@ -4518,6 +4518,9 @@ def _apply_lead_update(
     visibility = _company_or_calendar_leads(user, company_ids)
     if user.role == "admin":
         visibility = or_(visibility, Lead.company_id.is_(None))
+    elif user.role == "sales_rep":
+        # A sales rep changes only the leads assigned to them, as only those open for them.
+        visibility = and_(visibility, Lead.assigned_to == user.id)
     lead = db.query(Lead).filter(Lead.id == lead_id, visibility).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")

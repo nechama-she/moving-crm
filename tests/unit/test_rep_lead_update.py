@@ -1,0 +1,44 @@
+"""A sales rep changes only the leads assigned to them: another rep's lead in the same company is not found."""
+import importlib
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'backend'), str(ROOT)]
+os.environ.setdefault('JWT_SECRET', 'test-only-secret-with-at-least-32-characters')
+
+
+def test_rep_updates_only_their_own_lead(monkeypatch):
+    from fastapi import HTTPException
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from models import Base, Company, Lead, User, UserCompany
+    for name in list(sys.modules):
+        if name in ('database', 'routes.leads', 'libs') or name.startswith('libs.'):
+            monkeypatch.delitem(sys.modules, name)
+    leads = importlib.import_module('routes.leads')
+    for hook in ('_sync_smartmoving_job_details', 'publish_realtime_event'):
+        monkeypatch.setattr(leads, hook, lambda *args, **kwargs: None)
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(Company(id='co', name='Movers 95', timezone='America/New_York'))
+        for rep in ('rep', 'other'):
+            db.add(User(id=rep, name=rep, email=f'{rep}@example.com', password_hash='x', role='sales_rep'))
+        db.flush()
+        for rep in ('rep', 'other'):
+            db.add(UserCompany(user_id=rep, company_id='co'))
+        db.add(Lead(id='mine', full_name='Mine', company_id='co', status='new', assigned_to='rep'))
+        db.add(Lead(id='theirs', full_name='Theirs', company_id='co', status='new', assigned_to='other'))
+        db.commit()
+        rep = db.get(User, 'rep')
+        with pytest.raises(HTTPException) as error:
+            leads._apply_lead_update('theirs', leads.LeadUpdate(full_name='Changed'), rep, db)
+        assert error.value.status_code == 404
+        assert db.get(Lead, 'theirs').full_name == 'Theirs'
+        leads._apply_lead_update('mine', leads.LeadUpdate(full_name='Changed'), rep, db)
+        db.expire_all()
+        assert db.get(Lead, 'mine').full_name == 'Changed'
