@@ -112,7 +112,19 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
       const form = new FormData();
       form.append("to", to);
       form.append("subject", subject.trim());
-      form.append("html", html);
+      // Each picture written into the email (such as the company logo) goes beside it as an image, its HTML pointing to it
+      // (cid:inline-<n>): the firewall blocks a request with a data: image in it. The same picture twice is sent once.
+      const inline = new Map<string, string>();
+      form.append("html", html.replace(/src=(["'])data:(image\/(?:png|jpe?g|gif|webp));base64,([A-Za-z0-9+/=\s]+)\1/gi, (_, quote: string, type: string, data: string) => {
+        let name = inline.get(data);
+        if (!name) {
+          name = `inline-${inline.size + 1}`;
+          inline.set(data, name);
+          const bytes = Uint8Array.from(atob(data.replace(/\s/g, "")), char => char.charCodeAt(0));
+          form.append("inline_images", new Blob([bytes], { type: type.toLowerCase() === "image/jpg" ? "image/jpeg" : type.toLowerCase() }), name);
+        }
+        return `src=${quote}cid:${name}${quote}`;
+      }));
       if (replyTo) form.append("reply_to", replyTo);
       for (const ref of picked) form.append("lead_files", ref);
       for (const file of uploads) form.append("files", file, file.name);

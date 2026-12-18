@@ -479,11 +479,28 @@ class LeadEmail(BaseModel):
     lead_files: list[str] = Field(default=[], max_length=50)
     # Files uploaded from the computer.
     files: list[UploadFile] = Field(default=[], max_length=50)
+    # The pictures in the email (such as the company logo), each named inline-<n>, its HTML pointing to cid:inline-<n>.
+    inline_images: list[UploadFile] = Field(default=[], max_length=20)
 
 
 # Gmail sends at most 25 MB of attachments.
 ATTACHMENTS_LIMIT = 25 * 1024 * 1024
 ATTACHMENTS_TOO_BIG = "The attachments are over 25 MB in total. Remove some and send again."
+INLINE_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+
+def _with_inline_images(html, uploads):
+    """The email's pictures, sent beside it (inline_images), back in its HTML as data: images, which the sending makes
+    inline parts. They come apart from the HTML because the firewall blocks a request with a data: image written in it."""
+    import base64
+    import re
+    for upload in uploads:
+        name, content_type = upload.filename or "", (upload.content_type or "").lower()
+        if not re.fullmatch(r"inline-\d{1,3}", name) or content_type not in INLINE_IMAGE_TYPES:
+            raise HTTPException(400, "A picture in the email could not be read. Remove it and send again.")
+        source = f"data:{content_type};base64,{base64.b64encode(upload.file.read()).decode()}"
+        html = re.sub(rf"cid:{name}(?=[\"'])", lambda _: source, html)
+    return html
 
 
 def _lead_file(ref, lead, user, db):
@@ -547,10 +564,11 @@ def send_lead_email(lead_id: str, body: Annotated[LeadEmail, Form()], user: User
     company = _company_for(lead, db)
     if company is None or not (company.sender_email or "").strip():
         raise HTTPException(400, "This lead's company has no sender email set up, so the email can't be sent.")
-    subject, text = body.subject.strip(), _html_to_text(body.html)
     # Over the limit by their sizes alone: refused before any file is read.
-    if sum(upload.size or 0 for upload in body.files) > ATTACHMENTS_LIMIT:
+    if sum(upload.size or 0 for upload in [*body.files, *body.inline_images]) > ATTACHMENTS_LIMIT:
         raise HTTPException(400, ATTACHMENTS_TOO_BIG)
+    html = _with_inline_images(body.html, body.inline_images)
+    subject, text = body.subject.strip(), _html_to_text(html)
     attachments = [(upload.filename or "attachment", upload.file.read(), upload.content_type or "") for upload in body.files]
     attachments += [_lead_file(ref, lead, user, db) for ref in dict.fromkeys(body.lead_files)]
     if sum(len(content) for _, content, _ in attachments) > ATTACHMENTS_LIMIT:
@@ -559,11 +577,11 @@ def send_lead_email(lead_id: str, body: Annotated[LeadEmail, Form()], user: User
         if gmail_mail.uses_gmail(company):
             # A reply goes in a Gmail thread; an email the CRM sent by SES before has none.
             thread = answered if answered is not None and not answered.gmail_message_id.startswith(SES_EMAIL) else None
-            email = gmail_mail.send(company, to, subject, text, body.html, lead=lead, reply_to=thread, attachments=attachments)
+            email = gmail_mail.send(company, to, subject, text, html, lead=lead, reply_to=thread, attachments=attachments)
         elif attachments:
             raise HTTPException(400, "Attachments are sent through the company's Gmail: connect Gmail in the company's settings.")
         else:
-            message_id = SES_EMAIL + send_company_email(to, subject, text, company, body.html)
+            message_id = SES_EMAIL + send_company_email(to, subject, text, company, html)
             email = gmail_mail.save_sent(company, lead, message_id, answered.thread_id if answered else message_id, to, subject, text)
     except gmail_mail.SendError as failed:
         # The Email tab shows the mail service's own error, whole.
