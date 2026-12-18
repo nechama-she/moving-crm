@@ -95,7 +95,7 @@ def _templates(db, channel, company_id=None):
 
 
 @router.get("/message-templates")
-def list_templates(company_id: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db),
+def list_templates(company_id: str = "", user: User = Depends(require_admin), db: Session = Depends(get_db),
                    channel: Channel = "sms"):
     """The channel's templates (texts or emails) for every company with their default text; when a company is chosen,
     its own text for them and the company's own templates too. And the fields the @ list offers."""

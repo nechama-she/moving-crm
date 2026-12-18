@@ -133,3 +133,19 @@ def test_a_new_customer_email_is_a_notice_for_admins_and_for_each_leads_rep(monk
     # Each rep: only the email on their own lead, and the count of their own unanswered emails.
     assert {rep: ([notice['client'] for notice in event['emails']], event['unanswered']) for rep, event in reps.items()} == {
         'eli': (['Josie'], 1), 'avi': (['Pat'], 1)}
+
+    # A reply to Josie: Eli's count goes down with it (no new notice), and Avi gets nothing.
+    reply = message('m3', 'Gorilla Haulers <sales@gorillahaulers.com>')
+    reply.update(threadId='t-m1', labelIds=['SENT'])
+    reply['payload']['headers'].append({'name': 'To', 'value': 'josie@example.com'})
+    messages['m3'] = reply
+    published.clear()
+
+    def get_reply(company, path, **params):
+        if path == '/history':
+            return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {
+                'historyId': '3', 'history': [{'messagesAdded': [{'message': {'id': 'm3'}}]}]})
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: messages[path.split('/')[2]])
+    monkeypatch.setattr(gmail_mail, '_get', get_reply)
+    assert gmail_mail.sync_mailbox(db, db.get(Company, 'c1'), 3) == 1
+    assert [(event['user_ids'], event['unanswered'], event['emails']) for event in published if 'user_ids' in event] == [(['eli'], 0, [])]

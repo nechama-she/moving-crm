@@ -1673,25 +1673,14 @@ def get_assigned_rep_aircall_id(
 
 @router.get("/leads/by-leadgen/{leadgen_id}")
 def get_lead_by_leadgen(leadgen_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    company_ids = _get_user_company_ids(user, db)
-    lead = db.query(Lead).filter(Lead.leadgen_id == leadgen_id, Lead.company_id.in_(company_ids)).first()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
-    return lead.to_dict()
+    # The lead page's own check (it finds a lead by its leadgen id too): a sales rep only their own leads.
+    return _get_visible_lead_or_404(leadgen_id, user, db).to_dict()
 
 
 @router.get("/leads/by-smartmoving/{smartmoving_id}")
 def get_lead_by_smartmoving(smartmoving_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    company_ids = _get_user_company_ids(user, db)
-    lead = db.query(Lead).filter(Lead.smartmoving_id == smartmoving_id, Lead.company_id.in_(company_ids)).first()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
-    if user.role == "foreman" and not db.query(LeadJob.id).filter(
-        LeadJob.lead_id == lead.id,
-        LeadJob.foreman_id == user.id,
-    ).first():
-        raise HTTPException(status_code=404, detail="Lead not found")
-    return lead.to_dict()
+    # The shared check: a sales rep only their own leads, a foreman only leads with their job.
+    return _get_visible_lead_by_smartmoving_or_404(smartmoving_id, user, db).to_dict()
 
 
 @router.delete("/leads/by-smartmoving/{smartmoving_id}")

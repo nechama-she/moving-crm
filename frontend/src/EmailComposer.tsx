@@ -3,15 +3,34 @@ import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "./apiConfig";
 import { authHeaders } from "./AuthContext";
 import HtmlEmailEditor from "./HtmlEmailEditor";
+import ReportFileGallery from "./ReportFileGallery";
 
 // The email as the lead's Email tab shows it (GET/POST /api/leads/{id}/emails).
 export type SentEmail = { message_id: string; timestamp: number; platform: "email"; role: string; text: string; subject: string; from_address: string };
 // One of the lead's files as its Files show it: ref names it to the server (lead_files of POST /api/leads/{id}/emails).
-export type LeadFile = { ref: string; name: string; group: string };
+export type LeadFile = { ref: string; name: string; group: string; content_type?: string };
 
 // Gmail sends at most 25 MB of attachments.
 const ATTACHMENTS_LIMIT = 25 * 1024 * 1024;
 const MB = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+// An attachment's icon, as the customer page shows a file: a picture from the computer as itself, else the document
+// icon with the file's type.
+function FileIcon({ name, file }: { name: string; file?: File }) {
+  const [preview, setPreview] = useState("");
+  useEffect(() => {
+    if (!file?.type.startsWith("image/")) return;
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  if (preview) return <img className="crm-email-composer-file-icon" src={preview} alt="" />;
+  const type = name.includes(".") ? name.split(".").pop()!.slice(0, 4).toUpperCase() : "FILE";
+  return <span className="crm-email-composer-file-icon" aria-hidden="true">
+    <svg width="14" height="16" viewBox="0 0 24 28" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M4 1h10l6 6v20H4zM14 1v7h6M8 14h8M8 19h8" /></svg>
+    <small>{type}</small>
+  </span>;
+}
+
 const removeIcon = <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>;
 
 /** A new email to the lead, or a reply to one of its emails (replyTo, in its thread), from the lead's Email tab: sent
@@ -34,6 +53,8 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [templates, setTemplates] = useState<{ id: string; name: string; subject: string; text: string }[] | null>(null);
   const [templatesError, setTemplatesError] = useState("");
+  // A template picked while the email has text: the list asks before replacing it.
+  const [replacing, setReplacing] = useState<{ name: string; subject: string; text: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   const pickedFiles = leadFiles.filter(file => picked.includes(file.ref));
@@ -48,6 +69,7 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
   }
   async function toggleTemplates() {
     setAttachMenu(false);
+    setReplacing(null);
     if (templatesOpen) { setTemplatesOpen(false); return; }
     setTemplatesOpen(true);
     setTemplates(null);
@@ -61,11 +83,21 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
   }
   // A picked template fills the email (asking first when it already has text); a reply keeps its "Re:" subject, so it
   // stays in its thread.
-  function pickTemplate(template: { subject: string; text: string }) {
-    if (!empty && html !== template.text && !window.confirm("Replace the email you are writing with this template?")) return;
+  function pickTemplate(template: { name: string; subject: string; text: string }, confirmed = false) {
+    if (!confirmed && !empty && html !== template.text) { setReplacing(template); return; }
     setHtml(template.text);
     if (!replyTo) setSubject(template.subject);
+    setReplacing(null);
     setTemplatesOpen(false);
+  }
+  // A lead file's preview, as the customer page shows it (only its pictures and videos load one, when in view): a file
+  // through the customer page's preview, a signed PDF through its own link; a page document has none.
+  async function previewLeadFile(ref: string) {
+    const [kind, id] = ref.split(":");
+    const path = kind === "attachment" ? `customer-page/file-preview/${encodeURIComponent(id)}` : kind === "signed" ? `signed-pdfs/${encodeURIComponent(id)}/url` : "";
+    if (!path) return null;
+    const response = await fetch(`${API_BASE}/api/leads/${encodeURIComponent(leadId)}/${path}`, { headers: authHeaders(token) });
+    return response.ok ? ((await response.json()).url as string) || null : null;
   }
   function openLeadFiles() {
     setAttachMenu(false);
@@ -109,24 +141,23 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
     <div className="crm-email-composer-body"><HtmlEmailEditor value={html} onChange={setHtml} disabled={sending} placeholders={[]} /></div>
     {(uploads.length > 0 || pickedFiles.length > 0) && <ul className="crm-email-composer-attachments" aria-label="Attachments">
       {uploads.map((file, index) => <li key={`upload-${index}`}>
+        <FileIcon name={file.name} file={file} />
         <span title={file.name}>{file.name}</span><small>{MB(file.size)}</small>
         <button type="button" aria-label={`Remove ${file.name}`} title="Remove" disabled={sending} onClick={() => setUploads(previous => previous.filter((_, at) => at !== index))}>{removeIcon}</button>
       </li>)}
       {pickedFiles.map(file => <li key={file.ref}>
+        <FileIcon name={file.name} />
         <span title={file.name}>{file.name}</span><small>{file.group}</small>
         <button type="button" aria-label={`Remove ${file.name}`} title="Remove" disabled={sending} onClick={() => setPicked(previous => previous.filter(ref => ref !== file.ref))}>{removeIcon}</button>
       </li>)}
     </ul>}
     {pickerOpen && <section className="crm-email-composer-picker" aria-label="Lead files">
       <header><strong>Lead files</strong><button type="button" className="slds-button slds-button_neutral" onClick={() => setPickerOpen(false)}>Done</button></header>
-      {leadFilesLoading && !leadFiles.length ? <p>Loading files...</p> : !leadFiles.length ? <p>This lead has no files.</p> : groups.map(group => <fieldset key={group}>
-        <legend>{group}</legend>
-        {leadFiles.filter(file => file.group === group).map(file => <label key={file.ref}>
-          <input type="checkbox" checked={picked.includes(file.ref)} disabled={sending}
-            onChange={event => setPicked(previous => event.target.checked ? [...previous, file.ref] : previous.filter(ref => ref !== file.ref))} />
-          <span>{file.name}</span>
-        </label>)}
-      </fieldset>)}
+      {leadFilesLoading && !leadFiles.length ? <p>Loading files...</p> : !leadFiles.length ? <p>This lead has no files.</p> : <div className="crm-report-gallery">
+        {groups.map(group => <ReportFileGallery key={group} title={group} disabled={sending} selectedIds={picked} onSelectionChange={setPicked}
+          files={leadFiles.filter(file => file.group === group).map(file => ({ id: file.ref, name: file.name, content_type: file.content_type }))}
+          loadPreview={previewLeadFile} />)}
+      </div>}
     </section>}
     {error && <p role="alert" className="crm-email-composer-error">{error}</p>}
     <footer>
@@ -136,7 +167,14 @@ export default function EmailComposer({ leadId, token, to, subject: initialSubje
           Templates
         </button>
         {templatesOpen && <div role="listbox" aria-label="Email templates" className="crm-email-composer-templates">
-          {templatesError ? <p className="crm-email-composer-error">{templatesError}</p>
+          {replacing ? <div className="crm-email-composer-replace" role="alertdialog" aria-label="Replace the email">
+              <p>Replace the email you are writing with <strong>{replacing.name}</strong>?</p>
+              <div>
+                <button type="button" className="slds-button slds-button_neutral" autoFocus onClick={() => setReplacing(null)}>Cancel</button>
+                <button type="button" className="slds-button slds-button_brand" onClick={() => pickTemplate(replacing, true)}>Replace</button>
+              </div>
+            </div>
+            : templatesError ? <p className="crm-email-composer-error">{templatesError}</p>
             : templates === null ? <p>Loading templates...</p>
             : templates.length === 0 ? <p>No email templates yet. An admin can add them in Settings, Message templates.</p>
             : templates.map(template => <button key={template.id} type="button" role="option" aria-selected={false} onClick={() => pickTemplate(template)}>

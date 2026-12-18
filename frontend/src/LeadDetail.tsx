@@ -1870,14 +1870,16 @@ export default function LeadDetail() {
         ref: file.document ? `document:${job.id}:${file.id}` : `attachment:${file.id}`,
         name: file.history ? `${file.file_name} (earlier signing)` : file.file_name,
         group: `Job ${job.job_order} Files`,
+        content_type: file.content_type,
       })),
       ...(signedPdfs[job.id] || []).map((pdf) => ({
         ref: `signed:${pdf.id}`,
         name: `Signed ${pdf.title}${pdf.spot ? ` (signature ${pdf.spot})` : ""} - ${pdf.signer_name}, ${new Date(pdf.signed_at).toLocaleDateString()}`,
         group: `Job ${job.job_order} Files`,
+        content_type: "application/pdf",
       })),
     ]),
-    ...(groupedAttachments.__general__ || []).filter(attachable).map((file) => ({ ref: `attachment:${file.id}`, name: file.file_name, group: "Lead Files" })),
+    ...(groupedAttachments.__general__ || []).filter(attachable).map((file) => ({ ref: `attachment:${file.id}`, name: file.file_name, group: "Lead Files", content_type: file.content_type })),
   ];
   const conversationPanel = (
     user?.role === "admin" || chatUserId || instagramUserId || lead.phone_number ? (

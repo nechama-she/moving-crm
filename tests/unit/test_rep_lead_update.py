@@ -31,8 +31,9 @@ def test_rep_updates_only_their_own_lead(monkeypatch):
         db.flush()
         for rep in ('rep', 'other'):
             db.add(UserCompany(user_id=rep, company_id='co'))
-        db.add(Lead(id='mine', full_name='Mine', company_id='co', status='new', assigned_to='rep'))
-        db.add(Lead(id='theirs', full_name='Theirs', company_id='co', status='new', assigned_to='other'))
+        db.add(Lead(id='mine', full_name='Mine', company_id='co', status='new', assigned_to='rep', smartmoving_id='sm-mine', leadgen_id='lg-mine'))
+        db.add(Lead(id='theirs', full_name='Theirs', company_id='co', status='new', assigned_to='other', smartmoving_id='sm-theirs',
+                    leadgen_id='lg-theirs'))
         db.commit()
         rep = db.get(User, 'rep')
         with pytest.raises(HTTPException) as error:
@@ -42,6 +43,13 @@ def test_rep_updates_only_their_own_lead(monkeypatch):
         leads._apply_lead_update('mine', leads.LeadUpdate(full_name='Changed'), rep, db)
         db.expire_all()
         assert db.get(Lead, 'mine').full_name == 'Changed'
+        # Found by its SmartMoving or Facebook form id: the rep's own lead only.
+        assert leads.get_lead_by_smartmoving('sm-mine', rep, db)['id'] == 'mine'
+        assert leads.get_lead_by_leadgen('lg-mine', rep, db)['id'] == 'mine'
+        for lookup, key in ((leads.get_lead_by_smartmoving, 'sm-theirs'), (leads.get_lead_by_leadgen, 'lg-theirs')):
+            with pytest.raises(HTTPException) as error:
+                lookup(key, rep, db)
+            assert error.value.status_code == 404
 
 
 def test_rep_reaches_tasks_and_followups_only_on_their_own_lead():

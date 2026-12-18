@@ -729,8 +729,8 @@ def get_website_chat_messages(user_id: str, user: User = Depends(get_current_use
     one of their leads."""
     _check_inbox_user(user)
     found = _bot_chat_messages(WEBSITE_PLATFORM, user_id)
-    if user.role == "sales_rep" and not any(_rep_lead(db, user, lead_id) for lead_id in
-                                            {str(item["lead_id"]) for item in found["messages"] if item.get("lead_id")}):
+    lead_ids = {str(item["lead_id"]) for item in found["messages"] if item.get("lead_id")}
+    if user.role == "sales_rep" and not (lead_ids and db.query(Lead.id).filter(Lead.id.in_(lead_ids), Lead.assigned_to == user.id).first()):
         raise HTTPException(status_code=403, detail="This conversation is not on one of your leads")
     return found
 

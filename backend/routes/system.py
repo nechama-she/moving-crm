@@ -483,6 +483,7 @@ class LeadEmail(BaseModel):
 
 # Gmail sends at most 25 MB of attachments.
 ATTACHMENTS_LIMIT = 25 * 1024 * 1024
+ATTACHMENTS_TOO_BIG = "The attachments are over 25 MB in total. Remove some and send again."
 
 
 def _lead_file(ref, lead, user, db):
@@ -547,10 +548,13 @@ def send_lead_email(lead_id: str, body: Annotated[LeadEmail, Form()], user: User
     if company is None or not (company.sender_email or "").strip():
         raise HTTPException(400, "This lead's company has no sender email set up, so the email can't be sent.")
     subject, text = body.subject.strip(), _html_to_text(body.html)
+    # Over the limit by their sizes alone: refused before any file is read.
+    if sum(upload.size or 0 for upload in body.files) > ATTACHMENTS_LIMIT:
+        raise HTTPException(400, ATTACHMENTS_TOO_BIG)
     attachments = [(upload.filename or "attachment", upload.file.read(), upload.content_type or "") for upload in body.files]
     attachments += [_lead_file(ref, lead, user, db) for ref in dict.fromkeys(body.lead_files)]
     if sum(len(content) for _, content, _ in attachments) > ATTACHMENTS_LIMIT:
-        raise HTTPException(400, "The attachments are over 25 MB in total. Remove some and send again.")
+        raise HTTPException(400, ATTACHMENTS_TOO_BIG)
     try:
         if gmail_mail.uses_gmail(company):
             # A reply goes in a Gmail thread; an email the CRM sent by SES before has none.
