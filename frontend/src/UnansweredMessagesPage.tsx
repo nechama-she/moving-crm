@@ -39,6 +39,9 @@ type CustomerPageTab = "all" | "opened" | "code_requested" | "verified";
 // The work queue's cards in their default order; each user can put them in their own (QUEUE_CARDS in unanswered_messages.py).
 const QUEUE_CARDS = ["customer-page", "customer-chat", "messages", "emails", "calls", "leads", "followups", "signatures", "message-state", "missed-call-state", "first-contact-state"] as const;
 type QueueCard = typeof QUEUE_CARDS[number];
+// The CRM's own state tables: admins only (a sales rep neither sees nor loads them).
+const ADMIN_CARDS: QueueCard[] = ["message-state", "missed-call-state", "first-contact-state"];
+const ADMIN_TABS: QueueTab[] = ["message-state", "missed-call-state", "stale-state", "contact-history"];
 // The user's saved order, with any card it does not name in its default place: after the card before it by default.
 function arrangeCards(saved: string[]): QueueCard[] {
   const order = [...new Set(saved)].filter((key): key is QueueCard => (QUEUE_CARDS as readonly string[]).includes(key));
@@ -184,7 +187,8 @@ export default function UnansweredMessagesPage() {
     if (markedQueue) return markedQueue;
     try {
       const saved = sessionStorage.getItem("sales-work-queue.tab");
-      return (["messages", "emails", "calls", "leads", "followups", "signatures", "customer-page", "customer-chat", "message-state", "missed-call-state", "stale-state", "contact-history"] as string[]).includes(saved || "") ? saved as QueueTab : "messages";
+      return (["messages", "emails", "calls", "leads", "followups", "signatures", "customer-page", "customer-chat", "message-state", "missed-call-state", "stale-state", "contact-history"] as string[]).includes(saved || "")
+        && !(isRep && ADMIN_TABS.includes(saved as QueueTab)) ? saved as QueueTab : "messages";
     } catch { return "messages"; }
   });
   const [tab, setTab] = useState<MessageTab>(() => {
@@ -456,7 +460,7 @@ export default function UnansweredMessagesPage() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not check message history");
     } finally {
-      await Promise.allSettled([loadMessageStates(), loadSummary(), loadMessages()]);
+      await Promise.allSettled([...(isRep ? [] : [loadMessageStates()]), loadSummary(), loadMessages()]);
       cleanupRunning.current = false;
       setCleanupProgress(null);
     }
@@ -665,13 +669,12 @@ export default function UnansweredMessagesPage() {
   const tabLoads = useRef(new Map<QueueTab | "summary", { loader: () => Promise<unknown>; promise: Promise<unknown> }>());
   useEffect(() => {
     let cancelled = false;
-    const loaders = {
-      messages: loadMessages, calls: loadCalls, leads: loadFirstContactLeads,
-      followups: loadFollowups, "message-state": loadMessageStates,
-      "missed-call-state": loadMissedCallStates, "stale-state": loadStaleStates, "contact-history": loadContactHistory, summary: loadSummary,
+    const loaders: Partial<Record<QueueTab | "summary", () => Promise<unknown>>> = {
+      messages: loadMessages, calls: loadCalls, leads: loadFirstContactLeads, followups: loadFollowups, summary: loadSummary,
+      ...(isRep ? {} : { "message-state": loadMessageStates, "missed-call-state": loadMissedCallStates, "stale-state": loadStaleStates, "contact-history": loadContactHistory }),
     };
     const ensureLoaded = (key: keyof typeof loaders) => {
-      const loader = loaders[key];
+      const loader = loaders[key]!;
       const existing = tabLoads.current.get(key);
       if (existing?.loader === loader) return existing.promise;
       const promise = Promise.resolve().then(() => loader());
@@ -689,7 +692,7 @@ export default function UnansweredMessagesPage() {
     })();
     return () => { cancelled = true; };
   }, [queueTab, tab, loadMessages, loadCalls, loadFirstContactLeads, loadFollowups,
-      loadMessageStates, loadMissedCallStates, loadStaleStates, loadContactHistory, loadSummary]);
+      loadMessageStates, loadMissedCallStates, loadStaleStates, loadContactHistory, loadSummary, isRep]);
 
   useEffect(() => {
     const target = followupLoadSentinel.current;
@@ -1138,7 +1141,7 @@ export default function UnansweredMessagesPage() {
       {connectTarget ? <ConnectCommunicationLeadModal target={connectTarget} token={token} onClose={() => setConnectTarget(null)} onConnected={(lead) => { setItems((current) => current.map((row) => row.channel === connectTarget.channel && row.client_identifier === connectTarget.clientIdentifier && row.company_identifier === connectTarget.companyIdentifier ? { ...row, lead_id: lead.id, client: lead.name, company: lead.company, rep: lead.rep || "Unassigned" } : row)); setMissedCalls((current) => current.map((row) => ["calls", "call", "phone"].includes(connectTarget.channel) && row.client_identifier === connectTarget.clientIdentifier && row.company_identifier === connectTarget.companyIdentifier ? { ...row, lead_id: lead.id, client: lead.name, company: lead.company, rep: lead.rep || "Unassigned" } : row)); setConnectTarget(null); }} /> : null}
 
       <nav aria-label="Sales work queue categories" style={{ display: "flex", flexWrap: "nowrap", gap: 12, overflowX: "auto", paddingBottom: 12, marginBottom: 6 }}>
-        {cardOrder.map((key) => {
+        {cardOrder.filter((key) => !isRep || !ADMIN_CARDS.includes(key)).map((key) => {
           const card = queueCards[key];
           return <button key={key} className="slds-button" type="button" draggable title="Drag to move this card"
             onClick={card.open}

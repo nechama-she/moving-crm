@@ -147,9 +147,9 @@ export default function AuroraShell({ children, banner, bell }: { children: Reac
 
         <div className="aur-sidebar-foot">
           <div className="aur-foot-row">
-            <button type="button" className="aur-look-switch" onClick={() => setUiMode("classic")}>
+            {user?.role !== "sales_rep" && <button type="button" className="aur-look-switch" onClick={() => setUiMode("classic")}>
               <Icon name="swap" size={16} /><span>Switch to classic look</span>
-            </button>
+            </button>}
             <button type="button" className="aur-theme-btn" aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
               title={theme === "dark" ? "Light mode" : "Dark mode"} onClick={event => setTheme(theme === "dark" ? "light" : "dark", event.currentTarget)}>
               <Icon name={theme === "dark" ? "sun" : "moon"} size={16} />

@@ -76,7 +76,8 @@ function ProtectedRoutes() {
   useEffect(() => setPageTitle(pageName(location.pathname)), [location.pathname]);
   const [uiMode, setUiModeState] = useState(getUiMode);
   useEffect(() => onUiModeChange(setUiModeState), []);
-  const aurora = uiMode === "aurora";
+  // Sales reps have only the new look (their Inbox is in it).
+  const aurora = uiMode === "aurora" || user?.role === "sales_rep";
   const isDispatchUser = user?.role === "dispatch";
   const isForemanUser = user?.role === "foreman";
   const isDispatchAllowedPath =

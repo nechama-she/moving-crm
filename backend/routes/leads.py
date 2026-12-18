@@ -1114,7 +1114,16 @@ def get_sales_calendar(
 
     allowed_company_ids = _get_user_company_ids(user, db)
     if not allowed_company_ids:
-        return {"items": []}
+        return {"items": [], "full_days": []}
+    # The days dispatch marked full in the user's companies, in the range: the calendar shows them (one query).
+    full_days = (
+        db.query(DispatchCalendarDay.day_date, Company.name)
+        .join(Company, Company.id == DispatchCalendarDay.company_id)
+        .filter(DispatchCalendarDay.company_id.in_(allowed_company_ids), DispatchCalendarDay.is_full.is_(True),
+                DispatchCalendarDay.day_date >= month_start, DispatchCalendarDay.day_date < next_month)
+        .order_by(DispatchCalendarDay.day_date, Company.name)
+        .all()
+    )
 
     rows = (
         db.query(
@@ -1192,7 +1201,8 @@ def get_sales_calendar(
                 "status": lead.status or "",
             }
             for job, lead, company_name, company_color, assigned_to_id, assigned_to_name, assigned_to_role, effective_date in filtered
-        ]
+        ],
+        "full_days": [{"date": day_date.isoformat(), "company_name": name or ""} for day_date, name in full_days],
     }
 
 
