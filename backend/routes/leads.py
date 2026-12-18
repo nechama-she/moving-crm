@@ -49,7 +49,7 @@ from libs.smartmoving.client import (
     update_opportunity_salesperson,
 )
 from models import Lead, LeadContact, LeadPayment, contact_key, lead_estimated_total, LeadUpdateLog, User, UserCompany, Company, OutreachEvent, AdminUnavailability, AdminUnavailabilityRep, RepAvailabilityWindow, AutoAssignEvent, LeadAttachment, DispatchCalendarDay, LeadJob, LeadJobCharge, Followup, SentMessage, Task, AppSetting, LeadDuplicationRule, LeadDuplicationRuleExcludedPriority, LeadPriority, MessageState, MissedCallState, CommunicationAssociation, PublicMoveAccess, job_number
-from realtime import publish_realtime_event
+from realtime import publish_lead_assigned, publish_realtime_event
 from referral_assignment_rules import configured_rep_ids_for_referral
 from routes.templates import complete_message, get_company_template
 from zip_state import delivery_location
@@ -4948,6 +4948,8 @@ def _apply_lead_update(
     if was_new != (lead.status == "new"):
         # The side menu's count of New leads follows.
         publish_realtime_event({"type": "lead_status_changed", "lead_id": lead.id})
+    if lead.assigned_to != prev_assigned_to:
+        publish_lead_assigned(lead, user.id)
 
     # If assignment changed to a new rep, send the rep_assignment SMS.
     will_send_rep_assignment_sms = (
@@ -5381,9 +5383,12 @@ def assign_lead_by_name(
     if not rep:
         raise HTTPException(status_code=404, detail=f"User '{body.name}' not found")
 
+    previous = lead.assigned_to
     lead.assigned_to = rep.id
     db.commit()
     db.refresh(lead)
+    if lead.assigned_to != previous:
+        publish_lead_assigned(lead, user.id)
     return lead.to_dict()
 
 

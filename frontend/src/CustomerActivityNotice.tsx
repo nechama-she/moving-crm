@@ -40,6 +40,12 @@ const newLeadNotice = (row: NewLead): Notice => ({
   line: ["New lead", row.company_name].filter(Boolean).join(" · "), jobNumber: "", to: `/leads/${encodeURIComponent(row.lead_id)}`,
 });
 
+// A lead just assigned to this user (by someone else or by the auto-assign): opens the lead.
+const assignedNotice = (row: NewLead): Notice => ({
+  key: `assigned:${row.lead_id}`, client: row.full_name || "Unnamed lead", icon: "leads",
+  line: ["Assigned to you", row.company_name].filter(Boolean).join(" · "), jobNumber: "", to: `/leads/${encodeURIComponent(row.lead_id)}`,
+});
+
 // A new customer email (a company's Gmail): opens Unanswered Emails.
 type NewEmail = { id: string; client: string; subject: string };
 const emailNotice = (row: NewEmail): Notice => ({
@@ -85,6 +91,7 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
     if (meeting?.id) show(meetingNotice(meeting));
     const newLead = event.type === "lead_activity_changed" && event.action === "created" && event.lead_id ? event as unknown as NewLead : null;
     if (newLead) show(newLeadNotice(newLead));
+    if (event.type === "lead_assigned" && event.lead_id) show(assignedNotice(event as unknown as NewLead));
     if (event.type === "email_state_changed") ((event.emails || []) as NewEmail[]).forEach((email) => show(emailNotice(email)));
     if (event.type === "lead_message" && event.notify && !openLeadChats.has(String(event.lead_id))) show(leadMessageNotice(event as unknown as LeadMessage));
     // A meeting or a lead's New stage changed: the side menu's numbers follow.

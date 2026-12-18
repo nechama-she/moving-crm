@@ -771,7 +771,9 @@ def _run_backlog_core(db: Session, dry_run: bool = False) -> dict:
     db.commit()
 
     webhook_failures = 0
+    from realtime import publish_lead_assigned
     for assigned_lead, assigned_rep in completed_assignments:
+        publish_lead_assigned(assigned_lead)
         webhook_result = send_assignment_webhook(assigned_lead, assigned_rep)
         if not webhook_result.get("ok"):
             webhook_failures += 1
