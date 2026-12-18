@@ -7,6 +7,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
+import ResetPasswordButton from "./ResetPasswordButton";
 import { ExcelButton, type ExcelFile, type ExcelSheet } from "./excelDownload";
 
 type DispatchPageMode = "calendar" | "manage";
@@ -2393,7 +2394,7 @@ function DispatchRow({
       <td data-label="Actions" style={td}><div className="user-row-actions">
         {editing ? <><button className="slds-button" type="button" disabled={savingEdit} onClick={() => { setSavingEdit(true); void onUpdate(dispatchUser.id, { name: editName, email: editEmail, phone: editPhone }).then(() => setEditing(false)).catch(() => undefined).finally(() => setSavingEdit(false)); }}>Save</button><button className="slds-button" type="button" onClick={() => setEditing(false)}>Cancel</button></> : <button className="slds-button" type="button" onClick={() => setEditing(true)}>Edit</button>}
         <button type="button" className="slds-button danger" onClick={() => void onDelete(dispatchUser)}>Delete</button>
-      </div></td>
+      </div><ResetPasswordButton userId={dispatchUser.id} userName={dispatchUser.name} /></td>
       {showCompanyManager ? <td className="company-access-modal-cell"><div className="company-access-backdrop" onMouseDown={() => !savingCompanies && setShowCompanyManager(false)}><section className="company-access-modal" role="dialog" aria-modal="true" aria-label={`Manage companies for ${dispatchUser.name}`} onMouseDown={(event) => event.stopPropagation()}>
         <header><div><span className="company-access-icon">▦</span><div><h2>Manage Company Access</h2><p>{dispatchUser.name}</p></div></div><button className="slds-button" type="button" aria-label="Close" onClick={() => setShowCompanyManager(false)}>×</button></header>
         <div className="company-access-body"><input value={companySearch} onChange={(event) => setCompanySearch(event.target.value)} placeholder="Search companies" aria-label="Search companies" /><div className="company-access-count">{draftCompanyIds.length} of {companies.length} selected</div><div className="company-access-options">{filteredCompanies.map((company) => { const checked = draftCompanyIds.includes(company.id); return <label key={company.id} className={checked ? "selected" : ""}><input type="checkbox" checked={checked} onChange={() => setDraftCompanyIds((current) => checked ? current.filter((id) => id !== company.id) : [...current, company.id])} /><span><strong>{company.name}</strong><small>{checked ? "Access enabled" : "No access"}</small></span></label>; })}</div></div>

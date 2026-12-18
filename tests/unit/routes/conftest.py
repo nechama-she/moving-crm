@@ -3,6 +3,7 @@
 import sys
 import os
 import importlib.util
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -74,6 +75,8 @@ def messenger_client(mock_conversations_table):
     """TestClient wired to the messenger router."""
     app = FastAPI()
     app.include_router(_messenger.router)
+    app.dependency_overrides[_messenger.get_current_user] = lambda: SimpleNamespace(id="admin-1", role="admin")
+    app.dependency_overrides[_messenger.get_db] = lambda: None
     return TestClient(app)
 
 
@@ -82,6 +85,8 @@ def instagram_client(mock_conversations_table):
     """TestClient wired to the instagram router."""
     app = FastAPI()
     app.include_router(_instagram.router)
+    app.dependency_overrides[_instagram.get_current_user] = lambda: SimpleNamespace(id="admin-1", role="admin")
+    app.dependency_overrides[_instagram.get_db] = lambda: None
     return TestClient(app)
 
 
@@ -90,4 +95,6 @@ def sms_client(mock_sms_messages_table):
     """TestClient wired to the sms router."""
     app = FastAPI()
     app.include_router(_sms.router)
+    app.dependency_overrides[_sms.get_current_user] = lambda: SimpleNamespace(id="admin-1", role="admin")
+    app.dependency_overrides[_sms.get_db] = lambda: None
     return TestClient(app)

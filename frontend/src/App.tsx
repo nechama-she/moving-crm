@@ -76,7 +76,8 @@ function ProtectedRoutes() {
   useEffect(() => setPageTitle(pageName(location.pathname)), [location.pathname]);
   const [uiMode, setUiModeState] = useState(getUiMode);
   useEffect(() => onUiModeChange(setUiModeState), []);
-  const aurora = uiMode === "aurora";
+  // Sales reps have only the new look (their Inbox is in it).
+  const aurora = uiMode === "aurora" || user?.role === "sales_rep";
   const isDispatchUser = user?.role === "dispatch";
   const isForemanUser = user?.role === "foreman";
   const isDispatchAllowedPath =
@@ -104,18 +105,27 @@ function ProtectedRoutes() {
   if (isForemanUser && !isForemanAllowedPath) {
     return <Navigate to="/dispatch" replace />;
   }
+  // Sales reps don't see Pricing or Settings (their password stays at Change password).
+  const isRepBlockedPath =
+    location.pathname === "/pricing" ||
+    location.pathname === "/settings" ||
+    location.pathname.startsWith("/settings/") ||
+    ["/admin-users", "/system-users", "/sales-reps", "/dispatch-users", "/foremen", "/assign-period", "/auto-assign-tracker"].includes(location.pathname);
+  if (user?.role === "sales_rep" && isRepBlockedPath) {
+    return <Navigate to="/" replace />;
+  }
   const routes = (
         <Routes>
           <Route path="/" element={aurora ? <AuroraLeads /> : <LeadsList />} />
-          <Route path="/chats" element={user?.role === "admin" ? (aurora ? <AuroraInbox /> : <ChatsPage />) : <Navigate to="/" replace />} />
-          <Route path="/sales-work-queue" element={user?.role === "admin" ? <UnansweredMessagesPage /> : <Navigate to="/" replace />} />
+          <Route path="/chats" element={user?.role === "admin" ? (aurora ? <AuroraInbox /> : <ChatsPage />) : user?.role === "sales_rep" && aurora ? <AuroraInbox /> : <Navigate to="/" replace />} />
+          <Route path="/sales-work-queue" element={user?.role === "admin" || user?.role === "sales_rep" ? <UnansweredMessagesPage /> : <Navigate to="/" replace />} />
           <Route path="/reports" element={user?.role === "admin" ? <Navigate to="/reports/booking-percentage" replace /> : <Navigate to="/" replace />} />
           <Route path="/reports/booking-percentage" element={user?.role === "admin" ? <ReportsPage /> : <Navigate to="/" replace />} />
           <Route path="/reports/customer-page-bookings" element={user?.role === "admin" ? <CustomerPageBookingsPage /> : <Navigate to="/" replace />} />
-          <Route path="/reports/leads" element={user?.role === "admin" ? <LeadsReportPage /> : <Navigate to="/" replace />} />
+          <Route path="/reports/leads" element={user?.role === "admin" || user?.role === "sales_rep" ? <LeadsReportPage /> : <Navigate to="/" replace />} />
           <Route path="/walkthrough-requests" element={user?.role === "admin" ? <WalkthroughRequestsPage /> : <Navigate to="/" replace />} />
           <Route path="/stats" element={user?.role === "admin" ? <StatsPage /> : <Navigate to="/" replace />} />
-          <Route path="/outreach" element={<OutreachEventsPage />} />
+          <Route path="/outreach" element={user?.role === "admin" ? <OutreachEventsPage /> : <Navigate to="/" replace />} />
           <Route path="/sales-calendar" element={<SalesCalendarPage />} />
           <Route path="/sales-performance" element={<SalesPerformancePage />} />
           <Route path="/assign-period" element={user?.role === "admin" ? <PeriodAssignPage /> : <Navigate to="/" replace />} />

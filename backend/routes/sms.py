@@ -6,9 +6,15 @@ import base64
 
 from boto3.dynamodb.conditions import Key, Attr
 from botocore.exceptions import ClientError
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func, or_, select, true
+from sqlalchemy.orm import Session
+
+from auth import get_current_user
+from database import get_db
 from db import sms_messages_table
+from models import CommunicationAssociation, Company, Lead, LeadContact, User
 from libs.common.phone import normalize_digits as _normalize_digits, phone_variants as _phone_variants
 from libs.common.ssm import get_ssm_cached
 
@@ -16,14 +22,42 @@ logger = logging.getLogger("moving-crm")
 
 router = APIRouter(prefix="/api", tags=["SMS"])
 
+def _check_rep_texts(db: Session, user: User, phone: str, number_id: str) -> None:
+    """A rep reads texts only with their own lead's phone, on that lead's company number or the rep's own."""
+    digits = _normalize_digits(phone)[-10:]
+    number_id = number_id.strip()
+    lead_phone = func.right(func.regexp_replace(Lead.phone, r"\D", "", "g"), 10)
+    mine = (
+        db.query(Lead.id)
+        .outerjoin(Company, Company.id == Lead.company_id)
+        .filter(
+            Lead.assigned_to == user.id,
+            or_(
+                lead_phone == digits,
+                Lead.id.in_(select(LeadContact.lead_id).where(LeadContact.kind == "phone", LeadContact.normalized == digits)),
+                Lead.id.in_(select(CommunicationAssociation.lead_id).where(
+                    CommunicationAssociation.channel == "phone", CommunicationAssociation.client_identifier == digits)),
+            ),
+            true() if number_id == str(user.aircall_number_id or "").strip() else Company.aircall_number_id == number_id,
+        )
+        .first()
+    ) if digits and number_id else None
+    if not mine:
+        raise HTTPException(status_code=403, detail="These texts are not with one of your leads")
+
+
 @router.get("/sms/{phone}")
 def get_sms_messages(
     phone: str,
     company_name: str | None = None,
     aircall_number_id: str | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """Fetch SMS messages for a phone number from the sms_messages table.
     Tries multiple phone number formats. Filters by company_name if provided."""
+    if user.role == "sales_rep":
+        _check_rep_texts(db, user, phone, aircall_number_id or "")
     try:
         variants = _phone_variants(phone)
         all_items = []

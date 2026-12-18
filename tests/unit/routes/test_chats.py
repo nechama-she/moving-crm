@@ -284,8 +284,8 @@ def test_returns_empty_without_company_access(monkeypatch):
     assert result == {"items": [], "next_cursor": "", "has_more": False}
 
 
-@pytest.mark.parametrize("role", ["sales_rep", "dispatch", "foreman"])
-def test_rejects_non_admin_users(role):
+@pytest.mark.parametrize("role", ["dispatch", "foreman"])
+def test_rejects_users_who_are_not_admins_or_reps(role):
     with pytest.raises(HTTPException) as exc:
         chats.get_all_chats(
             cursor="",
@@ -371,9 +371,9 @@ def test_website_chat_thread_reads_every_page_of_that_platform(monkeypatch):
     assert "FilterExpression" in table.query.call_args.kwargs
 
 
-def test_website_chat_thread_is_admin_only():
+def test_website_chat_thread_is_for_admins_and_reps():
     with pytest.raises(HTTPException) as exc:
-        chats.get_website_chat_messages("web-abc123", user=SimpleNamespace(id="user-1", role="sales_rep"))
+        chats.get_website_chat_messages("web-abc123", user=SimpleNamespace(id="user-1", role="dispatch"))
     assert exc.value.status_code == 403
 
 
@@ -448,8 +448,8 @@ def test_customer_page_chat_thread_reads_only_that_platform(monkeypatch):
     assert table.query.call_args.kwargs["FilterExpression"] == chats.Attr("platform").eq("customer_page_bot")
 
 
-@pytest.mark.parametrize("role", ["sales_rep", "dispatch", "foreman"])
-def test_customer_page_chat_thread_is_for_admins(role):
+@pytest.mark.parametrize("role", ["dispatch", "foreman"])
+def test_customer_page_chat_thread_is_for_admins_and_reps(role):
     with pytest.raises(HTTPException) as exc:
         chats.get_customer_page_chat_messages("cp-access-1", user=SimpleNamespace(id="user-1", role=role))
 

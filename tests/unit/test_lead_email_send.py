@@ -196,3 +196,30 @@ def test_an_image_written_into_the_email_goes_inline_for_gmail(monkeypatch):
     # Both copies point to the one inline image; no data: image is left.
     assert body.count(f'cid:{cid}') == 2 and 'data:image' not in body
     assert image.get_payload(decode=True) == b'logo-bytes'
+
+
+def test_a_picture_sent_beside_the_email_goes_out_inline(lead_db, monkeypatch):
+    # The page sends the logo as an image beside the HTML (cid:inline-1), never as a data: image the firewall blocks.
+    db, system = lead_db
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from auth import get_current_user
+    from database import get_db
+    sent = gmail(monkeypatch)
+    app = FastAPI()
+    app.include_router(system.router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id='u1', role='sales_rep')
+    app.dependency_overrides[get_db] = lambda: db
+    client = TestClient(app)
+    form = {'to': 'josie@example.com', 'subject': 'Hello', 'html': '<p><img src="cid:inline-1" alt="Logo"></p><p>Hi</p>'}
+    response = client.post('/api/leads/l1/emails', data=form, files=[('inline_images', ('inline-1', b'logo-bytes', 'image/png'))])
+    assert response.status_code == 200, response.text
+    raw = email_parser.message_from_bytes(base64.urlsafe_b64decode(sent[0]['raw']))
+    [html_part] = [part for part in raw.walk() if part.get_content_type() == 'text/html']
+    [image] = [part for part in raw.walk() if part.get_content_maintype() == 'image']
+    assert f"cid:{image['Content-ID'].strip('<>')}" in html_part.get_payload(decode=True).decode()
+    assert image.get_payload(decode=True) == b'logo-bytes' and not image.get_filename()
+    # Anything else beside it is refused, and nothing is sent.
+    for name, kind in (('evil', 'image/png'), ('inline-2', 'text/html')):
+        assert client.post('/api/leads/l1/emails', data=form, files=[('inline_images', (name, b'x', kind))]).status_code == 400
+    assert len(sent) == 1

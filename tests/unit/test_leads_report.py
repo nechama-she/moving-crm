@@ -147,6 +147,22 @@ def test_the_rep_filter(db):
     assert [row[1] for row in list(sheet.iter_rows(values_only=True))[1:]] == ['Customer b']
 
 
+def test_a_rep_sees_only_their_own_leads(db):
+    db.add(models.User(id='rep2', email='rep2@example.com', name='Avi Rep', password_hash='x', role='sales_rep'))
+    db.get(models.Lead, 'b').assigned_to = 'rep2'
+    db.commit()
+    mine = leads_report(db, *DECEMBER, only_rep='rep2')
+    assert ids(mine) == ['b'] and mine['totals']['leads'] == 1
+    # Filters cannot reach past it, and the lists offer only what their leads have.
+    assert ids(leads_report(db, *DECEMBER, only_rep='rep2', rep_ids=['rep'])) == []
+    assert [rep['id'] for rep in mine['options']['reps']] == ['rep2']
+    assert [source['id'] for source in mine['options']['referral_sources']] == ['google']
+    import io
+    from openpyxl import load_workbook
+    sheet = load_workbook(io.BytesIO(leads_report_excel(db, *DECEMBER, only_rep='rep2'))).active
+    assert [row[1] for row in list(sheet.iter_rows(values_only=True))[1:]] == ['Customer b']
+
+
 def test_the_excel_file_has_every_filtered_lead_in_the_tables_order(db):
     import io
     from openpyxl import load_workbook

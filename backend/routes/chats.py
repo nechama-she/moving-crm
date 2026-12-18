@@ -3,13 +3,13 @@
 import logging
 import base64
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 from botocore.exceptions import ClientError
 from boto3.dynamodb.conditions import Attr, Key
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from auth import get_current_user
@@ -17,7 +17,7 @@ from database import get_db
 from db import calls_table, conversations_table, sms_messages_table
 from libs.common.phone import normalize_digits
 from libs.common.phone import phone_variants
-from models import CommunicationAssociation, Company, Lead, LeadContact, PublicMoveAccess, User, UserCompany
+from models import CommunicationAssociation, Company, Email, EmailLead, Lead, LeadContact, PublicMoveAccess, User, UserCompany
 
 logger = logging.getLogger("moving-crm")
 router = APIRouter(prefix="/api/chats", tags=["Chats"])
@@ -36,12 +36,44 @@ META_PLATFORMS = {"messenger", "instagram", *BOT_PLATFORMS}
 
 
 def _user_company_ids(user: User, db: Session) -> list[str]:
+    if user.role == "sales_rep":
+        # A rep's conversations match their leads as an admin's inbox does; only the rep's own leads are kept.
+        return [row[0] for row in db.query(Company.id).all()]
     rows = db.query(UserCompany.company_id).filter(UserCompany.user_id == user.id).all()
     if rows:
         return [row[0] for row in rows]
     if user.role == "admin":
         return [row[0] for row in db.query(Company.id).all()]
     return []
+
+
+# A rep's page keeps reading the shared message stream until it holds a page of the rep's own conversations, up to
+# this many reads per request; the cursor goes on from where it stopped.
+REP_PAGE_READS = 10
+
+
+def _check_inbox_user(user: User) -> None:
+    if user.role not in {"admin", "sales_rep"}:
+        raise HTTPException(status_code=403, detail="Only admins and sales reps can view the inbox")
+
+
+def _rep_lead(db: Session, user: User, lead_id: str | None) -> bool:
+    return bool(lead_id) and db.query(Lead.id).filter(Lead.id == lead_id, Lead.assigned_to == user.id).first() is not None
+
+
+def _rep_pages(read_page, cursor: str, limit: int, key) -> dict:
+    """Pages read on from the cursor (each holding only the rep's conversations) until together they make a page."""
+    kept: dict = {}
+    page = {"next_cursor": cursor, "has_more": True}
+    for _ in range(REP_PAGE_READS):
+        page = read_page(page["next_cursor"])
+        for item in page["items"]:
+            if key(item) not in kept or kept[key(item)]["timestamp"] < item["timestamp"]:
+                kept[key(item)] = item
+        if len(kept) >= limit or not page["has_more"]:
+            break
+    return {"items": sorted(kept.values(), key=lambda item: item["timestamp"], reverse=True),
+            "next_cursor": page["next_cursor"], "has_more": page["has_more"]}
 
 
 def _query_meta_page(start_key: dict | None, limit: int) -> tuple[list[dict], dict | None]:
@@ -121,11 +153,18 @@ def get_latest_calls(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admins can view all calls")
+    _check_inbox_user(user)
     company_ids = _user_company_ids(user, db)
     if not company_ids:
         return {"items": [], "next_cursor": "", "has_more": False}
+    if user.role == "sales_rep":
+        return _rep_pages(lambda page: _calls_page(page, limit, company_ids, db, user.id), cursor, limit,
+                          lambda item: item["call_id"])
+    return _calls_page(cursor, limit, company_ids, db)
+
+
+def _calls_page(cursor: str, limit: int, company_ids: list[str], db: Session, rep_id: str = "") -> dict:
+    """A page of calls; with rep_id, only the calls on that rep's leads."""
     start_key, _ = _decode_cursor(cursor)
     kwargs: dict = {
         "IndexName": CALLS_TIMESTAMP_INDEX,
@@ -207,6 +246,8 @@ def get_latest_calls(
                 matches.append(lead)
         associated_lead_id = association_by_key.get((client_phone, company_phone))
         lead = leads_by_id.get(associated_lead_id) if associated_lead_id else (matches[0] if len(matches) == 1 else None)
+        if rep_id and (not lead or lead.assigned_to != rep_id):
+            continue
         direction = str(record.get("direction") or "").strip().lower()
         resolved_company = company_names_by_phone.get(company_phone, "")
         resolved_rep = rep_names_by_phone.get(company_phone, "")
@@ -237,6 +278,72 @@ def get_latest_calls(
     }
 
 
+@router.get("/emails")
+def get_latest_emails(
+    cursor: str = Query(default=""),
+    limit: int = Query(default=20, ge=1, le=100),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """One row per lead with emails, the lead with the newest email first, showing that email; a rep's own leads only.
+    One query: each lead's emails ranked newest first in the database, its latest joined to the lead, company and rep.
+    The cursor is the last row's email time and lead id."""
+    _check_inbox_user(user)
+    ranked = (
+        select(
+            EmailLead.lead_id.label("lead_id"),
+            Email.sent_at.label("sent_at"),
+            Email.subject.label("subject"),
+            func.substr(Email.body_text, 1, 200).label("preview"),
+            Email.direction.label("direction"),
+            func.row_number().over(partition_by=EmailLead.lead_id, order_by=(Email.sent_at.desc(), Email.id.desc())).label("rank"),
+        )
+        .join(Email, Email.id == EmailLead.email_id)
+    )
+    if user.role == "sales_rep":
+        ranked = ranked.where(EmailLead.lead_id.in_(select(Lead.id).where(Lead.assigned_to == user.id)))
+    ranked = ranked.subquery()
+    query = (
+        db.query(Lead, ranked.c.sent_at, ranked.c.subject, ranked.c.preview, ranked.c.direction)
+        .join(ranked, ranked.c.lead_id == Lead.id)
+        .filter(ranked.c.rank == 1)
+        .options(joinedload(Lead.company), joinedload(Lead.assignee))
+    )
+    if cursor:
+        try:
+            at, lead_id = cursor.split("|", 1)
+            after = datetime.fromisoformat(at)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid cursor") from exc
+        query = query.filter(or_(ranked.c.sent_at < after, and_(ranked.c.sent_at == after, Lead.id < lead_id)))
+    rows = query.order_by(ranked.c.sent_at.desc(), Lead.id.desc()).limit(limit + 1).all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    items = []
+    for lead, sent_at, subject, preview, direction in rows:
+        company = lead.company.name if lead.company else ""
+        items.append({
+            "conversation_id": f"email:{lead.id}",
+            "lead_id": lead.id,
+            "client": lead.full_name or lead.email or "Unknown client",
+            "rep": lead.assignee.name if lead.assignee else "",
+            "company": company,
+            "destination_name": company,
+            "destination_type": "company" if company else "",
+            "platform": "email",
+            "message": subject or preview,
+            "timestamp": sent_at.replace(tzinfo=timezone.utc).timestamp(),
+            "direction": "inbound" if direction == "in" else "outbound",
+            "message_partition_key": lead.id,
+        })
+    last = rows[-1] if rows else None
+    return {
+        "items": items,
+        "next_cursor": f"{last[1].isoformat()}|{last[0].id}" if has_more else "",
+        "has_more": has_more,
+    }
+
+
 @router.get("/calls/history")
 def get_call_history(
     phone: str = Query(...),
@@ -248,7 +355,7 @@ def get_call_history(
     if user.role != "admin":
         lead = (
             db.query(Lead)
-            .options(joinedload(Lead.company), joinedload(Lead.assignee))
+            .options(joinedload(Lead.company), joinedload(Lead.assignee), joinedload(Lead.contacts))
             .filter(Lead.id == lead_id)
             .first()
         )
@@ -258,7 +365,8 @@ def get_call_history(
             _phone(lead.company.phone) if lead.company else "",
             _phone(lead.assignee.phone) if lead.assignee else "",
         }
-        if _phone(phone) != _phone(lead.phone) or _phone(company_number) not in valid_destinations:
+        lead_phones = {_phone(lead.phone), *(_phone(row.value) for row in lead.contacts if row.kind == "phone")}
+        if _phone(phone) not in lead_phones or _phone(company_number) not in valid_destinations:
             raise HTTPException(status_code=403, detail="Call history does not belong to this lead")
     expected_company = _phone(company_number)
     items: list[dict] = []
@@ -290,13 +398,18 @@ def get_all_chats(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admins can view all chats")
-
+    _check_inbox_user(user)
     company_ids = _user_company_ids(user, db)
     if not company_ids:
         return {"items": [], "next_cursor": "", "has_more": False}
+    if user.role == "sales_rep":
+        return _rep_pages(lambda page: _chats_page(page, limit, source, company_ids, db, user.id), cursor, limit,
+                          lambda item: (item["conversation_id"], item["platform"]))
+    return _chats_page(cursor, limit, source, company_ids, db)
 
+
+def _chats_page(cursor: str, limit: int, source: str, company_ids: list[str], db: Session, rep_id: str = "") -> dict:
+    """A page of conversations; with rep_id, only those on that rep's leads (none with no lead)."""
     try:
         meta_start, sms_start = _decode_cursor(cursor)
         if source == "meta":
@@ -463,6 +576,8 @@ def get_all_chats(
     latest: dict[tuple[str, str], dict] = {}
 
     def add_message(lead: Lead, platform: str, message: dict, rep_name: str | None = None) -> None:
+        if rep_id and lead.assigned_to != rep_id:
+            return
         timestamp = _timestamp(message.get("timestamp"))
         conversation_id = f"lead:{lead.id}:{platform}"
         if platform == CUSTOMER_PAGE_PLATFORM:
@@ -513,7 +628,7 @@ def get_all_chats(
         if lead:
             add_message(lead, platform, message)
         else:
-            if not user_id:
+            if rep_id or not user_id:
                 continue
             timestamp = _timestamp(message.get("timestamp"))
             key = (f"unmatched:{platform}:{user_id}", platform)
@@ -568,7 +683,7 @@ def get_all_chats(
             # The exact number_id match selected the lead. Rep identity comes
             # from that matched CRM relationship, never from DynamoDB name fields.
             add_message(lead, "sms", message)
-        else:
+        elif not rep_id:
             timestamp = _timestamp(message.get("timestamp"))
             key = (f"unmatched:{phone}:{number_id}", "sms")
             if key not in latest or latest[key]["timestamp"] < timestamp:
@@ -609,15 +724,27 @@ def get_all_chats(
 
 
 @router.get(f"/{WEBSITE_PLATFORM}/{{user_id}}")
-def get_website_chat_messages(user_id: str, user: User = Depends(get_current_user)):
-    """One website chat conversation, oldest first, in the Messenger route's shape."""
-    return _bot_chat_messages(WEBSITE_PLATFORM, user_id, user)
+def get_website_chat_messages(user_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """One website chat conversation, oldest first, in the Messenger route's shape. A rep reads it only once it made
+    one of their leads."""
+    _check_inbox_user(user)
+    found = _bot_chat_messages(WEBSITE_PLATFORM, user_id)
+    lead_ids = {str(item["lead_id"]) for item in found["messages"] if item.get("lead_id")}
+    if user.role == "sales_rep" and not (lead_ids and db.query(Lead.id).filter(Lead.id.in_(lead_ids), Lead.assigned_to == user.id).first()):
+        raise HTTPException(status_code=403, detail="This conversation is not on one of your leads")
+    return found
 
 
 @router.get(f"/{CUSTOMER_PAGE_PLATFORM}/{{user_id}}")
-def get_customer_page_chat_messages(user_id: str, user: User = Depends(get_current_user)):
-    """One customer page assistant conversation (cp-<access_id> or cp-rep-<access_id>), oldest first."""
-    return _bot_chat_messages(CUSTOMER_PAGE_PLATFORM, user_id, user)
+def get_customer_page_chat_messages(user_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """One customer page assistant conversation (cp-<access_id> or cp-rep-<access_id>), oldest first. A rep reads it
+    only on their own lead."""
+    _check_inbox_user(user)
+    if user.role == "sales_rep":
+        access_id = user_id.removeprefix("cp-").removeprefix("rep-")
+        if not _rep_lead(db, user, db.query(PublicMoveAccess.lead_id).filter(PublicMoveAccess.id == access_id).scalar()):
+            raise HTTPException(status_code=403, detail="This conversation is not on one of your leads")
+    return _bot_chat_messages(CUSTOMER_PAGE_PLATFORM, user_id)
 
 
 @router.get("/lead/{lead_id}/customer-page-bot")
@@ -630,14 +757,13 @@ def get_lead_customer_page_chats(lead_id: str, user: User = Depends(get_current_
     if not access_id:
         return {"customer": [], "rep": []}
     return {
-        "customer": _bot_chat_messages(CUSTOMER_PAGE_PLATFORM, f"cp-{access_id}", user)["messages"],
-        "rep": _bot_chat_messages(CUSTOMER_PAGE_PLATFORM, f"cp-rep-{access_id}", user)["messages"],
+        "customer": _bot_chat_messages(CUSTOMER_PAGE_PLATFORM, f"cp-{access_id}")["messages"],
+        "rep": _bot_chat_messages(CUSTOMER_PAGE_PLATFORM, f"cp-rep-{access_id}")["messages"],
     }
 
 
-def _bot_chat_messages(platform: str, user_id: str, user: User) -> dict:
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admins can view all chats")
+def _bot_chat_messages(platform: str, user_id: str) -> dict:
+    """Callers check the user first: admins read every conversation, reps only their own leads'."""
     args = {
         "KeyConditionExpression": Key("user_id").eq(user_id),
         "FilterExpression": Attr("platform").eq(platform),

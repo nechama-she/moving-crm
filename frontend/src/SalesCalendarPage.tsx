@@ -347,6 +347,8 @@ export default function SalesCalendarPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [jobs, setJobs] = useState<SalesCalendarJob[]>([]);
+  // The days dispatch marked full (date and company), as the sales calendar request brings them.
+  const [fullDays, setFullDays] = useState<{ date: string; company_name: string }[]>([]);
   const [selectedAssigneeKeys, setSelectedAssigneeKeys] = useState<string[]>([]);
   const [selectedCompanyIds, setSelectedCompanyIds] = useState<string[]>([]);
   const [totalsExpanded, setTotalsExpanded] = useState(false);
@@ -465,7 +467,8 @@ export default function SalesCalendarPage() {
         }
         const res = await fetch(`${API_BASE}/api/sales-calendar?${params.toString()}`, { headers: authHeaders(token) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const payload = (await res.json()) as { items?: Array<Record<string, unknown>> };
+        const payload = (await res.json()) as { items?: Array<Record<string, unknown>>; full_days?: { date: string; company_name: string }[] };
+        if (!cancelled) setFullDays(Array.isArray(payload.full_days) ? payload.full_days : []);
         const rows = Array.isArray(payload.items) ? payload.items : [];
         const mapped: SalesCalendarJob[] = rows.map((item) => ({
           id: String(item.id || ""),
@@ -492,6 +495,7 @@ export default function SalesCalendarPage() {
       } catch (err: unknown) {
         if (!cancelled) {
           setJobs([]);
+          setFullDays([]);
           setError(err instanceof Error ? err.message : "Failed to load sales calendar");
         }
       } finally {
@@ -815,6 +819,17 @@ export default function SalesCalendarPage() {
     );
     selectedButton?.scrollIntoView({ behavior: "auto", block: "nearest", inline: "center" });
   }, [mobileSelectedDay, year, month]);
+
+  // Per day of the month shown, the companies that marked it full.
+  const fullByDay = useMemo(() => {
+    const map = new Map<number, string[]>();
+    for (const row of fullDays) {
+      const [y, m, d] = row.date.split("-").map(Number);
+      if (y !== year || m - 1 !== month) continue;
+      map.set(d, [...(map.get(d) || []), row.company_name]);
+    }
+    return map;
+  }, [fullDays, year, month]);
 
   const jobsByDay = useMemo(() => {
     const map = new Map<number, SalesCalendarJob[]>();
@@ -1428,12 +1443,15 @@ export default function SalesCalendarPage() {
               const dayJobs = jobsByDay.get(day) || [];
               const visibleJobs = dayJobs.slice(0, 3);
               const overflowCount = Math.max(dayJobs.length - visibleJobs.length, 0);
+              const fullFor = fullByDay.get(day);
               return (
-                <div key={day} style={{ ...calendarDayCell, cursor: "pointer" }} onClick={() => setDayPanelDay(day)}>
+                <div key={day} style={{ ...calendarDayCell, cursor: "pointer", ...(fullFor ? { background: "#fff7ed" } : {}) }} onClick={() => setDayPanelDay(day)}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
                     <div style={{ fontSize: 12, fontWeight: 700, color: "#1e293b" }}>{day}</div>
+                    {fullFor ? <span style={fullFlag} title={`Marked full: ${fullFor.join(", ")}`}>Full</span> : null}
                     {dayJobs.length > 0 ? <span style={{ fontSize: 10, color: "#475569", fontWeight: 700 }}>{dayJobs.length}</span> : null}
                   </div>
+                  {fullFor ? <div style={{ fontSize: 10, color: "#9a4a00", marginBottom: 6 }}>{fullFor.join(", ")}</div> : null}
                   {dayJobs.length > 0 ? (
                     <div style={{ display: "grid", gap: 6 }}>
                       {visibleJobs.map((job) => salesJobChip(job))}
@@ -1486,6 +1504,7 @@ export default function SalesCalendarPage() {
                   </div>
                   <div style={{ fontSize: 17, fontWeight: 800 }}>{day}</div>
                   <div style={{ fontSize: 9, minHeight: 14 }}>{count ? `${count} job${count === 1 ? "" : "s"}` : ""}</div>
+                  {fullByDay.has(day) ? <span style={fullFlag} title={`Marked full: ${fullByDay.get(day)!.join(", ")}`}>Full</span> : null}
                 </button>
               );
             })}
@@ -1661,6 +1680,8 @@ const calendarNavBtn: React.CSSProperties = {
   fontSize: 12,
 };
 
+// A day dispatch marked full, as the dispatch calendar flags it.
+const fullFlag: React.CSSProperties = { padding: "2px 8px", borderRadius: 99, background: "#FFF1E0", color: "#9A4A00", fontSize: 10, fontWeight: 700 };
 const calendarBlankCell: React.CSSProperties = {
   minHeight: 90,
   border: "1px dashed #e2e8f0",

@@ -28,13 +28,15 @@ def db():
         session.add_all([Company(id="gorilla", name="Gorilla", facebook_page_id="page-1", aircall_number_id="111"),
                          Company(id="wilson", name="Wilson", aircall_number_id="222")])
         for user_id, role in [("all-admin", "admin"), ("gorilla-admin", "admin"), ("wilson-admin", "admin"),
-                              ("gorilla-rep", "sales_rep"), ("wilson-rep", "sales_rep"), ("gorilla-dispatch", "dispatch")]:
+                              ("gorilla-rep", "sales_rep"), ("other-gorilla-rep", "sales_rep"), ("wilson-rep", "sales_rep"),
+                              ("gorilla-dispatch", "dispatch")]:
             session.add(User(id=user_id, email=f"{user_id}@example.com", password_hash="x", name=user_id, role=role))
         session.flush()
         session.add_all([UserCompany(user_id="gorilla-admin", company_id="gorilla"), UserCompany(user_id="wilson-admin", company_id="wilson"),
                          UserCompany(user_id="gorilla-rep", company_id="gorilla"), UserCompany(user_id="wilson-rep", company_id="wilson"),
+                         UserCompany(user_id="other-gorilla-rep", company_id="gorilla"),
                          UserCompany(user_id="gorilla-dispatch", company_id="gorilla")])
-        session.add_all([Lead(id="lead-1", full_name="Sandta McClain", company_id="gorilla", facebook_user_id="meta-1", phone="(240) 555-0188",
+        session.add_all([Lead(id="lead-1", full_name="Sandta McClain", company_id="gorilla", facebook_user_id="meta-1", phone="(240) 555-0188", assigned_to="gorilla-rep",
                               created_at=datetime(2026, 12, 1, tzinfo=timezone.utc)),
                          # The same phone on another lead of the texted line, and on a lead of another line.
                          Lead(id="lead-2", full_name="Test lead", company_id="gorilla", phone="2405550188",
@@ -57,7 +59,7 @@ def test_lead_message_goes_to_the_users_who_can_open_the_lead_chat(db, monkeypat
     message_stream_handler._publish_lead_message(db, ["lead-1"], "messenger", True, message)
 
     [event] = published
-    # Admins of the lead's company or of every company, and its company's sales reps; no one else.
+    # Admins of the lead's company or of every company, and the lead's own rep; no other rep of the company.
     assert sorted(event.pop("user_ids")) == ["all-admin", "gorilla-admin", "gorilla-rep"]
     assert event == {"type": "lead_message", "lead_id": "lead-1", "client": "Sandta McClain", "channel": "messenger",
                      "notify": True, "message": message}
@@ -84,5 +86,5 @@ def test_a_text_goes_live_to_every_lead_whose_chat_box_shows_it(db, monkeypatch)
     # Both chat boxes get it; only the newest lead's is a notice.
     assert sorted((event["lead_id"], event["client"], sorted(event["user_ids"]), event["notify"]) for event in published) == [
         ("lead-1", "Sandta McClain", ["all-admin", "gorilla-admin", "gorilla-rep"], False),
-        ("lead-2", "Test lead", ["all-admin", "gorilla-admin", "gorilla-rep"], True),
+        ("lead-2", "Test lead", ["all-admin", "gorilla-admin"], True),
     ]

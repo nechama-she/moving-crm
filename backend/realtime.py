@@ -34,6 +34,14 @@ def _json_default(value):
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+def publish_lead_assigned(lead, by_user_id: str | None = None) -> None:
+    """After the assignment is committed: the notice for whoever the lead was just assigned to (none when they took it
+    themselves)."""
+    if lead.assigned_to and lead.assigned_to != by_user_id:
+        publish_realtime_event({"type": "lead_assigned", "lead_id": lead.id, "full_name": lead.full_name or "",
+                                "company_name": lead.company.name if lead.company else "", "user_ids": [lead.assigned_to]})
+
+
 def publish_realtime_event(payload: dict) -> None:
     function_name = os.getenv("REALTIME_FUNCTION_NAME", "")
     if not function_name:

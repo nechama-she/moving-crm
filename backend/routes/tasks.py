@@ -68,9 +68,11 @@ class TaskResponse(BaseModel):
 
 
 def _can_see_lead(user: User, lead: Lead, db: Session) -> bool:
-    """Return True if the user has access to the lead's company."""
+    """Return True if the user has access to the lead's company (a sales rep: only the leads assigned to them)."""
     if user.role == "admin":
         return True
+    if user.role == "sales_rep" and lead.assigned_to != user.id:
+        return False
     return db.query(UserCompany).filter(
         UserCompany.user_id == user.id,
         UserCompany.company_id == lead.company_id,

@@ -15,8 +15,10 @@ def handler(event, context):
         client = boto3.client("apigatewaymanagementapi", endpoint_url=os.environ["REALTIME_MANAGEMENT_ENDPOINT"])
         payload = dict(event.get("payload") or {})
         # An event for named users only (a lead's message: the users who can open the lead) goes to them alone; every
-        # other staff event goes to admins only (a connection without a role is an admin's, from before roles were kept).
+        # other staff event goes to admins (a connection without a role is an admin's, from before roles were kept),
+        # and to the reps it names (rep_ids: the rep of the lead it is about).
         user_ids = set(payload.pop("user_ids", None) or [])
+        rep_ids = set(payload.pop("rep_ids", None) or [])
         data = json.dumps(payload, separators=(",", ":")).encode()
         response = table.scan()
         while True:
@@ -24,7 +26,8 @@ def handler(event, context):
                 if user_ids:
                     if row.get("user_id") not in user_ids or row.get("customer_lead_id") or row.get("report_lead_id"):
                         continue
-                elif row.get("role", "admin") != "admin":
+                elif row.get("role", "admin") != "admin" and (row.get("user_id") not in rep_ids or row.get("customer_lead_id")
+                                                              or row.get("report_lead_id")):
                     continue
                 # Customer sockets must never receive staff broadcasts or another move's events.
                 target = event.get('payload', {}).get('customer_lead_id')

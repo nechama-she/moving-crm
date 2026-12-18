@@ -21,7 +21,7 @@ from dateutil import parser as date_parser
 from fastapi import APIRouter, HTTPException, Query, Depends, Header, UploadFile, File, Request
 from fastapi.responses import Response, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, cast, text, or_
+from sqlalchemy import and_, func, cast, text, or_, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -49,7 +49,7 @@ from libs.smartmoving.client import (
     update_opportunity_salesperson,
 )
 from models import Lead, LeadContact, LeadPayment, contact_key, lead_estimated_total, LeadUpdateLog, User, UserCompany, Company, OutreachEvent, AdminUnavailability, AdminUnavailabilityRep, RepAvailabilityWindow, AutoAssignEvent, LeadAttachment, DispatchCalendarDay, LeadJob, LeadJobCharge, Followup, SentMessage, Task, AppSetting, LeadDuplicationRule, LeadDuplicationRuleExcludedPriority, LeadPriority, MessageState, MissedCallState, CommunicationAssociation, PublicMoveAccess, job_number
-from realtime import publish_realtime_event
+from realtime import publish_lead_assigned, publish_realtime_event
 from referral_assignment_rules import configured_rep_ids_for_referral
 from routes.templates import complete_message, get_company_template
 from zip_state import delivery_location
@@ -1114,7 +1114,16 @@ def get_sales_calendar(
 
     allowed_company_ids = _get_user_company_ids(user, db)
     if not allowed_company_ids:
-        return {"items": []}
+        return {"items": [], "full_days": []}
+    # The days dispatch marked full in the user's companies, in the range: the calendar shows them (one query).
+    full_days = (
+        db.query(DispatchCalendarDay.day_date, Company.name)
+        .join(Company, Company.id == DispatchCalendarDay.company_id)
+        .filter(DispatchCalendarDay.company_id.in_(allowed_company_ids), DispatchCalendarDay.is_full.is_(True),
+                DispatchCalendarDay.day_date >= month_start, DispatchCalendarDay.day_date < next_month)
+        .order_by(DispatchCalendarDay.day_date, Company.name)
+        .all()
+    )
 
     rows = (
         db.query(
@@ -1192,7 +1201,8 @@ def get_sales_calendar(
                 "status": lead.status or "",
             }
             for job, lead, company_name, company_color, assigned_to_id, assigned_to_name, assigned_to_role, effective_date in filtered
-        ]
+        ],
+        "full_days": [{"date": day_date.isoformat(), "company_name": name or ""} for day_date, name in full_days],
     }
 
 
@@ -1673,25 +1683,14 @@ def get_assigned_rep_aircall_id(
 
 @router.get("/leads/by-leadgen/{leadgen_id}")
 def get_lead_by_leadgen(leadgen_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    company_ids = _get_user_company_ids(user, db)
-    lead = db.query(Lead).filter(Lead.leadgen_id == leadgen_id, Lead.company_id.in_(company_ids)).first()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
-    return lead.to_dict()
+    # The lead page's own check (it finds a lead by its leadgen id too): a sales rep only their own leads.
+    return _get_visible_lead_or_404(leadgen_id, user, db).to_dict()
 
 
 @router.get("/leads/by-smartmoving/{smartmoving_id}")
 def get_lead_by_smartmoving(smartmoving_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    company_ids = _get_user_company_ids(user, db)
-    lead = db.query(Lead).filter(Lead.smartmoving_id == smartmoving_id, Lead.company_id.in_(company_ids)).first()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
-    if user.role == "foreman" and not db.query(LeadJob.id).filter(
-        LeadJob.lead_id == lead.id,
-        LeadJob.foreman_id == user.id,
-    ).first():
-        raise HTTPException(status_code=404, detail="Lead not found")
-    return lead.to_dict()
+    # The shared check: a sales rep only their own leads, a foreman only leads with their job.
+    return _get_visible_lead_by_smartmoving_or_404(smartmoving_id, user, db).to_dict()
 
 
 @router.delete("/leads/by-smartmoving/{smartmoving_id}")
@@ -2154,14 +2153,16 @@ def validate_smartmoving_leads(
     db: Session = Depends(get_db),
 ):
     """Manually validate queue leads and delete only confirmed SmartMoving misses."""
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admin can validate Sales Work Queue leads")
+    if user.role not in ("admin", "sales_rep"):
+        raise HTTPException(status_code=403, detail="Only admins and sales reps can validate Sales Work Queue leads")
     requested_ids = list(dict.fromkeys(value.strip() for value in body.lead_ids if value.strip()))
     if not requested_ids:
         return {"ok": True, "checked": 0, "removed_lead_ids": [], "skipped": [], "errors": []}
 
     company_ids = _get_user_company_ids(user, db)
-    leads = db.query(Lead).filter(Lead.id.in_(requested_ids), Lead.company_id.in_(company_ids)).all()
+    leads = db.query(Lead).filter(Lead.id.in_(requested_ids), Lead.company_id.in_(company_ids))
+    # A sales rep checks only their own leads.
+    leads = (leads.filter(Lead.assigned_to == user.id) if user.role == "sales_rep" else leads).all()
     checkable = {lead.id: (lead.smartmoving_id or "").strip() for lead in leads if (lead.smartmoving_id or "").strip()}
     skipped = [lead.id for lead in leads if not (lead.smartmoving_id or "").strip()]
     results: dict[str, dict] = {}
@@ -2304,6 +2305,9 @@ def _company_or_calendar_leads(user: User, company_ids: list[str]):
 def _get_visible_lead_or_404(lead_id: str, user: User, db: Session, with_contacts: bool = False) -> Lead:
     company_ids = _get_user_company_ids(user, db)
     visible = or_(Lead.company_id.in_(company_ids), Lead.company_id.is_(None)) if user.role == "admin" else _company_or_calendar_leads(user, company_ids)
+    if user.role == "sales_rep":
+        # A sales rep opens only the leads assigned to them, as their leads list shows.
+        visible = and_(visible, Lead.assigned_to == user.id)
     query = db.query(Lead).options(joinedload(Lead.contacts)) if with_contacts else db.query(Lead)
     lead = query.filter(Lead.id == lead_id, visible).first()
     if not lead:
@@ -2324,7 +2328,8 @@ def _get_visible_lead_by_smartmoving_or_404(smartmoving_id: str, user: User, db:
     company_ids = _get_user_company_ids(user, db)
     lead = (
         db.query(Lead)
-        .filter(Lead.smartmoving_id == smartmoving_id, _company_or_calendar_leads(user, company_ids))
+        .filter(Lead.smartmoving_id == smartmoving_id, _company_or_calendar_leads(user, company_ids),
+                Lead.assigned_to == user.id if user.role == "sales_rep" else true())
         .first()
     )
     if not lead:
@@ -4512,6 +4517,9 @@ def _apply_lead_update(
     visibility = _company_or_calendar_leads(user, company_ids)
     if user.role == "admin":
         visibility = or_(visibility, Lead.company_id.is_(None))
+    elif user.role == "sales_rep":
+        # A sales rep changes only the leads assigned to them, as only those open for them.
+        visibility = and_(visibility, Lead.assigned_to == user.id)
     lead = db.query(Lead).filter(Lead.id == lead_id, visibility).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -4950,6 +4958,8 @@ def _apply_lead_update(
     if was_new != (lead.status == "new"):
         # The side menu's count of New leads follows.
         publish_realtime_event({"type": "lead_status_changed", "lead_id": lead.id})
+    if lead.assigned_to != prev_assigned_to:
+        publish_lead_assigned(lead, user.id)
 
     # If assignment changed to a new rep, send the rep_assignment SMS.
     will_send_rep_assignment_sms = (
@@ -5383,9 +5393,12 @@ def assign_lead_by_name(
     if not rep:
         raise HTTPException(status_code=404, detail=f"User '{body.name}' not found")
 
+    previous = lead.assigned_to
     lead.assigned_to = rep.id
     db.commit()
     db.refresh(lead)
+    if lead.assigned_to != previous:
+        publish_lead_assigned(lead, user.id)
     return lead.to_dict()
 
 
@@ -5928,9 +5941,10 @@ def _create_lead(body, x_api_secret, db, *, created_in_smartmoving_here=False):
         "event_id": f"lead-created:{lead.id}",
         "action": "created",
         "lead_id": lead.id,
-        # For the admins' new lead notice.
+        # For the new lead notice of admins and the lead's rep.
         "full_name": lead.full_name,
         "company_name": company.name,
+        "rep_ids": [lead.assigned_to] if lead.assigned_to else [],
     })
 
     return {

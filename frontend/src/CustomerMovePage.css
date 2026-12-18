@@ -130,6 +130,7 @@
 .cm-modal-header{padding:24px 28px 18px;border-bottom:1px solid #eef2ec;display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .cm-modal-header h3{margin:4px 0 6px;font-size:18px;color:var(--cm-text);font-weight:600}
 .cm-modal-header p{margin:0;font-size:13px;color:var(--cm-text-muted)}
+.cm-confirm-card{max-width:440px}.cm-confirm-card .cm-modal-header{border-bottom:0;padding-bottom:8px}.cm-confirm-card .cm-modal-header p{font-size:14px;line-height:1.5}.cm-confirm-card .cm-modal-footer{border-top:0}
 .cm-modal-close{border:0;background:transparent;color:#7e8e86;font-size:18px;cursor:pointer;padding:4px 8px;border-radius:6px;transition:background .15s}
 .cm-modal-close:hover{background:#f0f5ee;color:var(--cm-text)}
 .cm-modal-body{padding:24px 28px;display:flex;flex-direction:column;gap:16px;max-height:65vh;overflow-y:auto}

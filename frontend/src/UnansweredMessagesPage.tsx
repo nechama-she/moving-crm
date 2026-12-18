@@ -39,6 +39,9 @@ type CustomerPageTab = "all" | "opened" | "code_requested" | "verified";
 // The work queue's cards in their default order; each user can put them in their own (QUEUE_CARDS in unanswered_messages.py).
 const QUEUE_CARDS = ["customer-page", "customer-chat", "messages", "emails", "calls", "leads", "followups", "signatures", "message-state", "missed-call-state", "first-contact-state"] as const;
 type QueueCard = typeof QUEUE_CARDS[number];
+// The CRM's own state tables: admins only (a sales rep neither sees nor loads them).
+const ADMIN_CARDS: QueueCard[] = ["message-state", "missed-call-state", "first-contact-state"];
+const ADMIN_TABS: QueueTab[] = ["message-state", "missed-call-state", "stale-state", "contact-history"];
 // The user's saved order, with any card it does not name in its default place: after the card before it by default.
 function arrangeCards(saved: string[]): QueueCard[] {
   const order = [...new Set(saved)].filter((key): key is QueueCard => (QUEUE_CARDS as readonly string[]).includes(key));
@@ -75,9 +78,15 @@ async function queueWindow(url: string, params: URLSearchParams, token: string |
   return { ...pages[0], items: pages.flatMap((page) => page.items || []), has_more: pages[pages.length - 1].has_more };
 }
 
-function IgnoreNumberTarget({ number, name, showUnknown = false, openMenu }: { number: string; name?: string; showUnknown?: boolean; openMenu: (number: string, x: number, y: number) => void }) {
+// openMenu: the number's Ignore menu; without it (a sales rep: the ignored numbers are an admin setting), the number alone.
+function IgnoreNumberTarget({ number, name, showUnknown = false, openMenu }: { number: string; name?: string; showUnknown?: boolean; openMenu?: (number: string, x: number, y: number) => void }) {
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelHold = () => { if (holdTimer.current) clearTimeout(holdTimer.current); holdTimer.current = null; };
+  const label = <>
+    <strong>{displayPhone(number)}</strong>
+    {name || showUnknown ? <div style={{ color: "#64748b", fontSize: 12, marginTop: 3 }}>{name || "Unknown number"}</div> : null}
+  </>;
+  if (!openMenu) return <div>{label}</div>;
   return <div
     title="Right-click or press and hold for options"
     onContextMenu={(event) => { event.preventDefault(); cancelHold(); openMenu(number, event.clientX, event.clientY); }}
@@ -92,8 +101,7 @@ function IgnoreNumberTarget({ number, name, showUnknown = false, openMenu }: { n
     onPointerMove={cancelHold}
     style={{ userSelect: "text", WebkitUserSelect: "text", touchAction: "manipulation", cursor: "pointer" }}
   >
-    <strong>{displayPhone(number)}</strong>
-    {name || showUnknown ? <div style={{ color: "#64748b", fontSize: 12, marginTop: 3 }}>{name || "Unknown number"}</div> : null}
+    {label}
   </div>;
 }
 
@@ -165,7 +173,9 @@ function FollowupStatus({ attempt, leadId }: { attempt: FollowupAttempt; leadId:
 const repOf = (row: { rep?: string }) => row.rep || "Unassigned";
 
 export default function UnansweredMessagesPage() {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  // A sales rep works their own leads' items only (the server sends no others): no Rep filter, and no Ignore number menu.
+  const isRep = user?.role === "sales_rep";
   // A Customer Activity notice opens this page with its event (?activity=): that tab, with the event's row marked.
   const [searchParams] = useSearchParams();
   const markedActivity = searchParams.get("activity") || "";
@@ -177,7 +187,8 @@ export default function UnansweredMessagesPage() {
     if (markedQueue) return markedQueue;
     try {
       const saved = sessionStorage.getItem("sales-work-queue.tab");
-      return (["messages", "emails", "calls", "leads", "followups", "signatures", "customer-page", "customer-chat", "message-state", "missed-call-state", "stale-state", "contact-history"] as string[]).includes(saved || "") ? saved as QueueTab : "messages";
+      return (["messages", "emails", "calls", "leads", "followups", "signatures", "customer-page", "customer-chat", "message-state", "missed-call-state", "stale-state", "contact-history"] as string[]).includes(saved || "")
+        && !(isRep && ADMIN_TABS.includes(saved as QueueTab)) ? saved as QueueTab : "messages";
     } catch { return "messages"; }
   });
   const [tab, setTab] = useState<MessageTab>(() => {
@@ -251,6 +262,7 @@ export default function UnansweredMessagesPage() {
   const [validationNotice, setValidationNotice] = useState("");
   const [error, setError] = useState("");
   const [numberMenu, setNumberMenu] = useState<NumberMenu>(null);
+  const openNumberMenu = isRep ? undefined : (number: string, x: number, y: number) => setNumberMenu({ number, x, y });
   const [connectTarget, setConnectTarget] = useState<CommunicationTarget | null>(null);
   const [repFilter, setRepFilter] = useState("");
   const [companyFilter, setCompanyFilter] = useState("");
@@ -448,7 +460,7 @@ export default function UnansweredMessagesPage() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not check message history");
     } finally {
-      await Promise.allSettled([loadMessageStates(), loadSummary(), loadMessages()]);
+      await Promise.allSettled([...(isRep ? [] : [loadMessageStates()]), loadSummary(), loadMessages()]);
       cleanupRunning.current = false;
       setCleanupProgress(null);
     }
@@ -657,13 +669,12 @@ export default function UnansweredMessagesPage() {
   const tabLoads = useRef(new Map<QueueTab | "summary", { loader: () => Promise<unknown>; promise: Promise<unknown> }>());
   useEffect(() => {
     let cancelled = false;
-    const loaders = {
-      messages: loadMessages, calls: loadCalls, leads: loadFirstContactLeads,
-      followups: loadFollowups, "message-state": loadMessageStates,
-      "missed-call-state": loadMissedCallStates, "stale-state": loadStaleStates, "contact-history": loadContactHistory, summary: loadSummary,
+    const loaders: Partial<Record<QueueTab | "summary", () => Promise<unknown>>> = {
+      messages: loadMessages, calls: loadCalls, leads: loadFirstContactLeads, followups: loadFollowups, summary: loadSummary,
+      ...(isRep ? {} : { "message-state": loadMessageStates, "missed-call-state": loadMissedCallStates, "stale-state": loadStaleStates, "contact-history": loadContactHistory }),
     };
     const ensureLoaded = (key: keyof typeof loaders) => {
-      const loader = loaders[key];
+      const loader = loaders[key]!;
       const existing = tabLoads.current.get(key);
       if (existing?.loader === loader) return existing.promise;
       const promise = Promise.resolve().then(() => loader());
@@ -681,7 +692,7 @@ export default function UnansweredMessagesPage() {
     })();
     return () => { cancelled = true; };
   }, [queueTab, tab, loadMessages, loadCalls, loadFirstContactLeads, loadFollowups,
-      loadMessageStates, loadMissedCallStates, loadStaleStates, loadContactHistory, loadSummary]);
+      loadMessageStates, loadMissedCallStates, loadStaleStates, loadContactHistory, loadSummary, isRep]);
 
   useEffect(() => {
     const target = followupLoadSentinel.current;
@@ -1130,7 +1141,7 @@ export default function UnansweredMessagesPage() {
       {connectTarget ? <ConnectCommunicationLeadModal target={connectTarget} token={token} onClose={() => setConnectTarget(null)} onConnected={(lead) => { setItems((current) => current.map((row) => row.channel === connectTarget.channel && row.client_identifier === connectTarget.clientIdentifier && row.company_identifier === connectTarget.companyIdentifier ? { ...row, lead_id: lead.id, client: lead.name, company: lead.company, rep: lead.rep || "Unassigned" } : row)); setMissedCalls((current) => current.map((row) => ["calls", "call", "phone"].includes(connectTarget.channel) && row.client_identifier === connectTarget.clientIdentifier && row.company_identifier === connectTarget.companyIdentifier ? { ...row, lead_id: lead.id, client: lead.name, company: lead.company, rep: lead.rep || "Unassigned" } : row)); setConnectTarget(null); }} /> : null}
 
       <nav aria-label="Sales work queue categories" style={{ display: "flex", flexWrap: "nowrap", gap: 12, overflowX: "auto", paddingBottom: 12, marginBottom: 6 }}>
-        {cardOrder.map((key) => {
+        {cardOrder.filter((key) => !isRep || !ADMIN_CARDS.includes(key)).map((key) => {
           const card = queueCards[key];
           return <button key={key} className="slds-button" type="button" draggable title="Drag to move this card"
             onClick={card.open}
@@ -1181,7 +1192,7 @@ export default function UnansweredMessagesPage() {
       </div> : null}
 
       {queueTab !== "message-state" && queueTab !== "missed-call-state" && queueTab !== "stale-state" && queueTab !== "contact-history" ? <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
-        <select aria-label="Filter work queue by rep" value={repFilter} onChange={(event) => setRepFilter(event.target.value)} style={filterSelect}><option value="">All reps</option>{filterOptions.reps.map((value) => <option key={value} value={value}>{value}</option>)}</select>
+        {!isRep ? <select aria-label="Filter work queue by rep" value={repFilter} onChange={(event) => setRepFilter(event.target.value)} style={filterSelect}><option value="">All reps</option>{filterOptions.reps.map((value) => <option key={value} value={value}>{value}</option>)}</select> : null}
         <select aria-label="Filter work queue by company" value={companyFilter} onChange={(event) => setCompanyFilter(event.target.value)} style={filterSelect}><option value="">All companies</option>{filterOptions.companies.map((value) => <option key={value} value={value}>{value}</option>)}</select>
         {queueTab !== "leads" && queueTab !== "customer-page" && queueTab !== "customer-chat" ? <select aria-label="Filter work queue by platform" value={platformFilter} onChange={(event) => setPlatformFilter(event.target.value)} style={filterSelect}><option value="">All platforms</option>{filterOptions.platforms.map((value) => <option key={value} value={value}>{value === "calls" ? "Calls" : value === "sms" ? "SMS" : value.charAt(0).toUpperCase() + value.slice(1)}</option>)}</select> : null}
         {queueTab === 'followups' && <FollowupFilters datesOnly counts={priorityCounts} loading={loadingFollowups} priority={followupPriority} from={followupFrom} to={followupTo} onPriority={setFollowupPriority} onDates={(from, to) => { setFollowupFrom(from); setFollowupTo(to); }} />}
@@ -1328,12 +1339,12 @@ export default function UnansweredMessagesPage() {
             {!loading && filteredItems.map((row) => <tr key={`${row.channel}:${row.message_id}`}><SmartMovingCell row={row} />
               <td style={cell} onContextMenu={!row.lead_id ? (event) => { event.preventDefault(); setNumberMenu({ number: row.client_number || row.client_identifier, x: event.clientX, y: event.clientY, connectTarget: { channel: row.channel, clientIdentifier: row.client_identifier, companyIdentifier: row.company_identifier } }); } : undefined} title={!row.lead_id ? "Right-click to connect this communication to a lead" : undefined}>
                 {row.lead_id ? <Link to={`/leads/${row.lead_id}`} target="_blank" rel="noopener noreferrer" state={{ backTo: "/sales-work-queue", backLabel: "← Back to Sales Work Queue" }} style={{ color: "#0b5cab", fontWeight: 700, textDecoration: "none" }}>{row.client}</Link> : row.channel === "messenger" || row.channel === "instagram" ? <a href={`https://www.facebook.com/latest/${encodeURIComponent(row.client)}`} target="_blank" rel="noopener noreferrer" style={{ color: "#0b5cab", fontWeight: 700, textDecoration: "none" }}>{row.client}</a> : null}
-                {row.channel === "sms" && row.client_number ? <div style={{ marginTop: row.lead_id ? 4 : 0 }}><IgnoreNumberTarget number={row.client_number} openMenu={(number, x, y) => setNumberMenu({ number, x, y })} /></div> : null}
+                {row.channel === "sms" && row.client_number ? <div style={{ marginTop: row.lead_id ? 4 : 0 }}><IgnoreNumberTarget number={row.client_number} openMenu={openNumberMenu} /></div> : null}
               </td>
               <td style={cell}>{row.channel === "sms" ? "SMS" : <a href={`https://www.facebook.com/latest/${encodeURIComponent(row.client_identifier)}`} target="_blank" rel="noopener noreferrer" style={{ color: "#0b5cab", fontWeight: 700, textDecoration: "none" }}>{row.channel === "instagram" ? "Instagram" : "Messenger"}</a>}</td>
               <td style={cell} title={row.message}><div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.message || attachmentSummary(row.attachments) || "No preview"}</div><MessageAttachments attachments={row.attachments} compact /></td>
               <td style={cell}>{row.rep}</td><td style={cell}>{row.company || "—"}</td>
-              <td style={cell}>{row.channel === "sms" ? <IgnoreNumberTarget number={row.destination_number} name={row.destination_name} showUnknown openMenu={(number, x, y) => setNumberMenu({ number, x, y })} /> : "—"}</td>
+              <td style={cell}>{row.channel === "sms" ? <IgnoreNumberTarget number={row.destination_number} name={row.destination_name} showUnknown openMenu={openNumberMenu} /> : "—"}</td>
               <td style={cell}>{new Date(row.occurred_at).toLocaleString()}</td>
               <td style={cell}><label><input type="checkbox" checked={tab === "ended"} onChange={() => void setEnded(row, tab === "unanswered")} /> {tab === "unanswered" ? "Ended" : "Reopen"}</label></td>
             </tr>)}
@@ -1356,10 +1367,10 @@ export default function UnansweredMessagesPage() {
               {loadingCalls ? <tr><td colSpan={9} style={{ padding: 32, textAlign: "center" }}>Loading missed calls…</td></tr> : null}
               {!loadingCalls && filteredMissedCalls.length === 0 ? <tr><td colSpan={9} style={{ padding: 32, color: "#64748b", textAlign: "center" }}>{missedCalls.length ? "No missed calls match these filters." : "No missed calls."}</td></tr> : null}
               {!loadingCalls && filteredMissedCalls.map((row) => <tr key={`${row.client_identifier}:${row.company_identifier}`}><SmartMovingCell row={row} />
-                <td style={cell} onContextMenu={!row.lead_id ? (event) => { event.preventDefault(); setNumberMenu({ number: row.client_identifier, x: event.clientX, y: event.clientY, connectTarget: { channel: "calls", clientIdentifier: row.client_identifier, companyIdentifier: row.company_identifier } }); } : undefined} title={!row.lead_id ? "Right-click to connect this call to a lead" : undefined}>{row.lead_id ? <Link to={`/leads/${row.lead_id}`} target="_blank" rel="noopener noreferrer" state={{ backTo: "/sales-work-queue", backLabel: "← Back to Sales Work Queue" }} style={{ color: "#0b5cab", fontWeight: 700, textDecoration: "none" }}>{row.client}</Link> : null}<div style={{ marginTop: row.lead_id ? 4 : 0 }}><IgnoreNumberTarget number={row.client_identifier} openMenu={(number, x, y) => setNumberMenu({ number, x, y })} /></div></td>
+                <td style={cell} onContextMenu={!row.lead_id ? (event) => { event.preventDefault(); setNumberMenu({ number: row.client_identifier, x: event.clientX, y: event.clientY, connectTarget: { channel: "calls", clientIdentifier: row.client_identifier, companyIdentifier: row.company_identifier } }); } : undefined} title={!row.lead_id ? "Right-click to connect this call to a lead" : undefined}>{row.lead_id ? <Link to={`/leads/${row.lead_id}`} target="_blank" rel="noopener noreferrer" state={{ backTo: "/sales-work-queue", backLabel: "← Back to Sales Work Queue" }} style={{ color: "#0b5cab", fontWeight: 700, textDecoration: "none" }}>{row.client}</Link> : null}<div style={{ marginTop: row.lead_id ? 4 : 0 }}><IgnoreNumberTarget number={row.client_identifier} openMenu={openNumberMenu} /></div></td>
                 <td style={cell}>{row.rep}</td>
                 <td style={cell}>{row.company}</td>
-                <td style={cell}><IgnoreNumberTarget number={row.ring_number || row.company_identifier} name={row.ring_target} showUnknown openMenu={(number, x, y) => setNumberMenu({ number, x, y })} /></td>
+                <td style={cell}><IgnoreNumberTarget number={row.ring_number || row.company_identifier} name={row.ring_target} showUnknown openMenu={openNumberMenu} /></td>
                 <td style={cell}><strong>{row.missed_count}</strong></td>
                 <td style={cell}>{new Date(row.first_missed_at).toLocaleString()}</td>
                 <td style={cell}>{new Date(row.latest_missed_at).toLocaleString()}</td>

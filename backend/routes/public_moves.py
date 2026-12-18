@@ -2744,12 +2744,13 @@ def request_meeting(body: MeetingBody, access: PublicMoveAccess = Depends(verifi
 
 
 def _announce_meeting(row, job, db, rescheduled):
-    """The admins' notice (on every page) that a customer asked for a meeting or moved it."""
+    """The notice (on every page) of admins and the lead's rep that a customer asked for a meeting or moved it."""
     from realtime import publish_realtime_event
     lead = db.get(Lead, row.lead_id)
     publish_realtime_event({'type': 'meeting_requested', 'meeting': {
         'id': row.id, 'client': lead.full_name if lead else '', 'job_number': job_number(lead, job) if lead else '',
-        'availability': row.availability or '', 'rescheduled': rescheduled}})
+        'availability': row.availability or '', 'rescheduled': rescheduled},
+        'rep_ids': [lead.assigned_to] if lead and lead.assigned_to else []})
 
 
 @router.post('/api/public-moves/{access_id}/reschedule')

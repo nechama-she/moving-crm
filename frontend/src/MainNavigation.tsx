@@ -16,11 +16,12 @@ export default function MainNavigation({ role, mobile = false }: { role?: string
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
   }, []);
-  const admin = role === 'admin', dispatch = role === 'dispatch', foreman = role === 'foreman';
+  const admin = role === 'admin', dispatch = role === 'dispatch', foreman = role === 'foreman', rep = role === 'sales_rep';
   const groups: Group[] = foreman ? [] : [
     ...(!dispatch ? [{ label: 'Sales', items: [
-      ...(admin ? [item('Communications', '/chats'), item('Sales Work Queue', '/sales-work-queue'), item('Pending Duplications', '/pending-duplications')] : []),
-      item('Outreach', '/outreach'),
+      ...(admin ? [item('Communications', '/chats')] : []),
+      ...(admin || rep ? [item('Sales Work Queue', '/sales-work-queue')] : []),
+      ...(admin ? [item('Pending Duplications', '/pending-duplications'), item('Outreach', '/outreach')] : []),
     ] }] : []),
     { label: 'Calendars', items: [
       item('Sales Calendar', '/sales-calendar'),
@@ -28,10 +29,11 @@ export default function MainNavigation({ role, mobile = false }: { role?: string
       ...(admin || dispatch ? [item('Dispatch Calendar', '/dispatch')] : []),
     ] },
     { label: 'Reports', items: [
-      ...(admin ? [item('Booking Percentage', '/reports/booking-percentage'), item('Customer Page Bookings', '/reports/customer-page-bookings'), item('Leads report', '/reports/leads'), item('Stats', '/stats')] : []),
+      ...(admin ? [item('Booking Percentage', '/reports/booking-percentage'), item('Customer Page Bookings', '/reports/customer-page-bookings'), item('Stats', '/stats')] : []),
+      ...(admin || rep ? [item('Leads report', '/reports/leads')] : []),
       item('Sales Performance', '/sales-performance'),
     ] },
-  ];
+  ].filter(group => group.items.length);
   const active = (to: string) => pathname === to || (to !== '/' && pathname.startsWith(to + '/'));
   const settingsActive = pathname.startsWith('/settings') || ['/admin-users', '/system-users', '/sales-reps', '/dispatch-users', '/foremen', '/assign-period', '/auto-assign-tracker', '/change-password'].includes(pathname);
   const link = (entry: Item) => <NavLink key={entry.to} to={entry.to} end={entry.to === '/'} className={entry.to === '/settings' ? (settingsActive ? 'active' : '') : undefined} onClick={() => setOpen(null)}>{entry.label}</NavLink>;
@@ -43,7 +45,7 @@ export default function MainNavigation({ role, mobile = false }: { role?: string
       {mobile ? <h3>{group.label}</h3> : <button type="button" className={["slds-button", group.items.some(entry => active(entry.to)) ? 'active' : ''].filter(Boolean).join(" ")} aria-expanded={open === group.label} aria-controls={`navigation-${group.label}`} onClick={() => setOpen(open === group.label ? null : group.label)}>{group.label}<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></button>}
       {(mobile || open === group.label) && <div id={mobile ? undefined : `navigation-${group.label}`} className="navigation-group-links">{group.items.map(link)}</div>}
     </div>)}
-    {!dispatch && !foreman && link(item('Pricing', '/pricing'))}
-    {link(item('Settings', '/settings'))}
+    {!dispatch && !foreman && !rep && link(item('Pricing', '/pricing'))}
+    {!rep && link(item('Settings', '/settings'))}
   </div>;
 }

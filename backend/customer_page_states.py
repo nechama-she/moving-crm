@@ -81,8 +81,9 @@ def cleared_event(db):
     return {'type': EVENT, 'row': None, 'lead_ids': removed} if removed else None
 
 
-def items(db, lead_id=None):
-    """The cards' rows, newest first (or the one lead's), with what the table shows."""
+def items(db, lead_id=None, only=None):
+    """The cards' rows, newest first (or the one lead's), with what the table shows. only: a condition on the lead (a
+    sales rep's own leads)."""
     query = (db.query(Row, Lead, LeadJob, Company.name, User.name)
              .join(Lead, Lead.id == Row.lead_id).join(LeadJob, LeadJob.id == Row.job_id)
              .outerjoin(Company, Company.id == func.coalesce(LeadJob.company_id, Lead.company_id))
@@ -91,6 +92,8 @@ def items(db, lead_id=None):
                       load_only(LeadJob.id, LeadJob.job_order)))
     if lead_id is not None:
         query = query.filter(Row.lead_id == lead_id)
+    if only is not None:
+        query = query.filter(only)
     return [{'lead_id': lead.id, 'job_id': job.id, 'at': row.at.isoformat(),
              'state': 'code_requested' if row.state == OPENED and row.code_channel else STATES[row.state],
              'code_channel': row.code_channel or '',
@@ -101,9 +104,11 @@ def items(db, lead_id=None):
 
 
 def row_event(db, lead_id):
-    """After a commit: the event carrying the lead's row as it now stands."""
+    """After a commit: the event carrying the lead's row as it now stands, for admins and the lead's rep (rep_ids)."""
     rows = items(db, lead_id)
-    return {'type': EVENT, 'row': rows[0] if rows else None, 'lead_ids': [] if rows else [lead_id]}
+    rep_id = db.query(Lead.assigned_to).filter(Lead.id == lead_id).scalar()
+    return {'type': EVENT, 'row': rows[0] if rows else None, 'lead_ids': [] if rows else [lead_id],
+            'rep_ids': [rep_id] if rep_id else []}
 
 
 def publish_row(db, lead_id):

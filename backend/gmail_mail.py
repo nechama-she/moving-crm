@@ -337,13 +337,25 @@ def sync_mailbox(db, company, history_id):
         if not page:
             break
     saved = [email for email in (_save_message(db, company, message_id) for message_id in dict.fromkeys(ids)) if email]
-    # The admins' notices: each new customer email, with a lead's name when it has one.
+    # The notices: each new customer email, with a lead's name when it has one, for admins; and for each rep with a new
+    # email (in or out) on their leads, their count, with the customer emails on their own leads. One query: the new
+    # emails' leads.
     from models import EmailLead, Lead
+    incoming = [email for email in saved if email.direction == "in"]
+    leads: dict[str, list[tuple[str, str | None]]] = {}
+    if saved:
+        for email_id, name, rep_id in (db.query(EmailLead.email_id, Lead.full_name, Lead.assigned_to)
+                                       .join(Lead, Lead.id == EmailLead.lead_id)
+                                       .filter(EmailLead.email_id.in_([email.id for email in saved])).all()):
+            leads.setdefault(email_id, []).append((name, rep_id))
     notices = []
-    for email in saved:
-        if email.direction == "in":
-            name = db.query(Lead.full_name).join(EmailLead, EmailLead.lead_id == Lead.id).filter(EmailLead.email_id == email.id).limit(1).scalar()
-            notices.append({"id": email.id, "client": name or email.from_address, "subject": email.subject})
+    rep_notices: dict[str, list[dict]] = {rep_id: [] for on in leads.values() for _, rep_id in on if rep_id}
+    for email in incoming:
+        on = leads.get(email.id, [])
+        notices.append({"id": email.id, "client": (on[0][0] if on else "") or email.from_address, "subject": email.subject})
+        for name, rep_id in on:
+            if rep_id and not any(notice["id"] == email.id for notice in rep_notices.get(rep_id, [])):
+                rep_notices.setdefault(rep_id, []).append({"id": email.id, "client": name or email.from_address, "subject": email.subject})
     company.gmail_history_id = str(latest)
     db.commit()
     if ids:
@@ -352,4 +364,14 @@ def sync_mailbox(db, company, history_id):
         from models import EmailState
         unanswered = db.query(EmailState).filter(EmailState.conversation_ended.is_(False)).count()
         publish_realtime_event({"type": "email_state_changed", "unanswered": unanswered, "emails": notices})
+        if rep_notices:
+            # Each rep's own count: the unanswered emails on their leads (one query for all of them).
+            from sqlalchemy import func
+            counts = dict(db.query(Lead.assigned_to, func.count(func.distinct(EmailState.email_id)))
+                          .join(EmailLead, EmailLead.email_id == EmailState.email_id).join(Lead, Lead.id == EmailLead.lead_id)
+                          .filter(EmailState.conversation_ended.is_(False), Lead.assigned_to.in_(list(rep_notices)))
+                          .group_by(Lead.assigned_to).all())
+            for rep_id, rep_emails in rep_notices.items():
+                publish_realtime_event({"type": "email_state_changed", "unanswered": counts.get(rep_id, 0), "emails": rep_emails,
+                                        "user_ids": [rep_id]})
     return len(saved)

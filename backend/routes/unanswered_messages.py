@@ -1,4 +1,5 @@
-"""Admin-only API for the new Unanswered Messages page."""
+"""API for the Sales Work Queue page: admins see every item; a sales rep only the items of the leads assigned to them
+(queue_user, _only_mine, _check_mine)."""
 
 import base64
 import json
@@ -15,10 +16,10 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response, JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_, cast, String
+from sqlalchemy import and_, func, or_, cast, select, String, true
 from sqlalchemy.orm import Load, Session, joinedload
 
-from auth import require_admin
+from auth import get_current_user, require_admin
 from database import get_db
 from db import calls_table, conversations_table, sms_messages_table
 import customer_page_states
@@ -82,6 +83,26 @@ def _queue_lead_options(relationship=None):
     )
 
 
+def queue_user(user: User = Depends(get_current_user)) -> User:
+    """Who works the queue: admins (and approved system users) and sales reps."""
+    if user.role not in ("admin", "system_user", "sales_rep"):
+        raise HTTPException(status_code=403, detail="Admin or sales rep access required")
+    return user
+
+
+def _only_mine(lead_id_column, user: User):
+    """The condition keeping a sales rep's own leads' items (a row with no lead is no rep's); for anyone else, all."""
+    if user.role != "sales_rep":
+        return true()
+    return lead_id_column.in_(select(Lead.id).where(Lead.assigned_to == user.id))
+
+
+def _check_mine(db: Session, user: User, lead_id) -> None:
+    """A sales rep acts only on their own leads' items: any other is not found."""
+    if user.role == "sales_rep" and not (lead_id and db.query(Lead.id).filter(Lead.id == lead_id, Lead.assigned_to == user.id).first()):
+        raise HTTPException(status_code=404, detail="This item is not on one of your leads")
+
+
 class EndStateRequest(BaseModel):
     channel: str
     message_id: str
@@ -103,7 +124,7 @@ class CardOrderRequest(BaseModel):
 
 
 @router.put("/card-order")
-def save_card_order(body: CardOrderRequest, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+def save_card_order(body: CardOrderRequest, user: User = Depends(queue_user), db: Session = Depends(get_db)):
     """The user's order of the work queue cards, replacing their last one."""
     if len(set(body.cards)) != len(body.cards) or not set(body.cards) <= QUEUE_CARDS:
         raise HTTPException(status_code=400, detail="Unknown or repeated work queue card")
@@ -114,21 +135,22 @@ def save_card_order(body: CardOrderRequest, user: User = Depends(require_admin),
 
 
 @router.get("/summary")
-def queue_summary(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+def queue_summary(user: User = Depends(queue_user), db: Session = Depends(get_db)):
     ignored = _ignored_call_numbers(db)
     ignored_from = [number for number, directions in ignored.items() if directions & {"from", "both"}]
     ignored_to = [number for number, directions in ignored.items() if directions & {"to", "both"}]
-    messages = db.query(MessageState.conversation_ended, func.count()).filter(visible_message_states(), ~and_(
+    messages = db.query(MessageState.conversation_ended, func.count()).filter(visible_message_states(), _only_mine(MessageState.lead_id, user), ~and_(
         MessageState.channel == "sms", or_(MessageState.client_identifier.in_(ignored_from), MessageState.company_identifier.in_(ignored_to)),
     )).group_by(MessageState.conversation_ended).all()
     message_counts = {bool(ended): count for ended, count in messages}
-    calls = db.query(MissedCallState).filter(~MissedCallState.client_identifier.in_(ignored_from), ~MissedCallState.company_identifier.in_(ignored_to)).count()
+    calls = db.query(MissedCallState).filter(_only_mine(MissedCallState.lead_id, user), ~MissedCallState.client_identifier.in_(ignored_from),
+                                             ~MissedCallState.company_identifier.in_(ignored_to)).count()
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
     first_new, first_overdue = db.query(
         func.count().filter(FirstContactState.waiting_since > cutoff),
         func.count().filter(FirstContactState.waiting_since <= cutoff),
-    ).one()
-    emails_unanswered = db.query(func.count()).select_from(EmailState).filter(EmailState.conversation_ended.is_(False)).scalar()
+    ).filter(_only_mine(FirstContactState.lead_id, user)).one()
+    emails_unanswered = db.query(func.count()).select_from(EmailState).filter(EmailState.conversation_ended.is_(False), _mine_email(user)).scalar()
     card_order = [card for (card,) in db.query(WorkQueueCardOrder.card).filter(WorkQueueCardOrder.user_id == user.id)
                   .order_by(WorkQueueCardOrder.position)]
     # The Follow-ups card reads its count from the follow-up list response.
@@ -146,7 +168,7 @@ def list_followup_calls(
     offset: int = Query(0, ge=0),
     priority: str | None = None, date_from: str | None = None, date_to: str | None = None,
     sort: str | None = Query("asc", pattern="^(asc|desc)$"),
-    _: User = Depends(require_admin), db: Session = Depends(get_db),
+    user: User = Depends(queue_user), db: Session = Depends(get_db),
 ):
     from models import Task
     from followup_task_rows import calendar_lead_row
@@ -186,7 +208,7 @@ def list_followup_calls(
         and_(or_(Lead.priority.is_(None), Lead.priority != 0), Task.due_at.is_(None), Task.due_date == now.date().isoformat()))).exists()
     # A picked date range asks for every open task on those days, matching the priority badges.
     due = open_tasks.filter(in_range).exists() if has_range else or_(due_now, overdue)
-    query =db.query(Lead).filter(pending.exists(), or_(Lead.priority.is_(None), Lead.priority != 0, and_(_open_sales_status_filter(), _exclude_mirit_company_filter())))
+    query =db.query(Lead).filter(_only_mine(Lead.id, user), pending.exists(), or_(Lead.priority.is_(None), Lead.priority != 0, and_(_open_sales_status_filter(), _exclude_mirit_company_filter())))
     priority_query = query
     if rep:
         priority_query = priority_query.filter(Lead.assigned_to.is_(None)) if rep == 'Unassigned' else priority_query.filter(Lead.assignee.has(User.name == rep))
@@ -250,9 +272,10 @@ def list_followup_calls(
 
 
 @router.post("/followup-calls/{lead_id}/refresh")
-def refresh_saved_followups(lead_id: str, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def refresh_saved_followups(lead_id: str, user: User = Depends(queue_user), db: Session = Depends(get_db)):
     """Replay saved CRM communications without requesting SmartMoving data."""
     from followup_tasks import sync
+    _check_mine(db, user, lead_id)
     lead = db.get(Lead, lead_id)
     if lead is None:
         raise HTTPException(404, "Lead not found")
@@ -269,12 +292,12 @@ def export_followup_calls(
     prepare: bool = Query(False),
     priority: str | None = None, date_from: str | None = None, date_to: str | None = None,
     sort: str = Query("asc", pattern="^(asc|desc)$"),
-    _: User = Depends(require_admin), db: Session = Depends(get_db),
+    user: User = Depends(queue_user), db: Session = Depends(get_db),
 ):
     from followup_export import workbook_bytes
     # Export the same filtered, saved tasks as the overdue view.
     result = list_followup_calls(category=category, rep=rep, company=company,
-                                 refresh=False, limit=2**31-1, offset=0, priority=priority, date_from=date_from, date_to=date_to, sort=sort, _=_, db=db)
+                                 refresh=False, limit=2**31-1, offset=0, priority=priority, date_from=date_from, date_to=date_to, sort=sort, user=user, db=db)
     leads = {lead.id: lead for lead in db.query(Lead).filter(
         Lead.id.in_([row["lead_id"] for row in result["items"]])).all()}
     if prepare:
@@ -290,7 +313,8 @@ def export_followup_calls(
 
 
 @router.delete("/first-contact-leads/{lead_id}")
-def ignore_first_contact_lead(lead_id: str, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def ignore_first_contact_lead(lead_id: str, user: User = Depends(queue_user), db: Session = Depends(get_db)):
+    _check_mine(db, user, lead_id)
     if not db.query(Lead.id).filter(Lead.id == lead_id).with_for_update().first():
         raise HTTPException(404, "Lead not found")
     from sqlalchemy.dialects.postgresql import insert
@@ -369,21 +393,21 @@ def has_first_contact(lead, created, return_contact=False):
 
 
 @router.get("/first-contact-states/all")
-def list_all_first_contact_states(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+def list_all_first_contact_states(user: User = Depends(queue_user), db: Session = Depends(get_db)):
     rows = db.query(FirstContactState, Lead.full_name, Lead.phone).outerjoin(
         Lead, Lead.id == FirstContactState.lead_id
-    ).order_by(FirstContactState.waiting_since, FirstContactState.lead_id).all()
+    ).filter(_only_mine(FirstContactState.lead_id, user)).order_by(FirstContactState.waiting_since, FirstContactState.lead_id).all()
     return _with_smartmoving_links({"items": [{"lead_id": state.lead_id, "client": name or "", "phone": phone or "",
                        "waiting_since": state.waiting_since.isoformat()}
                       for state, name, phone in rows], "count": len(rows)}, db)
 
 
 @router.get("/first-contact-history/all")
-def list_first_contact_history(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+def list_first_contact_history(user: User = Depends(queue_user), db: Session = Depends(get_db)):
     from models import FirstContactResolution
     rows = db.query(FirstContactResolution, Lead.full_name, Lead.phone).outerjoin(
         Lead, Lead.id == FirstContactResolution.lead_id
-    ).order_by(FirstContactResolution.contacted_at.desc(), FirstContactResolution.lead_id).all()
+    ).filter(_only_mine(FirstContactResolution.lead_id, user)).order_by(FirstContactResolution.contacted_at.desc(), FirstContactResolution.lead_id).all()
     items = []
     for resolution, name, phone in rows:
         evidence = json.loads(resolution.evidence) if resolution.evidence else {}
@@ -396,13 +420,14 @@ def list_first_contact_history(_: User = Depends(require_admin), db: Session = D
 
 
 @router.get("/first-contact-reload")
-def first_contact_reload_candidates(_: User = Depends(require_admin), db: Session = Depends(get_db)):
-    return {"lead_ids": [row[0] for row in db.query(FirstContactState.lead_id).all()]}
+def first_contact_reload_candidates(user: User = Depends(queue_user), db: Session = Depends(get_db)):
+    return {"lead_ids": [row[0] for row in db.query(FirstContactState.lead_id).filter(_only_mine(FirstContactState.lead_id, user)).all()]}
 
 
 @router.post("/first-contact-reload/{lead_id}")
-def reload_first_contact_lead(lead_id: str, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def reload_first_contact_lead(lead_id: str, user: User = Depends(queue_user), db: Session = Depends(get_db)):
     from first_contact_state import resolve
+    _check_mine(db, user, lead_id)
     state = db.get(FirstContactState, lead_id)
     if not state:
         return {"removed": False}
@@ -426,11 +451,11 @@ def list_first_contact_leads(
     refresh: bool = Query(False),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    _: User = Depends(require_admin),
+    user: User = Depends(queue_user),
     db: Session = Depends(get_db),
 ):
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
-    query = db.query(Lead).join(FirstContactState, FirstContactState.lead_id == Lead.id)
+    query = db.query(Lead).join(FirstContactState, FirstContactState.lead_id == Lead.id).filter(_only_mine(Lead.id, user))
     def counts_for(q):
         return {"new": q.filter(FirstContactState.waiting_since > cutoff).count(),
                 "overdue": q.filter(FirstContactState.waiting_since <= cutoff).count()}
@@ -507,12 +532,13 @@ def list_missed_calls(
     limit: int = Query(100, ge=1, le=100),
     rep: str = Query(""),
     company: str = Query(""),
-    _: User = Depends(require_admin),
+    user: User = Depends(queue_user),
     db: Session = Depends(get_db),
 ):
     states = (
         db.query(MissedCallState)
         .options(*_queue_lead_options(MissedCallState.lead))
+        .filter(_only_mine(MissedCallState.lead_id, user))
         .order_by(MissedCallState.latest_missed_at.desc())
         .all()
     )
@@ -566,11 +592,12 @@ class MessageCleanupRequest(BaseModel):
 
 
 @router.post("/message-states/clean")
-def clean_message_state(body: MessageCleanupRequest, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def clean_message_state(body: MessageCleanupRequest, user: User = Depends(queue_user), db: Session = Depends(get_db)):
     from message_state_cleanup import latest_message
     state = db.get(MessageState, (body.channel, body.message_id))
     if state is None:
         return {"removed": 0, "result": "already_removed"}
+    _check_mine(db, user, state.lead_id)
     if state.conversation_ended:
         return {"removed": 0, "result": "manually_ended"}
     if state.channel not in {"sms", "messenger", "instagram"}:
@@ -604,13 +631,13 @@ def clean_message_state(body: MessageCleanupRequest, _: User = Depends(require_a
 
 @router.get("/message-states/all")
 def list_all_message_states(
-    _: User = Depends(require_admin),
+    user: User = Depends(queue_user),
     db: Session = Depends(get_db),
 ):
     """Return active states and the last 24 hours of ended history."""
     states = (
         db.query(MessageState)
-        .filter(visible_message_states())
+        .filter(visible_message_states(), _only_mine(MessageState.lead_id, user))
         .order_by(MessageState.occurred_at.desc(), MessageState.channel.asc(), MessageState.message_id.asc())
         .all()
     )
@@ -634,12 +661,13 @@ def list_all_message_states(
 
 @router.get("/missed-call-states/all")
 def list_all_missed_call_states(
-    _: User = Depends(require_admin),
+    user: User = Depends(queue_user),
     db: Session = Depends(get_db),
 ):
     """Return the CRM missed-call state table exactly as stored, without side effects."""
     states = (
         db.query(MissedCallState)
+        .filter(_only_mine(MissedCallState.lead_id, user))
         .order_by(MissedCallState.latest_missed_at.desc(), MissedCallState.client_identifier.asc())
         .all()
     )
@@ -765,7 +793,7 @@ def remove_ignored_call_number(
 @router.delete("/missed-calls")
 def ignore_missed_call(
     body: IgnoreMissedCallRequest,
-    _: User = Depends(require_admin),
+    user: User = Depends(queue_user),
     db: Session = Depends(get_db),
 ):
     state = db.query(MissedCallState).filter(
@@ -774,6 +802,7 @@ def ignore_missed_call(
     ).first()
     if not state:
         raise HTTPException(status_code=404, detail="Missed call item not found")
+    _check_mine(db, user, state.lead_id)
     call_id = state.call_id
     db.delete(state)
     db.commit()
@@ -789,14 +818,15 @@ def ignore_missed_call(
 
 
 @router.get("/customer-page")
-def list_customer_page_states(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+def list_customer_page_states(user: User = Depends(queue_user), db: Session = Depends(get_db)):
     """The Customer page and Customer chat cards' rows: each lead's customer's latest step on the page, newest first."""
-    return {"items": customer_page_states.items(db)}
+    return {"items": customer_page_states.items(db, only=_only_mine(Lead.id, user))}
 
 
 @router.delete("/customer-page/{lead_id}")
-def ignore_customer_page_state(lead_id: str, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def ignore_customer_page_state(lead_id: str, user: User = Depends(queue_user), db: Session = Depends(get_db)):
     """Ignore: the lead's row leaves the card."""
+    _check_mine(db, user, lead_id)
     if not customer_page_states.clear(db, CustomerPageState.lead_id == lead_id):
         raise HTTPException(status_code=404, detail="Customer page item not found")
     db.commit()
@@ -843,14 +873,14 @@ def list_message_states(
     rep: str = Query(""),
     company: str = Query(""),
     platform: str = Query(""),
-    _: User = Depends(require_admin),
+    user: User = Depends(queue_user),
     db: Session = Depends(get_db),
 ):
     started_at = time.perf_counter()
     ignored_numbers = _ignored_call_numbers(db)
     ignored_from = {number for number, directions in ignored_numbers.items() if directions & {"from", "both"}}
     ignored_to = {number for number, directions in ignored_numbers.items() if directions & {"to", "both"}}
-    global_visible_filter = visible_message_states()
+    global_visible_filter = and_(visible_message_states(), _only_mine(MessageState.lead_id, user))
     if ignored_numbers:
         global_visible_filter = and_(global_visible_filter, ~and_(
             MessageState.channel == "sms",
@@ -959,7 +989,7 @@ def list_message_states(
 @router.patch("/end")
 def set_conversation_ended(
     body: EndStateRequest,
-    _: User = Depends(require_admin),
+    user: User = Depends(queue_user),
     db: Session = Depends(get_db),
 ):
     state = db.query(MessageState).filter(
@@ -968,6 +998,7 @@ def set_conversation_ended(
     ).first()
     if not state:
         raise HTTPException(status_code=404, detail="Message state not found")
+    _check_mine(db, user, state.lead_id)
     previous_ended = bool(state.conversation_ended)
     if previous_ended == body.ended:
         return {"message_id": state.message_id, "conversation_ended": previous_ended, "event": None}
@@ -1016,18 +1047,27 @@ def set_conversation_ended(
     return {"message_id": state.message_id, "conversation_ended": state.conversation_ended, "event": realtime_event}
 
 
+def _mine_email(user: User):
+    """A sales rep's emails: those on one of their own leads."""
+    if user.role != "sales_rep":
+        return true()
+    return EmailState.email_id.in_(select(EmailLead.email_id).join(Lead, Lead.id == EmailLead.lead_id).where(Lead.assigned_to == user.id))
+
+
 # Unanswered Emails: as Unanswered Messages, from the companies' Gmail (email_states). Ended ones stay listed a day.
 @router.get("/emails")
-def list_email_states(ended: bool = Query(False), _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def list_email_states(ended: bool = Query(False), user: User = Depends(queue_user), db: Session = Depends(get_db)):
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
-    visible = or_(EmailState.conversation_ended.is_(False), EmailState.ended_at > cutoff)
+    visible = and_(or_(EmailState.conversation_ended.is_(False), EmailState.ended_at > cutoff), _mine_email(user))
     counts = dict(db.query(EmailState.conversation_ended, func.count()).filter(visible).group_by(EmailState.conversation_ended).all())
     rows = (db.query(EmailState, Email, Company.name).join(Email, Email.id == EmailState.email_id)
             .join(Company, Company.id == EmailState.company_id)
             .filter(visible, EmailState.conversation_ended.is_(ended)).order_by(EmailState.occurred_at.desc()).limit(200).all())
-    # The lead each row opens: the email's first lead (an email on several leads is still one row).
+    # The lead each row opens: the email's first lead (an email on several leads is still one row); for a sales rep, one
+    # of their own (never another rep's lead).
     lead_ids = {}
-    for email_id, lead_id in db.query(EmailLead.email_id, EmailLead.lead_id).filter(EmailLead.email_id.in_([email.id for _, email, _ in rows])):
+    for email_id, lead_id in db.query(EmailLead.email_id, EmailLead.lead_id).filter(
+            EmailLead.email_id.in_([email.id for _, email, _ in rows]), _only_mine(EmailLead.lead_id, user)):
         lead_ids.setdefault(email_id, lead_id)
     leads = {lead.id: lead for lead in db.query(Lead).options(*_queue_lead_options()).filter(Lead.id.in_(set(lead_ids.values())))}
     items = []
@@ -1048,9 +1088,10 @@ class EmailEndRequest(BaseModel):
 
 
 @router.patch("/emails/end")
-def set_email_ended(body: EmailEndRequest, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def set_email_ended(body: EmailEndRequest, user: User = Depends(queue_user), db: Session = Depends(get_db)):
     state = db.get(EmailState, (body.company_id, body.thread_id))
-    if state is None:
+    if state is None or not db.query(EmailState).filter(EmailState.company_id == body.company_id,
+                                                         EmailState.thread_id == body.thread_id, _mine_email(user)).first():
         raise HTTPException(status_code=404, detail="This email was already answered")
     state.conversation_ended = body.ended
     state.ended_at = datetime.now(timezone.utc) if body.ended else None

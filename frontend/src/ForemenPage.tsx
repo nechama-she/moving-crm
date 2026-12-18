@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
+import ResetPasswordButton from "./ResetPasswordButton";
 
 type Company = { id: string; name: string };
 type Foreman = { id: string; name: string; email: string; phone?: string; manager_dispatch_id?: string; companies?: Company[] };
@@ -155,6 +156,7 @@ export default function ForemenPage() {
         return <article key={foreman.id} style={card}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}><div>{editing ? <div style={formGrid}><label style={label}>Name<input style={input} value={editName} onChange={(event) => setEditName(event.target.value)} /></label><label style={label}>Email<input style={input} value={editEmail} onChange={(event) => setEditEmail(event.target.value)} /></label><label style={label}>Phone<input style={input} value={editPhone} onChange={(event) => setEditPhone(event.target.value)} /></label></div> : <><h2 style={{ ...sectionTitle, marginBottom: 2 }}>{foreman.name}</h2><span style={{ color: "#706e6b", fontSize: 12 }}>{foreman.email}{foreman.phone ? ` · ${foreman.phone}` : ""}</span></>}</div><span style={badge}>READ ONLY</span></div>
           <div className="user-row-actions" style={{ marginTop: 10 }}>{editing ? <><button className="slds-button" type="button" disabled={busy} onClick={() => void saveForeman(foreman)}>Save</button><button className="slds-button" type="button" onClick={() => setEditingForemanId("")}>Cancel</button></> : <button className="slds-button" type="button" onClick={() => { setEditingForemanId(foreman.id); setEditName(foreman.name); setEditEmail(foreman.email); setEditPhone(foreman.phone || ""); }}>Edit</button>}<button type="button" className="slds-button danger" disabled={busy} onClick={() => void deleteForeman(foreman)}>Delete</button></div>
+          <ResetPasswordButton userId={foreman.id} userName={foreman.name} />
           {user.role === "admin" ? <label style={{ ...label, maxWidth: 360, marginTop: 12 }}>Dispatcher<select style={input} value={foreman.manager_dispatch_id || ""} disabled={busy} onChange={(event) => void saveDispatcher(foreman, event.target.value)}><option value="">Unassigned</option>{dispatchers.map((dispatcher) => <option key={dispatcher.id} value={dispatcher.id}>{dispatcher.name}</option>)}</select></label> : null}
           <div style={chips}>{availableCompanies.map((company) => {
             const checked = assigned.has(company.id);

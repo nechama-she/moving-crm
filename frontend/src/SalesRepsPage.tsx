@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { API_BASE } from "./apiConfig";
 import { authHeaders, useAuth } from "./AuthContext";
+import ResetPasswordButton from "./ResetPasswordButton";
 
 type Company = {
   id: string;
@@ -678,6 +679,7 @@ function RepRow({
             Delete Rep
           </button>
         </div>
+        <ResetPasswordButton userId={rep.id} userName={rep.name} />
       </td>
     </tr>
   );

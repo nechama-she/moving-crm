@@ -479,16 +479,34 @@ class LeadEmail(BaseModel):
     lead_files: list[str] = Field(default=[], max_length=50)
     # Files uploaded from the computer.
     files: list[UploadFile] = Field(default=[], max_length=50)
+    # The pictures in the email (such as the company logo), each named inline-<n>, its HTML pointing to cid:inline-<n>.
+    inline_images: list[UploadFile] = Field(default=[], max_length=20)
 
 
 # Gmail sends at most 25 MB of attachments.
 ATTACHMENTS_LIMIT = 25 * 1024 * 1024
+ATTACHMENTS_TOO_BIG = "The attachments are over 25 MB in total. Remove some and send again."
+INLINE_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+
+def _with_inline_images(html, uploads):
+    """The email's pictures, sent beside it (inline_images), back in its HTML as data: images, which the sending makes
+    inline parts. They come apart from the HTML because the firewall blocks a request with a data: image written in it."""
+    import base64
+    import re
+    for upload in uploads:
+        name, content_type = upload.filename or "", (upload.content_type or "").lower()
+        if not re.fullmatch(r"inline-\d{1,3}", name) or content_type not in INLINE_IMAGE_TYPES:
+            raise HTTPException(400, "A picture in the email could not be read. Remove it and send again.")
+        source = f"data:{content_type};base64,{base64.b64encode(upload.file.read()).decode()}"
+        html = re.sub(rf"cid:{name}(?=[\"'])", lambda _: source, html)
+    return html
 
 
 def _lead_file(ref, lead, user, db):
     """(file name, bytes, content type) of one of the lead's files, as its Files show it (lead_files above)."""
     from job_documents import job_document, job_document_items
-    from models import LeadAttachment, LeadJob, SignedPdfArchive
+    from models import LeadAttachment, LeadJob
     kind, _, key = ref.partition(":")
     office = user.role not in ("dispatch", "foreman")
     if kind == "attachment":
@@ -512,17 +530,10 @@ def _lead_file(ref, lead, user, db):
             if document_id in names:
                 return names[document_id], job_document(db, job, document_id)[0], "application/pdf"
     if kind == "signed" and office:
-        row = db.query(SignedPdfArchive).filter_by(id=key, lead_id=lead.id).first()
-        if row is not None:
-            import os
-            import boto3
-            from routes.signed_pdfs import KIND_TITLES
-            bucket = (os.getenv("ATTACHMENTS_BUCKET") or "").strip()
-            if not bucket:
-                raise HTTPException(500, "Attachment storage is not configured")
-            content = boto3.client("s3").get_object(Bucket=bucket, Key=row.s3_key)["Body"].read()
-            title = KIND_TITLES.get(row.kind, row.kind)
-            return f"Signed {title} - {row.signer_name}.pdf" if row.signer_name else f"Signed {title}.pdf", content, "application/pdf"
+        from routes.signed_pdfs import signed_pdf_file
+        found = signed_pdf_file(db, lead, key)
+        if found is not None:
+            return (*found, "application/pdf")
     raise HTTPException(404, "A chosen file was not found on this lead.")
 
 
@@ -553,20 +564,24 @@ def send_lead_email(lead_id: str, body: Annotated[LeadEmail, Form()], user: User
     company = _company_for(lead, db)
     if company is None or not (company.sender_email or "").strip():
         raise HTTPException(400, "This lead's company has no sender email set up, so the email can't be sent.")
-    subject, text = body.subject.strip(), _html_to_text(body.html)
+    # Over the limit by their sizes alone: refused before any file is read.
+    if sum(upload.size or 0 for upload in [*body.files, *body.inline_images]) > ATTACHMENTS_LIMIT:
+        raise HTTPException(400, ATTACHMENTS_TOO_BIG)
+    html = _with_inline_images(body.html, body.inline_images)
+    subject, text = body.subject.strip(), _html_to_text(html)
     attachments = [(upload.filename or "attachment", upload.file.read(), upload.content_type or "") for upload in body.files]
     attachments += [_lead_file(ref, lead, user, db) for ref in dict.fromkeys(body.lead_files)]
     if sum(len(content) for _, content, _ in attachments) > ATTACHMENTS_LIMIT:
-        raise HTTPException(400, "The attachments are over 25 MB in total. Remove some and send again.")
+        raise HTTPException(400, ATTACHMENTS_TOO_BIG)
     try:
         if gmail_mail.uses_gmail(company):
             # A reply goes in a Gmail thread; an email the CRM sent by SES before has none.
             thread = answered if answered is not None and not answered.gmail_message_id.startswith(SES_EMAIL) else None
-            email = gmail_mail.send(company, to, subject, text, body.html, lead=lead, reply_to=thread, attachments=attachments)
+            email = gmail_mail.send(company, to, subject, text, html, lead=lead, reply_to=thread, attachments=attachments)
         elif attachments:
             raise HTTPException(400, "Attachments are sent through the company's Gmail: connect Gmail in the company's settings.")
         else:
-            message_id = SES_EMAIL + send_company_email(to, subject, text, company, body.html)
+            message_id = SES_EMAIL + send_company_email(to, subject, text, company, html)
             email = gmail_mail.save_sent(company, lead, message_id, answered.thread_id if answered else message_id, to, subject, text)
     except gmail_mail.SendError as failed:
         # The Email tab shows the mail service's own error, whole.
