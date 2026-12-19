@@ -7,6 +7,7 @@ import { useAuth, authHeaders } from "./AuthContext";
 import { useSearchParams } from "react-router-dom";
 import { openLeadChats, useRealtimeUpdates } from "./useRealtimeUpdates";
 import MessageAttachments, { MessageAttachment, attachmentUrl } from "./MessageAttachments";
+import ReplyStatus from "./ReplyStatus";
 
 interface Message {
   user_id?: string;
@@ -28,6 +29,9 @@ interface Message {
   answered?: boolean;
   reason?: string;
   attachments?: MessageAttachment[];
+  // The chat's (AI) reply: whether it was sent, and why not (ReplyStatus).
+  send_status?: string;
+  send_error?: string;
 }
 
 interface Props {
@@ -651,7 +655,7 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
                     paddingRight: isClient ? 0 : 8,
                   }}
                 >
-                  {senderName} · {ts}
+                  {senderName} · {ts}<ReplyStatus status={msg.send_status} error={msg.send_error} />
                 </div>
                 <div
                   style={{
