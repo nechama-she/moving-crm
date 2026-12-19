@@ -7,11 +7,12 @@ import MessageAttachments, { attachmentSummary, MessageAttachment } from "../Mes
 import ConnectCommunicationLeadModal, { CommunicationTarget } from "../ConnectCommunicationLeadModal";
 import Icon, { IconName } from "./Icon";
 import { initials } from "./initials";
+import ReplyStatus from "../ReplyStatus";
 
 // Same data sources and grouping as the classic Communications page (UnifiedCommunicationsPage), new layout.
 type Source = Record<string, unknown>;
 type Contact = { key: string; lead_id: string; client: string; rep: string; company: string; timestamp: number; last_preview: string; channel: string; sources: Source[] };
-type TimelineItem = { id: string; kind: "message" | "call"; channel: string; direction: "inbound" | "outbound"; timestamp: number; text: string; attachments?: MessageAttachment[]; senderLabel?: string; answered?: boolean; reason?: string };
+type TimelineItem = { id: string; kind: "message" | "call"; channel: string; direction: "inbound" | "outbound"; timestamp: number; text: string; attachments?: MessageAttachment[]; senderLabel?: string; sendStatus?: unknown; sendError?: unknown; answered?: boolean; reason?: string };
 type Cursors = { sms: string; meta: string; calls: string; email: string };
 
 // The Gorilla Haulers website chat bot (BoxBot). Read-only here: never waiting, never connected by hand;
@@ -191,7 +192,7 @@ export default function AuroraInbox() {
         for (const item of body.messages || []) {
           const platform = String(item.platform || (item.phone_number ? "sms" : "messenger"));
           const inbound = platform === "sms" ? ["received", "inbound"].includes(String(item.direction || "").toLowerCase()) : ["user", "client", "customer"].includes(String(item.role || "").toLowerCase());
-          result.push({ id: `m:${item.message_id}`, kind: "message", channel: platform, direction: inbound ? "inbound" : "outbound", timestamp: stamp(item.timestamp), text: String(item.text || ""), attachments: item.attachments || [], senderLabel: automated(item) });
+          result.push({ id: `m:${item.message_id}`, kind: "message", channel: platform, direction: inbound ? "inbound" : "outbound", timestamp: stamp(item.timestamp), text: String(item.text || ""), attachments: item.attachments || [], senderLabel: automated(item), sendStatus: item.send_status, sendError: item.send_error });
         }
         for (const item of body.calls || []) result.push({ id: `c:${item.message_id}`, kind: "call", channel: "call", direction: String(item.direction).toLowerCase() === "inbound" ? "inbound" : "outbound", timestamp: stamp(item.timestamp), text: "", answered: Boolean(item.answered), reason: String(item.reason || "") });
       });
@@ -305,7 +306,7 @@ export default function AuroraInbox() {
                       {item.text && <div className="aur-bubble-text">{item.text}</div>}
                       <MessageAttachments attachments={item.attachments} />
                     </div>
-                    <small>{(CHANNEL[item.channel]?.label || item.channel.toUpperCase())} {"·"} {fullTime(item.timestamp)}</small>
+                    <small>{(CHANNEL[item.channel]?.label || item.channel.toUpperCase())} {"·"} {fullTime(item.timestamp)}<ReplyStatus status={item.sendStatus} error={item.sendError} /></small>
                   </div>
                 ) : (
                   <div className={`aur-call is-${item.direction}${!item.answered && item.direction === "inbound" ? " is-missed" : ""}`}>

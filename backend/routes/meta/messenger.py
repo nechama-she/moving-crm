@@ -3,18 +3,21 @@ import logging
 import os
 import urllib.request
 import urllib.error
+import uuid
+from datetime import datetime, timezone
+from typing import Literal
 
 import boto3
 from boto3.dynamodb.conditions import Key, Attr
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
-from auth import get_current_user
+from auth import get_current_user, require_admin
 from database import get_db
 from db import conversations_table
-from models import Lead, User
+from models import AppSetting, Company, Lead, User
 from libs.common.ssm import get_ssm_cached
 
 logger = logging.getLogger("moving-crm")
@@ -104,6 +107,99 @@ def get_messenger_messages(user_id: str, user: User = Depends(get_current_user),
 
 
 # ---------------------------------------------------------------------------
+# POST /chat-reply  — the chat's (AI) reply to a Messenger or Instagram message
+# ---------------------------------------------------------------------------
+
+# The chat answers leads made from then on (10:30 New York time).
+CHAT_START = datetime(2026, 12, 11, 15, 30, tzinfo=timezone.utc)
+
+
+class ChatReply(BaseModel):
+    lead_id: str = Field(min_length=1, max_length=36)
+    platform: Literal["messenger", "instagram"]
+    user_id: str = Field(min_length=1, max_length=100)  # the customer's Messenger or Instagram id
+    page_id: str = Field(min_length=1, max_length=100)
+    text: str = Field(default="", max_length=2000)
+    # The AI's failure instead of a reply (meta-webhook's "error: ..."): saved not sent, with it as the reason.
+    ai_error: str = Field(default="", max_length=1000)
+    # The customer's message answered: its id (a reply is sent once per message) and time (ms; the reply just after).
+    reply_to: str = Field(min_length=1, max_length=255)
+    timestamp: int
+
+    @model_validator(mode="after")
+    def reply_or_error(self):
+        if not self.text.strip() and not self.ai_error.strip():
+            raise ValueError("a reply or the AI's error is needed")
+        return self
+
+
+def _chat_off(db: Session, lead: Lead, company: Company | None) -> str | None:
+    """Why the chat may not send to this lead (the first switch that is off), or None when every switch is on."""
+    settings = {row.key: row.value for row in db.query(AppSetting).filter(
+        AppSetting.key.in_(("messenger_chat.system", "messenger_chat.unassigned")))}
+    if settings.get("messenger_chat.system") == "false":
+        return "The chat is off for all messages (Settings > Messenger & Instagram chat)"
+    if company and company.messenger_chat_enabled is False:
+        return f"The chat is off for {company.name} (Companies page)"
+    if lead.assigned_to:
+        rep = db.get(User, lead.assigned_to)
+        if rep and rep.messenger_chat_enabled is False:
+            return f"The chat is off for {rep.name}'s leads (their own switch)"
+    elif settings.get("messenger_chat.unassigned") == "false":
+        return "The chat is off for leads with no rep"
+    if lead.messenger_chat_enabled is False:
+        return "The chat is off for this lead"
+    created = lead.created_at if not lead.created_at or lead.created_at.tzinfo else lead.created_at.replace(tzinfo=timezone.utc)
+    if not created or created < CHAT_START:
+        return "The lead is from before the chat started (Dec 11, 2026)"
+    return None
+
+
+def _send_error(exc: Exception) -> str:
+    """Facebook's or the CRM's words for why a message was not sent."""
+    if isinstance(exc, HTTPException):
+        return str(exc.detail)
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            return "Facebook: " + json.loads(exc.read().decode("utf-8", "replace"))["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            return f"Facebook refused it (error {exc.code})"
+    return f"Could not reach Facebook ({type(exc).__name__})"
+
+
+@router.post("/chat-reply")
+def send_chat_reply(body: ChatReply, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """meta-webhook's chat reply to a customer's message: sent from the page when every chat switch is on, and saved
+    in the conversation either way, with whether it was sent and, if not, why (send_status, send_error)."""
+    lead = db.get(Lead, body.lead_id)
+    company = db.query(Company).filter(Company.facebook_page_id == body.page_id).first()
+    if lead is None or company is None or lead.company_id != company.id:
+        raise HTTPException(status_code=404, detail="No such lead on this page")
+    # Once per customer message, also when the call comes again.
+    try:
+        _cache_table.put_item(Item={"cache_key": f"chat-reply:{body.reply_to}", "value": "1"},
+                              ConditionExpression="attribute_not_exists(cache_key)")
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return {"status": "duplicate", "message_id": None, "reason": "Already answered"}
+        raise
+    reason, message_id = (f"The AI did not answer: {body.ai_error.strip()}" if body.ai_error.strip() else _chat_off(db, lead, company)), None
+    if reason is None:
+        try:
+            message_id = send_meta_message(body.user_id, body.text, body.page_id)
+        except Exception as exc:  # noqa: BLE001 - every failure is shown on the reply
+            reason = _send_error(exc)
+            logger.warning("Chat reply to %s not sent: %s", body.user_id, reason)
+    item = {"user_id": body.user_id, "timestamp": body.timestamp + 1, "message_id": message_id or f"ai-{uuid.uuid4()}",
+            "text": body.text, "platform": body.platform, "page_id": body.page_id, "role": "assistant",
+            "record_type": "message", "lead_id": lead.id, "send_status": "not_sent" if reason else "sent"}
+    if reason:
+        item["send_error"] = reason
+    conversations_table.put_item(Item=item)
+    return {"status": item["send_status"], "message_id": message_id, "reason": reason}
+
+
+# ---------------------------------------------------------------------------
 # POST /{user_id}  — send Messenger message
 # ---------------------------------------------------------------------------
 
@@ -141,8 +237,9 @@ def _get_send_page_token(page_id: str) -> str:
     return token
 
 
-def send_meta_message(user_id: str, message: str, page_id: str) -> None:
-    """Send a message from the page to a Messenger or Instagram user, with the page's sending token."""
+def send_meta_message(user_id: str, message: str, page_id: str) -> str | None:
+    """Send a message from the page to a Messenger or Instagram user, with the page's sending token. Returns
+    Facebook's id for it."""
     token = _get_send_page_token(page_id)
     url = f"{GRAPH_API_URL}/me/messages?access_token={token}"
     payload = {
@@ -159,6 +256,7 @@ def send_meta_message(user_id: str, message: str, page_id: str) -> None:
     try:
         with urllib.request.urlopen(http_req, timeout=10) as resp:
             logger.info("Messenger sent to %s", user_id)
+            return _sent_id(resp)
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         logger.error("Messenger send error %s: %s", exc.code, body)
@@ -172,3 +270,12 @@ def send_meta_message(user_id: str, message: str, page_id: str) -> None:
         )
         with urllib.request.urlopen(http_req2, timeout=10) as resp2:
             logger.info("Messenger sent (retry) to %s", user_id)
+            return _sent_id(resp2)
+
+
+def _sent_id(resp) -> str | None:
+    """Facebook's id for the message it sent (message_id of its answer)."""
+    try:
+        return json.loads(resp.read().decode("utf-8") or "{}").get("message_id") or None
+    except (ValueError, AttributeError):
+        return None
