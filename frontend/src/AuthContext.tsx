@@ -9,6 +9,7 @@ export interface User {
   email: string;
   name: string;
   role: string;
+  aircall_number_id?: string;
   must_change_password?: boolean;
 }
 

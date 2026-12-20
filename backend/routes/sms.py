@@ -8,13 +8,13 @@ from boto3.dynamodb.conditions import Key, Attr
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select, true
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from auth import get_current_user
 from database import get_db
 from db import sms_messages_table
-from models import CommunicationAssociation, Company, Lead, LeadContact, User
+from models import CommunicationAssociation, Lead, LeadContact, User
 from libs.common.phone import normalize_digits as _normalize_digits, phone_variants as _phone_variants
 from libs.common.ssm import get_ssm_cached
 
@@ -23,13 +23,12 @@ logger = logging.getLogger("moving-crm")
 router = APIRouter(prefix="/api", tags=["SMS"])
 
 def _check_rep_texts(db: Session, user: User, phone: str, number_id: str) -> None:
-    """A rep reads texts only with their own lead's phone, on that lead's company number or the rep's own."""
+    """A rep reads texts only with their own lead's phone, on the rep's own number (never the company number)."""
     digits = _normalize_digits(phone)[-10:]
     number_id = number_id.strip()
     lead_phone = func.right(func.regexp_replace(Lead.phone, r"\D", "", "g"), 10)
     mine = (
         db.query(Lead.id)
-        .outerjoin(Company, Company.id == Lead.company_id)
         .filter(
             Lead.assigned_to == user.id,
             or_(
@@ -38,10 +37,9 @@ def _check_rep_texts(db: Session, user: User, phone: str, number_id: str) -> Non
                 Lead.id.in_(select(CommunicationAssociation.lead_id).where(
                     CommunicationAssociation.channel == "phone", CommunicationAssociation.client_identifier == digits)),
             ),
-            true() if number_id == str(user.aircall_number_id or "").strip() else Company.aircall_number_id == number_id,
         )
         .first()
-    ) if digits and number_id else None
+    ) if digits and number_id and number_id == str(user.aircall_number_id or "").strip() else None
     if not mine:
         raise HTTPException(status_code=403, detail="These texts are not with one of your leads")
 
@@ -108,8 +106,10 @@ class SmsSendRequest(BaseModel):
 
 
 @router.post("/sms/{phone}")
-def send_sms(phone: str, req: SmsSendRequest):
-    """Send an SMS message via Aircall."""
+def send_sms(phone: str, req: SmsSendRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Send an SMS message via Aircall. A rep texts only their own leads, from their own number."""
+    if user.role == "sales_rep":
+        _check_rep_texts(db, user, phone, req.aircall_number_id)
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty")
     # Normalize phone to E.164 format for Aircall

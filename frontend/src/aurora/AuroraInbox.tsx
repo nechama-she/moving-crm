@@ -181,7 +181,8 @@ export default function AuroraInbox() {
           const client = String(s.client_identifier || "");
           urls.add(`/api/chats/calls/history?phone=${encodeURIComponent(client)}&company_number=${encodeURIComponent(String(s.company_identifier || ""))}&lead_id=${encodeURIComponent(current.lead_id)}`);
           const numberId = String(s.destination_aircall_number_id || "");
-          if (numberId) urls.add(`/api/sms/${encodeURIComponent(client)}?aircall_number_id=${encodeURIComponent(numberId)}`);
+          // A rep reads texts only on their own number, never the company number's.
+          if (numberId && (user?.role !== "sales_rep" || numberId === String(user.aircall_number_id || ""))) urls.add(`/api/sms/${encodeURIComponent(client)}?aircall_number_id=${encodeURIComponent(numberId)}`);
         }
       }
       const responses = await Promise.all([...urls].map(u => fetch(`${API_BASE}${u}`, { headers: authHeaders(token) })));
@@ -199,7 +200,7 @@ export default function AuroraInbox() {
       setTimeline([...new Map(result.map(i => [i.id, i])).values()].sort((a, b) => a.timestamp - b.timestamp));
       if (failed) setError(`${failed} communication source${failed === 1 ? "" : "s"} could not be loaded. The timeline may be incomplete.`);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not load communication history"); } finally { setHistoryLoading(false); }
-  }, [token]);
+  }, [token, user]);
 
   useEffect(() => { if (contact) void loadHistory(contact); else setTimeline([]); }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
