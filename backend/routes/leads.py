@@ -1761,8 +1761,9 @@ def _smartmoving_reconnect_id(lead, db):
 def disconnect_from_smartmoving(lead_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The lead leaves SmartMoving: its id is kept aside (Reconnect puts it back), so SmartMoving's updates no longer
     change the lead and never make a new lead from that opportunity. Its jobs, prices and files stay as they are."""
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admins can disconnect a lead from SmartMoving")
+    # Admins, and reps for the leads they can see; only admins reconnect.
+    if user.role not in ("admin", "sales_rep"):
+        raise HTTPException(status_code=403, detail="Only admins and sales reps can disconnect a lead from SmartMoving")
     lead = _get_visible_lead_or_404(lead_id, user, db)
     if not _clean_optional_text(lead.smartmoving_id):
         raise HTTPException(status_code=400, detail="This lead is not connected to SmartMoving")
