@@ -30,7 +30,9 @@ def db():
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         session.add(Company(id='c1', name='Gorilla Haulers', phone='5550009999', aircall_number_id='n1'))
-        session.add_all([User(id=user_id, name=user_id, email=f'{user_id}@example.com', role=role, password_hash='x')
+        session.add_all([User(id=user_id, name=user_id, email=f'{user_id}@example.com', role=role, password_hash='x',
+                              aircall_number_id=f'r-{user_id}' if role == 'sales_rep' else None,
+                              phone={'eli': '5557770001', 'avi': '5557770002'}.get(user_id))
                          for user_id, role in (('admin', 'admin'), ('eli', 'sales_rep'), ('avi', 'sales_rep'), ('crew', 'dispatch'))])
         session.add_all([
             Lead(id='mine', full_name='Mine', phone='5550001111', facebook_user_id='fb-mine', company_id='c1', assigned_to='eli'),
@@ -47,9 +49,9 @@ def db():
     engine.dispose()
 
 
-def _texts(*phones):
-    return [{'phone_number': phone, 'number_id': 'n1', 'company_number': '5550009999', 'text': 'hi',
-             'timestamp': index + 1, 'message_id': f'm{index}'} for index, phone in enumerate(phones)]
+def _texts(*phones, number='n1'):
+    return [{'phone_number': phone, 'number_id': number, 'company_number': '5550009999', 'text': 'hi',
+             'timestamp': index + 1, 'message_id': f'{number}-m{index}'} for index, phone in enumerate(phones)]
 
 
 def _leads_of(result):
@@ -60,20 +62,27 @@ def test_a_rep_lists_only_their_own_leads_conversations_and_calls(db, monkeypatc
     from models import User
     from routes import chats
     admin, eli = db.get(User, 'admin'), db.get(User, 'eli')
-    monkeypatch.setattr(chats, '_query_sms_page', lambda start, limit: (_texts('5550001111', '5550002222', '5554440000'), None))
+    texts = _texts('5550001111', '5550002222', '5554440000')
+    monkeypatch.setattr(chats, '_query_sms_page', lambda start, limit: (texts, None))
     monkeypatch.setattr(chats, '_query_meta_page', lambda start, limit: ([
         {'platform': 'messenger', 'user_id': user_id, 'text': 'hi', 'timestamp': 1, 'message_id': user_id}
         for user_id in ('fb-mine', 'fb-theirs', 'fb-nobody')], None))
     calls = MagicMock()
-    calls.query.return_value = {'Items': [{'phone_number': phone, 'company_number': '5550009999', 'message_id': f'call-{phone}',
-                                           'direction': 'inbound', 'timestamp': 1} for phone in ('5550001111', '5550002222', '5554440000')]}
+    calls.query.return_value = {'Items': [{'phone_number': phone, 'company_number': number, 'message_id': f'call-{phone}-{number}',
+                                           'direction': 'inbound', 'timestamp': 1}
+                                          for phone in ('5550001111', '5550002222', '5554440000')
+                                          for number in ('5550009999', '5557770001')]}
     monkeypatch.setattr(chats, 'calls_table', calls)
 
     assert _leads_of(chats.get_all_chats(cursor='', limit=20, source='sms', user=admin, db=db)) == ['', 'mine', 'theirs']
+    # A rep sees only the texts on their own number, never the company number's.
+    assert _leads_of(chats.get_all_chats(cursor='', limit=20, source='sms', user=eli, db=db)) == []
+    texts.extend(_texts('5550001111', '5550002222', number='r-eli'))
     assert _leads_of(chats.get_all_chats(cursor='', limit=20, source='sms', user=eli, db=db)) == ['mine']
     assert _leads_of(chats.get_all_chats(cursor='', limit=20, source='meta', user=eli, db=db)) == ['mine']
-    assert _leads_of(chats.get_latest_calls(cursor='', limit=50, user=admin, db=db)) == ['', 'mine', 'theirs']
-    assert _leads_of(chats.get_latest_calls(cursor='', limit=50, user=eli, db=db)) == ['mine']
+    assert _leads_of(chats.get_latest_calls(cursor='', limit=50, user=admin, db=db)) == ['', '', '', 'mine', 'mine', 'theirs']
+    # A rep sees only the calls on their own number, never the company number's.
+    assert [item['call_id'] for item in chats.get_latest_calls(cursor='', limit=50, user=eli, db=db)['items']] == ['call-5550001111-5557770001']
     with pytest.raises(HTTPException) as refused:
         chats.get_all_chats(cursor='', limit=20, source='sms', user=db.get(User, 'crew'), db=db)
     assert refused.value.status_code == 403
@@ -82,7 +91,7 @@ def test_a_rep_lists_only_their_own_leads_conversations_and_calls(db, monkeypatc
 def test_a_reps_page_reads_on_until_it_holds_their_conversations(db, monkeypatch):
     from models import User
     from routes import chats
-    pages = iter([(_texts('5550002222', '5554440000'), {'k': 1}), (_texts('5550001111'), None)])
+    pages = iter([(_texts('5550002222', '5554440000', number='r-eli'), {'k': 1}), (_texts('5550001111', number='r-eli'), None)])
     monkeypatch.setattr(chats, '_query_sms_page', lambda start, limit: next(pages))
 
     result = chats.get_all_chats(cursor='', limit=2, source='sms', user=db.get(User, 'eli'), db=db)
@@ -108,10 +117,13 @@ def test_a_rep_opens_only_their_own_leads_conversations(db, monkeypatch):
             call()
         return error.value.status_code == 403
 
-    # Texts: his lead's phones (main and extra) on the company number; not another rep's lead, not another number.
-    assert sms.get_sms_messages('+1 (555) 000-1111', aircall_number_id='n1', user=eli, db=db) == {'messages': []}
-    assert sms.get_sms_messages('5550003333', aircall_number_id='n1', user=eli, db=db) == {'messages': []}
-    assert refused(lambda: sms.get_sms_messages('5550002222', aircall_number_id='n1', user=eli, db=db))
+    # Texts: his lead's phones (main and extra) on his own number; not the company number, not another rep's lead,
+    # not another number.
+    assert sms.get_sms_messages('+1 (555) 000-1111', aircall_number_id='r-eli', user=eli, db=db) == {'messages': []}
+    assert sms.get_sms_messages('5550003333', aircall_number_id='r-eli', user=eli, db=db) == {'messages': []}
+    assert refused(lambda: sms.get_sms_messages('5550001111', aircall_number_id='n1', user=eli, db=db))
+    assert refused(lambda: sms.get_sms_messages('5550002222', aircall_number_id='r-eli', user=eli, db=db))
+    assert refused(lambda: sms.send_sms('5550001111', sms.SmsSendRequest(message='hi', aircall_number_id='n1'), user=eli, db=db))
     assert refused(lambda: sms.get_sms_messages('5550001111', aircall_number_id='other', user=eli, db=db))
     assert refused(lambda: sms.get_sms_messages('5550001111', user=eli, db=db))
     assert sms.get_sms_messages('5550002222', aircall_number_id='n1', user=db.get(User, 'admin'), db=db) == {'messages': []}
@@ -128,5 +140,6 @@ def test_a_rep_opens_only_their_own_leads_conversations(db, monkeypatch):
     assert refused(lambda: chats.get_website_chat_messages('web-2', user=eli, db=db))
 
     table.query.return_value = {'Items': []}
-    assert chats.get_call_history(phone='5550003333', company_number='5550009999', lead_id='mine', user=eli, db=db) == {'calls': []}
+    assert chats.get_call_history(phone='5550003333', company_number='5557770001', lead_id='mine', user=eli, db=db) == {'calls': []}
+    assert refused(lambda: chats.get_call_history(phone='5550001111', company_number='5550009999', lead_id='mine', user=eli, db=db))
     assert refused(lambda: chats.get_call_history(phone='5550002222', company_number='5550009999', lead_id='theirs', user=eli, db=db))

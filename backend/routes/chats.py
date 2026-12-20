@@ -248,6 +248,9 @@ def _calls_page(cursor: str, limit: int, company_ids: list[str], db: Session, re
         lead = leads_by_id.get(associated_lead_id) if associated_lead_id else (matches[0] if len(matches) == 1 else None)
         if rep_id and (not lead or lead.assigned_to != rep_id):
             continue
+        # A rep sees only the calls on their own number, never the company number's.
+        if rep_id and (not company_phone or company_phone != _phone(lead.assignee.phone if lead.assignee else "")):
+            continue
         direction = str(record.get("direction") or "").strip().lower()
         resolved_company = company_names_by_phone.get(company_phone, "")
         resolved_rep = rep_names_by_phone.get(company_phone, "")
@@ -361,12 +364,10 @@ def get_call_history(
         )
         if not lead or user.role != "sales_rep" or lead.assigned_to != user.id:
             raise HTTPException(status_code=403, detail="You cannot view this call history")
-        valid_destinations = {
-            _phone(lead.company.phone) if lead.company else "",
-            _phone(lead.assignee.phone) if lead.assignee else "",
-        }
+        # A rep sees only the calls on their own number, never the company number's.
+        own_number = _phone(user.phone)
         lead_phones = {_phone(lead.phone), *(_phone(row.value) for row in lead.contacts if row.kind == "phone")}
-        if _phone(phone) not in lead_phones or _phone(company_number) not in valid_destinations:
+        if _phone(phone) not in lead_phones or not own_number or _phone(company_number) != own_number:
             raise HTTPException(status_code=403, detail="Call history does not belong to this lead")
     expected_company = _phone(company_number)
     items: list[dict] = []
@@ -577,6 +578,10 @@ def _chats_page(cursor: str, limit: int, source: str, company_ids: list[str], db
 
     def add_message(lead: Lead, platform: str, message: dict, rep_name: str | None = None) -> None:
         if rep_id and lead.assigned_to != rep_id:
+            return
+        # A rep sees only the texts on their own number, never the company number's.
+        if rep_id and platform == "sms" and str(message.get("number_id") or "").strip() != str(
+                (lead.assignee.aircall_number_id if lead.assignee else "") or "").strip():
             return
         timestamp = _timestamp(message.get("timestamp"))
         conversation_id = f"lead:{lead.id}:{platform}"

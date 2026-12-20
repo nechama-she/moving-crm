@@ -106,10 +106,12 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
   const [messages, setMessages] = useState<Message[]>([]);
   const [companySmsMessages, setCompanySmsMessages] = useState<Message[]>([]);
   const [repSmsMessages, setRepSmsMessages] = useState<Message[]>([]);
-  const [smsNumberTab, setSmsNumberTab] = useState<"company" | "rep">("company");
+  // A rep sees and texts only on their own number, never the company number.
+  const isRep = user?.role === "sales_rep";
+  const [smsNumberTab, setSmsNumberTab] = useState<"company" | "rep">(isRep ? "rep" : "company");
   const [companyCalls, setCompanyCalls] = useState<Message[]>([]);
   const [repCalls, setRepCalls] = useState<Message[]>([]);
-  const [callNumberTab, setCallNumberTab] = useState<"company" | "rep">("company");
+  const [callNumberTab, setCallNumberTab] = useState<"company" | "rep">(isRep ? "rep" : "company");
   const [pageBotCustomer, setPageBotCustomer] = useState<Message[]>([]);
   const [pageBotRep, setPageBotRep] = useState<Message[]>([]);
   const [pageBotTab, setPageBotTab] = useState<"customer" | "rep">("customer");
@@ -200,7 +202,7 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
       }
     }
 
-    if (phoneNumber && aircallNumberId) {
+    if (phoneNumber && aircallNumberId && !isRep) {
       fetches.push(
         fetch(`${API_BASE}/api/sms/${encodeURIComponent(phoneNumber)}?aircall_number_id=${encodeURIComponent(aircallNumberId)}`, { headers: authHeaders(token) })
           .then((res) => {
@@ -233,8 +235,12 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
           .then((data) => setter((data.calls || []).map((call: Message) => ({ ...call, platform: "calls", role: String(call.direction || "").toLowerCase() === "inbound" ? "user" : "agent" }))))
       );
     };
-    loadCalls(companyPhone, setCompanyCalls);
-    if (repPhone && repPhone.replace(/\D/g, "") !== companyPhone.replace(/\D/g, "")) loadCalls(repPhone, setRepCalls);
+    // A rep's calls are only those on their own number.
+    if (isRep) loadCalls(repPhone, setRepCalls);
+    else {
+      loadCalls(companyPhone, setCompanyCalls);
+      if (repPhone && repPhone.replace(/\D/g, "") !== companyPhone.replace(/\D/g, "")) loadCalls(repPhone, setRepCalls);
+    }
 
     if (fetches.length === 0) {
       setLoading(false);
@@ -244,7 +250,7 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
     Promise.all(fetches)
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, [leadId, userId, instagramUserId, phoneNumber, companyName, companyPhone, repPhone, aircallNumberId, repAircallNumberId, token]);
+  }, [leadId, userId, instagramUserId, phoneNumber, companyName, companyPhone, repPhone, aircallNumberId, repAircallNumberId, token, isRep]);
 
   useEffect(() => {
     if (user?.role !== "admin") return;
@@ -520,7 +526,7 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
         })}
       </div>
 
-      {activeTab === "messages" && (
+      {activeTab === "messages" && !isRep && (
         <div style={{ display: "flex", gap: 8, padding: "10px 12px", border: "1px solid #e0e0e0", borderTop: "none", background: "#fff" }}>
           <button className="slds-button"
             type="button"
@@ -553,7 +559,7 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
         </div>
       )}
 
-      {activeTab === "calls" && (
+      {activeTab === "calls" && !isRep && (
         <div style={{ display: "flex", gap: 8, padding: "10px 12px", border: "1px solid #e0e0e0", borderTop: "none", background: "#fff" }}>
           <button className="slds-button" type="button" onClick={() => setCallNumberTab("company")} style={{ padding: "7px 14px", borderRadius: 6, border: callNumberTab === "company" ? "1px solid #1976d2" : "1px solid #ccc", background: callNumberTab === "company" ? "#e3f2fd" : "#fff", color: callNumberTab === "company" ? "#1976d2" : "#555", fontWeight: callNumberTab === "company" ? 600 : 400, cursor: "pointer" }}>Company Number ({companyCalls.length})</button>
           <button className="slds-button" type="button" onClick={() => setCallNumberTab("rep")} disabled={!repPhone} style={{ padding: "7px 14px", borderRadius: 6, border: callNumberTab === "rep" ? "1px solid #1976d2" : "1px solid #ccc", background: callNumberTab === "rep" ? "#e3f2fd" : "#fff", color: !repPhone ? "#aaa" : callNumberTab === "rep" ? "#1976d2" : "#555", fontWeight: callNumberTab === "rep" ? 600 : 400, cursor: repPhone ? "pointer" : "default" }}>Assigned Rep Number ({repCalls.length})</button>
