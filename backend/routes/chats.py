@@ -624,6 +624,10 @@ def _chats_page(cursor: str, limit: int, source: str, company_ids: list[str], db
         platform = str(message.get("platform") or "").strip().lower()
         if platform not in META_PLATFORMS:
             continue
+        # A reply that was not sent is not the conversation's last word: the customer is still waiting, and the list
+        # shows their message. It shows, with why, in the conversation itself.
+        if message.get("send_status") == "not_sent":
+            continue
         user_id = str(message.get("user_id") or "").strip()
         page_id = str(message.get("page_id") or "").strip()
         if platform in BOT_PLATFORMS:
