@@ -115,20 +115,22 @@ CHAT_START = datetime(2026, 12, 11, 15, 30, tzinfo=timezone.utc)
 
 
 class ChatReply(BaseModel):
-    lead_id: str = Field(min_length=1, max_length=36)
+    # None: no lead was found for the chat, so the AI was not asked; saved not sent, with that as the reason.
+    lead_id: str | None = Field(default=None, max_length=36)
     platform: Literal["messenger", "instagram"]
     user_id: str = Field(min_length=1, max_length=100)  # the customer's Messenger or Instagram id
     page_id: str = Field(min_length=1, max_length=100)
-    text: str = Field(default="", max_length=2000)
-    # The AI's failure instead of a reply (meta-webhook's "error: ..."): saved not sent, with it as the reason.
-    ai_error: str = Field(default="", max_length=1000)
+    text: str = ""  # Never refused for its length: Facebook's own refusal, when over its limit, is the reason shown.
+    # The AI's failure instead of a reply (meta-webhook's "error: ..."), or meta-webhook's own before asking it: saved
+    # not sent, with it as the reason.
+    ai_error: str = ""
     # The customer's message answered: its id (a reply is sent once per message) and time (ms; the reply just after).
     reply_to: str = Field(min_length=1, max_length=255)
     timestamp: int
 
     @model_validator(mode="after")
     def reply_or_error(self):
-        if not self.text.strip() and not self.ai_error.strip():
+        if self.lead_id and not self.text.strip() and not self.ai_error.strip():
             raise ValueError("a reply or the AI's error is needed")
         return self
 
@@ -171,10 +173,11 @@ def _send_error(exc: Exception) -> str:
 def send_chat_reply(body: ChatReply, _: User = Depends(require_admin), db: Session = Depends(get_db)):
     """meta-webhook's chat reply to a customer's message: sent from the page when every chat switch is on, and saved
     in the conversation either way, with whether it was sent and, if not, why (send_status, send_error)."""
-    lead = db.get(Lead, body.lead_id)
-    company = db.query(Company).filter(Company.facebook_page_id == body.page_id).first()
-    if lead is None or company is None or lead.company_id != company.id:
-        raise HTTPException(status_code=404, detail="No such lead on this page")
+    # Never refused: whatever happened, the reply is saved, so the chat shows it or why there is none.
+    lead = db.get(Lead, body.lead_id) if body.lead_id else None
+    # The page's company decides the company switch; a chat may be connected to a lead of another company.
+    company = (db.query(Company).filter(Company.facebook_page_id == body.page_id).first()
+               or (db.get(Company, lead.company_id) if lead and lead.company_id else None))
     # Once per customer message, also when the call comes again.
     try:
         _cache_table.put_item(Item={"cache_key": f"chat-reply:{body.reply_to}", "value": "1"},
@@ -183,7 +186,16 @@ def send_chat_reply(body: ChatReply, _: User = Depends(require_admin), db: Sessi
         if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
             return {"status": "duplicate", "message_id": None, "reason": "Already answered"}
         raise
-    reason, message_id = (f"The AI did not answer: {body.ai_error.strip()}" if body.ai_error.strip() else _chat_off(db, lead, company)), None
+    if body.ai_error.strip():
+        # The AI failed, or meta-webhook did before asking it (an attachment only, the lead lookup failing).
+        reason = f"The AI did not answer: {body.ai_error.strip()[:1000]}"
+    elif not body.lead_id:
+        reason = "No lead was found for this chat, so the AI did not answer"
+    elif lead is None:
+        reason = f"The chat's lead ({body.lead_id}) is not in the CRM"
+    else:
+        reason = _chat_off(db, lead, company)
+    message_id = None
     if reason is None:
         try:
             message_id = send_meta_message(body.user_id, body.text, body.page_id)
@@ -192,7 +204,9 @@ def send_chat_reply(body: ChatReply, _: User = Depends(require_admin), db: Sessi
             logger.warning("Chat reply to %s not sent: %s", body.user_id, reason)
     item = {"user_id": body.user_id, "timestamp": body.timestamp + 1, "message_id": message_id or f"ai-{uuid.uuid4()}",
             "text": body.text, "platform": body.platform, "page_id": body.page_id, "role": "assistant",
-            "record_type": "message", "lead_id": lead.id, "send_status": "not_sent" if reason else "sent"}
+            "record_type": "message", "send_status": "not_sent" if reason else "sent"}
+    if lead:
+        item["lead_id"] = lead.id
     if reason:
         item["send_error"] = reason
     conversations_table.put_item(Item=item)

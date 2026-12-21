@@ -124,16 +124,44 @@ def test_each_customer_message_is_answered_once(db, meta):
     assert len(state['sent']) == len(state['saved']) == 1
 
 
-def test_a_lead_of_another_page_is_refused(db, meta):
-    from fastapi import HTTPException
+def test_a_chat_connected_to_a_lead_of_another_company_is_answered(db, meta):
     from models import Company
-    messenger, _ = meta
+    messenger, state = meta
     db.add(Company(id='other', name='Movers 95', facebook_page_id='page-2'))
     db.commit()
     body = messenger.ChatReply(lead_id='lead', platform='messenger', user_id='psid-1', page_id='page-2',
                                text='Hi', reply_to='m-in', timestamp=1000)
-    with pytest.raises(HTTPException):
+    assert messenger.send_chat_reply(body, None, db)['status'] == 'sent'
+    assert len(state['sent']) == len(state['saved']) == 1
+
+
+def test_an_unknown_lead_is_saved_not_sent_with_why(db, meta):
+    messenger, state = meta
+    body = messenger.ChatReply(lead_id='nope', platform='messenger', user_id='psid-1', page_id='page-1',
+                               text='Hi', reply_to='m-in', timestamp=1000)
+    assert messenger.send_chat_reply(body, None, db)['status'] == 'not_sent'
+    assert state['sent'] == []
+    assert state['saved'][0]['send_error'] == "The chat's lead (nope) is not in the CRM"
+    assert 'lead_id' not in state['saved'][0]
+
+
+def test_a_chat_with_no_lead_is_saved_not_sent_with_why(db, meta):
+    messenger, state = meta
+    body = messenger.ChatReply(platform='messenger', user_id='psid-1', page_id='page-1', reply_to='m-in',
+                               timestamp=1000)
+    assert messenger.send_chat_reply(body, None, db)['status'] == 'not_sent'
+    assert state['sent'] == []
+    assert state['saved'][0]['send_error'] == 'No lead was found for this chat, so the AI did not answer'
+
+
+def test_a_long_reply_or_error_is_never_refused(db, meta):
+    messenger, state = meta
+    for mid, extra in (('m-1', {'text': 'x' * 2500}), ('m-2', {'ai_error': 'e' * 5000})):
+        body = messenger.ChatReply(lead_id='lead', platform='messenger', user_id='psid-1', page_id='page-1',
+                                   reply_to=mid, timestamp=1000, **extra)
         messenger.send_chat_reply(body, None, db)
+    assert len(state['saved']) == 2
+    assert len(state['saved'][1]['send_error']) == len('The AI did not answer: ') + 1000
 
 
 def test_the_ai_failing_is_never_sent_and_is_the_reason(db, meta):
@@ -143,3 +171,12 @@ def test_the_ai_failing_is_never_sent_and_is_the_reason(db, meta):
     assert messenger.send_chat_reply(body, None, db)['status'] == 'not_sent'
     assert state['sent'] == []
     assert state['saved'][0]['send_error'] == 'The AI did not answer: CHAT_API_KEY is not configured'
+
+
+def test_meta_webhooks_own_failure_is_the_reason_also_with_no_lead(db, meta):
+    messenger, state = meta
+    body = messenger.ChatReply(platform='messenger', user_id='psid-1', page_id='page-1', reply_to='m-in', timestamp=1000,
+                               ai_error='The customer sent only an attachment, which the AI does not read')
+    assert messenger.send_chat_reply(body, None, db)['status'] == 'not_sent'
+    assert state['saved'][0]['send_error'] == ('The AI did not answer: The customer sent only an attachment, which the AI '
+                                               'does not read')

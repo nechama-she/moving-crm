@@ -272,6 +272,23 @@ def test_unmatched_meta_message_uses_sender_id_without_a_lead_link(monkeypatch):
     assert result["items"][0]["client"] == "sender-123"
 
 
+def test_an_unsent_reply_is_not_the_conversations_last_word(monkeypatch):
+    monkeypatch.setattr(chats, "_user_company_ids", lambda user, db: ["company-1"])
+    monkeypatch.setattr(chats, "_query_meta_page", lambda start_key, limit: ([
+        {"user_id": "sender-123", "platform": "messenger", "text": "", "timestamp": 26, "role": "assistant",
+         "send_status": "not_sent", "send_error": "No lead was found for this chat, so the AI did not answer"},
+        {"user_id": "sender-123", "platform": "messenger", "text": "Hello", "timestamp": 25, "role": "user"},
+    ], None))
+
+    result = chats.get_all_chats(
+        cursor="", limit=20, source="meta",
+        user=SimpleNamespace(id="admin-1", role="admin"), db=FakeDb([]),
+    )
+
+    # The customer is still waiting: the list shows their message.
+    assert [(item["message"], item["direction"]) for item in result["items"]] == [("Hello", "user")]
+
+
 def test_returns_empty_without_company_access(monkeypatch):
     monkeypatch.setattr(chats, "_user_company_ids", lambda user, db: [])
 
