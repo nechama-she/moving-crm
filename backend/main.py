@@ -22,7 +22,7 @@ from customer_page_announcements import announce_customer_page_changes
 from access_errors import capture_response_error, exception_message, audit_body
 from routes import auth, leads, system, sms, companies, users, smartmoving, followups, outreach, assignment, tasks, templates, pricing, chats, unanswered_messages, customer_activity, trips, duplication_rules, liveswitch, referral_assignment_rules, communication_associations, stats
 from routes import public_moves, local_pricing, inventory_questions, inventory_catalog, message_templates, signed_pdfs, bill_of_lading_forms
-from routes import messenger_chat
+from routes import messenger_chat, phone_notifications
 from routes.meta import messenger, instagram
 
 logger = logging.getLogger("moving-crm.access")
@@ -451,6 +451,7 @@ app.include_router(customer_activity.router)
 app.include_router(trips.router)
 app.include_router(communication_associations.router)
 app.include_router(messenger_chat.router)
+app.include_router(phone_notifications.router)
 app.include_router(stats.router)
 app.include_router(duplication_rules.router)
 app.include_router(referral_assignment_rules.router)

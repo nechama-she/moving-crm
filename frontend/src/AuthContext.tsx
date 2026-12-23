@@ -3,6 +3,7 @@ import { createContext, useContext, useState, useEffect, ReactNode } from "react
 import { API_BASE } from "./apiConfig";
 import { setPriorityLabels } from "./leadUtils";
 import { setMenuCounts } from "./menuCounts";
+import { forgetPhone } from "./phoneNotifications";
 
 export interface User {
   id: string;
@@ -137,6 +138,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [token]);
 
+  // Signing out also ends this phone's notifications; a session that only ran out keeps them.
+  const signOut = () => {
+    void forgetPhone();
+    logout();
+  };
+
   const updateUser = (updatedUser: User) => {
     localStorage.setItem("user", JSON.stringify(updatedUser));
     setUser(updatedUser);
@@ -178,7 +185,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const previousUser = impersonationStack.length ? impersonationStack[impersonationStack.length - 1].user : null;
 
   return (
-    <AuthContext.Provider value={{ token, user, login, updateUser, impersonate, stopImpersonating, isImpersonating: impersonationStack.length > 0, previousUser, logout, loading }}>
+    <AuthContext.Provider value={{ token, user, login, updateUser, impersonate, stopImpersonating, isImpersonating: impersonationStack.length > 0, previousUser, logout: signOut, loading }}>
       {children}
     </AuthContext.Provider>
   );

@@ -71,8 +71,8 @@
 .aur-shell.is-collapsed .aur-nav-link { position: relative; }
 /* The notifications bell: a menu row; its list opens beside it, like an inbox dropdown. */
 .aur-bell { width: 100%; border: 0; background: transparent; font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
-.notice-menu-scrim { position: fixed; inset: 0; z-index: 1001; border: 0; padding: 0; background: transparent; cursor: default; }
-.notice-menu { position: fixed; z-index: 1002; display: flex; flex-direction: column; max-height: 480px; background: var(--aur-surface); color: var(--aur-ink); border: 1px solid var(--aur-line); border-radius: 10px; box-shadow: 0 10px 30px rgba(15, 23, 42, .18); overflow: hidden; }
+.notice-menu-scrim { position: fixed; inset: 0; z-index: 1600; border: 0; padding: 0; background: transparent; cursor: default; }
+.notice-menu { position: fixed; z-index: 1601; display: flex; flex-direction: column; max-height: 480px; background: var(--aur-surface); color: var(--aur-ink); border: 1px solid var(--aur-line); border-radius: 10px; box-shadow: 0 10px 30px rgba(15, 23, 42, .18); overflow: hidden; }
 .notice-menu-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--aur-line); font-size: 14px; }
 .notice-menu-count { min-width: 20px; height: 20px; padding: 0 6px; box-sizing: border-box; display: inline-grid; place-items: center; border-radius: 6px; background: var(--aur-accent); color: #fff; font-size: 11px; }
 .notice-menu-clear { margin-left: auto; height: 28px; padding: 0 10px; border: 1px solid var(--aur-line-strong); border-radius: 8px; background: var(--aur-surface); color: var(--aur-ink-2); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }

@@ -149,3 +149,19 @@ def test_a_new_customer_email_is_a_notice_for_admins_and_for_each_leads_rep(monk
     monkeypatch.setattr(gmail_mail, '_get', get_reply)
     assert gmail_mail.sync_mailbox(db, db.get(Company, 'c1'), 3) == 1
     assert [(event['user_ids'], event['unanswered'], event['emails']) for event in published if 'user_ids' in event] == [(['eli'], 0, [])]
+
+    # Josie's lead is an admin's now: they get her email in the admins' event only, not a second time.
+    db.get(User, 'eli').role = 'admin'
+    db.commit()
+    messages['m4'] = {**message('m4', 'Josie <josie@example.com>')}
+    published.clear()
+
+    def get_next(company, path, **params):
+        if path == '/history':
+            return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {
+                'historyId': '4', 'history': [{'messagesAdded': [{'message': {'id': 'm4'}}]}]})
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: messages[path.split('/')[2]])
+    monkeypatch.setattr(gmail_mail, '_get', get_next)
+    assert gmail_mail.sync_mailbox(db, db.get(Company, 'c1'), 4) == 1
+    [event] = published
+    assert 'user_ids' not in event and event['emails'][0]['rep_ids'] == ['eli']

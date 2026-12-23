@@ -340,21 +340,28 @@ def sync_mailbox(db, company, history_id):
     # The notices: each new customer email, with a lead's name when it has one, for admins; and for each rep with a new
     # email (in or out) on their leads, their count, with the customer emails on their own leads. One query: the new
     # emails' leads.
-    from models import EmailLead, Lead
+    from models import EmailLead, Lead, User
     incoming = [email for email in saved if email.direction == "in"]
     leads: dict[str, list[tuple[str, str | None]]] = {}
+    sales_reps = set()  # An admin with leads of their own has the admins' event already.
     if saved:
-        for email_id, name, rep_id in (db.query(EmailLead.email_id, Lead.full_name, Lead.assigned_to)
+        for email_id, name, rep_id, role in (db.query(EmailLead.email_id, Lead.full_name, Lead.assigned_to, User.role)
                                        .join(Lead, Lead.id == EmailLead.lead_id)
+                                       .outerjoin(User, User.id == Lead.assigned_to)
                                        .filter(EmailLead.email_id.in_([email.id for email in saved])).all()):
             leads.setdefault(email_id, []).append((name, rep_id))
+            if role == "sales_rep":
+                sales_reps.add(rep_id)
     notices = []
-    rep_notices: dict[str, list[dict]] = {rep_id: [] for on in leads.values() for _, rep_id in on if rep_id}
+    rep_notices: dict[str, list[dict]] = {rep_id: [] for rep_id in sales_reps}
     for email in incoming:
         on = leads.get(email.id, [])
-        notices.append({"id": email.id, "client": (on[0][0] if on else "") or email.from_address, "subject": email.subject})
+        # rep_ids: whose leads it is on; none when one of them is unassigned.
+        reps = [rep_id for _, rep_id in on]
+        notices.append({"id": email.id, "client": (on[0][0] if on else "") or email.from_address, "subject": email.subject,
+                        "rep_ids": reps if all(reps) else []})
         for name, rep_id in on:
-            if rep_id and not any(notice["id"] == email.id for notice in rep_notices.get(rep_id, [])):
+            if rep_id in sales_reps and not any(notice["id"] == email.id for notice in rep_notices.get(rep_id, [])):
                 rep_notices.setdefault(rep_id, []).append({"id": email.id, "client": name or email.from_address, "subject": email.subject})
     company.gmail_history_id = str(latest)
     db.commit()

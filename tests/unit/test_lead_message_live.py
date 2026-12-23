@@ -3,6 +3,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from boto3.dynamodb.types import TypeSerializer
@@ -61,7 +62,7 @@ def test_lead_message_goes_to_the_users_who_can_open_the_lead_chat(db, monkeypat
     [event] = published
     # Admins of the lead's company or of every company, and the lead's own rep; no other rep of the company.
     assert sorted(event.pop("user_ids")) == ["all-admin", "gorilla-admin", "gorilla-rep"]
-    assert event == {"type": "lead_message", "lead_id": "lead-1", "client": "Sandta McClain", "channel": "messenger",
+    assert event == {"type": "lead_message", "rep_ids": ["gorilla-rep"], "lead_id": "lead-1", "client": "Sandta McClain", "channel": "messenger",
                      "notify": True, "message": message}
 
 
@@ -88,3 +89,28 @@ def test_a_text_goes_live_to_every_lead_whose_chat_box_shows_it(db, monkeypatch)
         ("lead-1", "Sandta McClain", ["all-admin", "gorilla-admin", "gorilla-rep"], False),
         ("lead-2", "Test lead", ["all-admin", "gorilla-admin"], True),
     ]
+
+
+@pytest.mark.parametrize("lead_2_rep, expected", [
+    (None, []),  # One of the customer's leads is unassigned: every admin's main bell.
+    ("gorilla-admin", ["gorilla-admin", "gorilla-rep"]),  # One is an admin's: their main bell.
+])
+def test_a_text_on_several_leads_names_all_their_reps(db, monkeypatch, lead_2_rep, expected):
+    db.get(Lead, "lead-2").assigned_to = lead_2_rep
+    db.commit()
+    published = []
+    monkeypatch.setattr(message_stream_handler, "publish_realtime_event", published.append)
+    message_stream_handler._publish_lead_message(db, ["lead-2", "lead-1"], "sms", True, {"text": "Hi"})
+    assert [sorted(event["rep_ids"]) for event in published] == [expected, expected]
+
+
+def test_a_customer_page_chat_is_sent_once(monkeypatch):
+    chat = {"type": "customer_page_state_changed", "row": {"lead_id": "lead-1"}, "rep_ids": ["gorilla-admin"]}
+    unassigned = {**chat, "rep_ids": []}
+    events = iter([chat, unassigned])
+    published = []
+    monkeypatch.setattr(message_stream_handler, "SessionLocal", MagicMock())
+    monkeypatch.setattr(message_stream_handler, "_customer_page_chat", lambda db, record: next(events))
+    monkeypatch.setattr(message_stream_handler, "publish_realtime_event", published.append)
+    message_stream_handler.handler({"Records": [{}, {}]}, None)
+    assert published == [chat, {"type": "sales_work_queue_batch", "events": [unassigned]}]
