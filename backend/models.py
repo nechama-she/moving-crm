@@ -203,6 +203,30 @@ class CustomerPageState(Base):
     at = Column(DateTime(timezone=True), nullable=False)
 
 
+class Notice(Base):
+    """The bell's notices (notice_store.py), kept 30 days: one row per subject and rep (key), its latest. It holds what the
+    notice is about, and whose lead it was when the notice came."""
+    __tablename__ = 'notices'
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    key = Column(String(120), nullable=False, unique=True)
+    kind = Column(String(20), nullable=False)  # activity, customer_page, meeting, email, message, lead, assigned
+    lead_id = Column(String(36), ForeignKey('leads.id', ondelete='CASCADE'), index=True)
+    job_id = Column(String(36), ForeignKey('lead_jobs.id', ondelete='CASCADE'), index=True)
+    activity_id = Column(String(36), ForeignKey('customer_activity.id', ondelete='CASCADE'), index=True)
+    meeting_id = Column(String(36), ForeignKey('walkthrough_requests.id', ondelete='CASCADE'), index=True)
+    email_id = Column(String(36), ForeignKey('emails.id', ondelete='CASCADE'), index=True)
+    # The lead's rep when the notice came (none: unassigned); it stays when the lead goes to someone else. An assigned
+    # lead's notice (kind assigned) is only for this user.
+    rep_id = Column(String(36), ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    # A message's channel, or how a customer page's verification code was sent.
+    channel = Column(String(20))
+    # The customer page's step, or that a meeting was rescheduled.
+    detail = Column(String(30))
+    # The customer's message (its start): messages are not in this database.
+    text = Column(Text)
+    created_at = Column(DateTime, nullable=False, index=True)
+
+
 class WorkQueueCardOrder(Base):
     """Each user's order of the Sales Work Queue cards: one row per card they placed. Cards without a row keep their
     default place."""

@@ -7,6 +7,8 @@ from decimal import Decimal
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+from notice_store import save_notices
+
 logger = logging.getLogger("moving-crm")
 
 
@@ -46,6 +48,7 @@ def publish_realtime_event(payload: dict) -> None:
     function_name = os.getenv("REALTIME_FUNCTION_NAME", "")
     if not function_name:
         return
+    save_notices(payload)
     try:
         boto3.client("lambda").invoke(
             FunctionName=function_name,

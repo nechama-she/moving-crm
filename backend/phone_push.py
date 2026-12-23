@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from notice_store import notice_events  # noqa: F401 - which events go to phones: realtime_handler asks here
+
 logger = logging.getLogger("moving-crm")
 
 # A phone is kept this long after its user last opened the CRM on it.
@@ -92,29 +94,6 @@ def forget_phones(user_id: str) -> None:
         if "LastEvaluatedKey" not in response:
             return
         query["ExclusiveStartKey"] = response["LastEvaluatedKey"]
-
-
-def notice_events(event: dict) -> list[dict]:
-    """The events in this one that are a notice, one notice each; most events only refresh open pages. The one list of
-    what goes to phones: a new kind of notice is added here, and its wording in notices.ts."""
-    if event.get("other_rep"):
-        return []  # On an admin's quiet bell only.
-    kind = event.get("type")
-    if kind == "sales_work_queue_batch":
-        return [notice for item in event.get("events") or [] for notice in notice_events(item)]
-    if kind == "email_state_changed":
-        return [{"type": kind, "emails": [email]} for email in event.get("emails") or [] if not email.get("other_rep")]
-    if kind == "lead_message":
-        text = (event.get("message") or {}).get("text")
-        return [{**event, "message": {"text": text}}] if event.get("notify") else []
-    is_notice = {
-        "customer_activity": event.get("activity"),
-        "customer_page_state_changed": event.get("row"),
-        "meeting_requested": event.get("meeting"),
-        "lead_activity_changed": event.get("action") == "created",
-        "lead_assigned": True,
-    }.get(kind)
-    return [event] if is_notice else []
 
 
 def _short(value):

@@ -102,6 +102,10 @@ def migrate() -> None:
     with engine.begin() as connection:
         from models import LeadDuplicationRuleExcludedPriority
         LeadDuplicationRuleExcludedPriority.__table__.create(connection, checkfirst=True)
+    # The bell's notices, saved. Remove after a deploy ran it.
+    with engine.begin() as connection:
+        from models import Notice
+        Notice.__table__.create(connection, checkfirst=True)
 
 
 # Per lead, its Messenger and Instagram chats connected in the CRM (communication_associations).
