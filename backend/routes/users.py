@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from auth import hash_password, require_admin, get_current_user
 from database import get_db
+from phone_push import forget_phones
 from models import User, Company, UserCompany, AdminUnavailability, AdminUnavailabilityRep, RepAvailabilityWindow, Lead, LeadJob, AppSetting
 from routes.auth import validate_password_strength
 
@@ -616,6 +617,7 @@ def delete_user(
     db.query(RepAvailabilityWindow).filter(RepAvailabilityWindow.rep_user_id == user.id).delete(synchronize_session=False)
 
     db.query(UserCompany).filter(UserCompany.user_id == user.id).delete(synchronize_session=False)
+    forget_phones(user.id)
     db.delete(user)
     db.commit()
     return {"ok": True}

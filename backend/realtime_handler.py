@@ -20,6 +20,8 @@ def handler(event, context):
         user_ids = set(payload.pop("user_ids", None) or [])
         rep_ids = set(payload.pop("rep_ids", None) or [])
         data = json.dumps(payload, separators=(",", ":")).encode()
+        # The phones among the connections: they get the event only when it is a notice (phone_push).
+        phones = []
         response = table.scan()
         while True:
             for row in response.get("Items", []):
@@ -44,6 +46,9 @@ def handler(event, context):
                     continue
                 if int(row.get('expires_at', 0)) <= int(time.time()):
                     continue
+                if row.get("endpoint"):
+                    phones.append(row)
+                    continue
                 connection_id = row["connection_id"]
                 try:
                     client.post_to_connection(ConnectionId=connection_id, Data=data)
@@ -54,6 +59,11 @@ def handler(event, context):
             if "LastEvaluatedKey" not in response:
                 break
             response = table.scan(ExclusiveStartKey=response["LastEvaluatedKey"])
+        if phones:
+            import phone_push
+            notices = phone_push.notice_events(payload)
+            if notices:
+                phone_push.send_to_phones(phones, notices, table)
         return {"statusCode": 200}
     request = event.get("requestContext", {})
     connection_id = request.get("connectionId", "")
