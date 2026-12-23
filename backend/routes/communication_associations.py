@@ -6,12 +6,17 @@ from sqlalchemy import func, or_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from auth import require_admin
+from auth import get_current_user, require_admin
 from communication_associations import normalized_key
 from database import get_db
 from models import CommunicationAssociation, Company, Lead, User, UserCompany
 
 router = APIRouter(prefix="/api/communication-associations", tags=["Communication Associations"])
+
+
+def admin_or_rep(user: User = Depends(get_current_user)) -> User:
+    """A lead's Messenger and Instagram chats are connected by admins, and by reps on their own leads."""
+    return user if user.role == "sales_rep" else require_admin(user)
 
 
 class ConnectRequest(BaseModel):
@@ -117,10 +122,12 @@ def _leads_with_meta_id(db: Session, client_identifier: str, company_ids: set[st
 
 
 @router.put("")
-def connect(body: ConnectRequest, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+def connect(body: ConnectRequest, user: User = Depends(admin_or_rep), db: Session = Depends(get_db)):
     """Connect the chat to the lead. Messenger or Instagram: the chat's id goes in the lead's field for the channel
     (facebook_user_id, instagram_user_id), as on a lead that came with it. A chat no lead had gets the welcome message.
-    Phone: the connection is saved in communication_associations."""
+    Phone: the connection is saved in communication_associations. A rep connects only a Messenger or Instagram chat no
+    lead has, to their own lead."""
+    is_rep = user.role == "sales_rep"
     key = normalized_key(body.channel, body.client_identifier, body.company_identifier)
     if not all(key):
         raise HTTPException(status_code=400, detail="Complete communication identifiers are required")
@@ -128,12 +135,16 @@ def connect(body: ConnectRequest, admin: User = Depends(require_admin), db: Sess
     lead_query = db.query(Lead).filter(Lead.id == body.lead_id, Lead.company_id.in_(company_ids))
     if rep_ids:
         lead_query = lead_query.filter(Lead.assigned_to.in_(rep_ids))
+    if is_rep:
+        if key[0] not in META_ID_FIELDS:
+            raise HTTPException(status_code=403, detail="Admin access required")
+        lead_query = lead_query.filter(Lead.assigned_to == user.id)
     lead = lead_query.first()
     if not lead:
         raise HTTPException(status_code=400, detail="The selected lead does not match the communication destination")
     if key[0] in META_ID_FIELDS:
         others = _leads_with_meta_id(db, key[1], company_ids).filter(Lead.id != lead.id).all()
-        if body.only_if_unconnected and others:
+        if (body.only_if_unconnected or is_rep) and others:
             raise HTTPException(409, 'This chat is already connected to a lead')
         newly_connected = not others and key[1] not in (lead.facebook_user_id, lead.instagram_user_id)
         setattr(lead, META_ID_FIELDS[key[0]], key[1])
@@ -148,16 +159,16 @@ def connect(body: ConnectRequest, admin: User = Depends(require_admin), db: Sess
         return {"ok": True, "lead": {"id": lead.id, "name": lead.full_name, "company": lead.company.name if lead.company else "", "rep": lead.assignee.name if lead.assignee else ""}}
     statement = insert(CommunicationAssociation).values(
         channel=key[0], client_identifier=key[1], company_identifier=key[2],
-        lead_id=lead.id, company_id=lead.company_id, created_by=admin.id,
+        lead_id=lead.id, company_id=lead.company_id, created_by=user.id,
         created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
     ).on_conflict_do_update(
         index_elements=[CommunicationAssociation.channel, CommunicationAssociation.client_identifier, CommunicationAssociation.company_identifier],
-        set_={"lead_id": lead.id, "company_id": lead.company_id, "created_by": admin.id, "updated_at": datetime.now(timezone.utc)},
+        set_={"lead_id": lead.id, "company_id": lead.company_id, "created_by": user.id, "updated_at": datetime.now(timezone.utc)},
     )
     if body.only_if_unconnected:
         statement = insert(CommunicationAssociation).values(
             channel=key[0], client_identifier=key[1], company_identifier=key[2],
-            lead_id=lead.id, company_id=lead.company_id, created_by=admin.id,
+            lead_id=lead.id, company_id=lead.company_id, created_by=user.id,
             created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
         ).on_conflict_do_nothing().returning(CommunicationAssociation.lead_id)
         if db.execute(statement).scalar_one_or_none() is None:
@@ -212,7 +223,7 @@ def create_and_connect(body: CreateAndConnectRequest, admin: User = Depends(requ
             company_identifier=body.company_identifier,
             lead_id=lead.id,
         ),
-        admin=admin,
+        user=admin,
         db=db,
     )
     result["creation"] = creation
@@ -222,10 +233,10 @@ def create_and_connect(body: CreateAndConnectRequest, admin: User = Depends(requ
 @router.get('/unconnected-meta')
 def unconnected_meta(lead_id: str, channel: str = Query(..., pattern='^(messenger|instagram)$'),
                      search: str = Query('', max_length=300), cursor: str = '',
-                     admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+                     user: User = Depends(admin_or_rep), db: Session = Depends(get_db)):
     from routes.leads import _get_visible_lead_or_404
     from routes.chats import _query_meta_page, _decode_cursor, _encode_cursor, _timestamp
-    lead = _get_visible_lead_or_404(lead_id, admin, db)
+    lead = _get_visible_lead_or_404(lead_id, user, db)
     company = db.get(Company, lead.company_id) if lead.company_id else None
     page_id = str(company.facebook_page_id or '') if company else ''
     if not page_id:
@@ -257,15 +268,18 @@ def unconnected_meta(lead_id: str, channel: str = Query(..., pattern='^(messenge
 @router.get('/meta-preview')
 def meta_preview(lead_id: str, client_identifier: str,
                  channel: str = Query(..., pattern='^(messenger|instagram)$'), cursor: str = '',
-                 admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+                 user: User = Depends(admin_or_rep), db: Session = Depends(get_db)):
     from routes.leads import _get_visible_lead_or_404
     from routes.chats import _decode_cursor, _encode_cursor
     from db import conversations_table
     from boto3.dynamodb.conditions import Key, Attr
-    lead = _get_visible_lead_or_404(lead_id, admin, db)
+    lead = _get_visible_lead_or_404(lead_id, user, db)
     company = db.get(Company, lead.company_id) if lead.company_id else None
     if not company or not company.facebook_page_id:
         raise HTTPException(400, 'The lead company has no Meta page')
+    if user.role == 'sales_rep' and _leads_with_meta_id(
+            db, client_identifier, _company_ids(db, channel, company.facebook_page_id)).filter(Lead.id != lead.id).first():
+        raise HTTPException(403, 'This chat is already connected to a lead')
     start, _ = _decode_cursor(cursor)
     args = dict(KeyConditionExpression=Key('user_id').eq(client_identifier),
         FilterExpression=Attr('platform').eq(channel) & Attr('page_id').eq(company.facebook_page_id), Limit=100)
@@ -276,11 +290,11 @@ def meta_preview(lead_id: str, client_identifier: str,
 
 
 @router.delete('')
-def disconnect(body: ConnectRequest, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+def disconnect(body: ConnectRequest, user: User = Depends(admin_or_rep), db: Session = Depends(get_db)):
     """Disconnect the lead's Messenger or Instagram chat: its field for the channel is cleared."""
     from routes.leads import _get_visible_lead_or_404
     from models import MessageState
-    lead = _get_visible_lead_or_404(body.lead_id, admin, db)
+    lead = _get_visible_lead_or_404(body.lead_id, user, db)
     channel, client = str(body.channel or '').strip().lower(), str(body.client_identifier or '').strip()
     if channel not in META_ID_FIELDS or not client:
         raise HTTPException(400, 'A Messenger or Instagram connection is required')

@@ -155,3 +155,42 @@ def test_a_rep_opens_only_their_own_leads_conversations(db, monkeypatch):
     assert chats.get_call_history(phone='5550003333', company_number='5557770001', lead_id='mine', user=eli, db=db) == {'calls': []}
     assert refused(lambda: chats.get_call_history(phone='5550001111', company_number='5550009999', lead_id='mine', user=eli, db=db))
     assert refused(lambda: chats.get_call_history(phone='5550002222', company_number='5550009999', lead_id='theirs', user=eli, db=db))
+
+
+def test_a_rep_connects_and_disconnects_a_chat_only_on_their_own_lead(db, monkeypatch):
+    from types import SimpleNamespace
+    import db as dynamo
+    from models import Company, Lead, User
+    from routes import communication_associations as links
+    from routes import leads
+    monkeypatch.setattr(leads, 'send_welcome_meta_on_connect', lambda *args: None)
+    monkeypatch.setattr(leads, '_get_user_company_ids', lambda user, db: ['c1'])
+    monkeypatch.setattr(dynamo, 'conversations_table', MagicMock(query=MagicMock(return_value={'Items': []})), raising=False)
+    db.get(Company, 'c1').facebook_page_id = 'page'
+    db.commit()
+    eli = db.get(User, 'eli')
+
+    def refused(call):
+        with pytest.raises(HTTPException) as error:
+            call()
+        return error.value.status_code
+
+    def chat(lead_id, client, channel='messenger'):
+        # only_if_unconnected False: a rep never takes another lead's chat, whatever is asked.
+        return links.ConnectRequest(channel=channel, client_identifier=client, company_identifier='page', lead_id=lead_id)
+
+    assert links.admin_or_rep(eli) is eli and refused(lambda: links.admin_or_rep(SimpleNamespace(role='dispatch'))) == 403
+    assert links.connect(chat('mine', 'fb-new'), user=eli, db=db)['ok']
+    assert db.get(Lead, 'mine').facebook_user_id == 'fb-new'
+    assert refused(lambda: links.connect(chat('mine', 'fb-theirs'), user=eli, db=db)) == 409
+    assert refused(lambda: links.connect(chat('theirs', 'fb-other'), user=eli, db=db)) == 400
+    assert refused(lambda: links.connect(chat('mine', '5550001111', 'sms').model_copy(update={'company_identifier': '5550009999'}),
+                                         user=eli, db=db)) == 403
+    preview = lambda lead_id, client: links.meta_preview(lead_id, client, 'messenger', '', user=eli, db=db)
+    assert preview('mine', 'fb-nobody') == {'messages': [], 'next_cursor': ''}
+    assert refused(lambda: preview('mine', 'fb-theirs')) == 403
+    assert refused(lambda: preview('theirs', 'fb-nobody')) == 404
+    assert refused(lambda: links.unconnected_meta('theirs', 'messenger', '', '', user=eli, db=db)) == 404
+    assert refused(lambda: links.disconnect(chat('theirs', 'fb-theirs'), user=eli, db=db)) == 404
+    assert links.disconnect(chat('mine', 'fb-new'), user=eli, db=db) == {'ok': True}
+    assert (db.get(Lead, 'mine').facebook_user_id, db.get(Lead, 'theirs').facebook_user_id) == (None, 'fb-theirs')
