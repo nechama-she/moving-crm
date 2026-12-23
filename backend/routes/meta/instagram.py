@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from auth import get_current_user
 from database import get_db
 from db import conversations_table
-from models import Lead, User
+from models import User
+from routes.meta.messenger import check_rep_chat
 
 logger = logging.getLogger("moving-crm")
 
@@ -23,8 +24,7 @@ router = APIRouter(prefix="/api/meta/instagram", tags=["Instagram"])
 @router.get("/{user_id}")
 def get_instagram_messages(user_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Fetch Instagram messages for a user from the conversations table."""
-    if user.role == "sales_rep" and not db.query(Lead.id).filter(Lead.assigned_to == user.id, Lead.instagram_user_id == user_id).first():
-        raise HTTPException(status_code=403, detail="This conversation is not on one of your leads")
+    check_rep_chat(db, user, user_id)
     try:
         items = []
         response = conversations_table.query(

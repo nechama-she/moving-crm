@@ -12,6 +12,7 @@ from boto3.dynamodb.conditions import Key, Attr
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from auth import get_current_user, require_admin
@@ -79,11 +80,18 @@ def _get_page_token(page_id: str) -> str:
 # GET  /{user_id}  — fetch Messenger messages
 # ---------------------------------------------------------------------------
 
+def check_rep_chat(db: Session, user: User, user_id: str) -> None:
+    """A rep reads only the chats of their own leads. For Messenger and Instagram alike, a lead's chat is the one with
+    either of its ids: the lead page asks for both kinds of messages with each id, and most leads have only the first."""
+    if user.role == "sales_rep" and not db.query(Lead.id).filter(
+            Lead.assigned_to == user.id, or_(Lead.facebook_user_id == user_id, Lead.instagram_user_id == user_id)).first():
+        raise HTTPException(status_code=403, detail="This conversation is not on one of your leads")
+
+
 @router.get("/{user_id}")
 def get_messenger_messages(user_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Fetch Messenger messages for a user from the conversations table."""
-    if user.role == "sales_rep" and not db.query(Lead.id).filter(Lead.assigned_to == user.id, Lead.facebook_user_id == user_id).first():
-        raise HTTPException(status_code=403, detail="This conversation is not on one of your leads")
+    check_rep_chat(db, user, user_id)
     try:
         items = []
         response = conversations_table.query(
