@@ -62,7 +62,7 @@ const leadMessageNotice = (row: LeadMessage): Notice => ({
 });
 
 /** The notices an event brings: none for most. A new kind of notice is added here, and to notice_events in
- *  backend/notice_store.py for phones and saving. */
+ *  backend/phone_push.py for phones. */
 export function noticesOf(event: RealtimeEvent): Notice[] {
   const one = (notice: Notice) => [{ ...notice, otherRep: !!event.other_rep }];
   const activity = event.type === "customer_activity" ? event.activity as ActivityRow | null | undefined : null;
