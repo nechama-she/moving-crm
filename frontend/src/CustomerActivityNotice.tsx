@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { authHeaders, useAuth } from "./AuthContext";
 import { refreshMenuCounts } from "./menuCounts";
@@ -7,6 +8,10 @@ import { allowPhone, onPhoneNotificationTap, savePhone } from "./phoneNotificati
 import { openLeadChats, RealtimeEvent, useRealtimeUpdates } from "./useRealtimeUpdates";
 import Icon from "./aurora/Icon";
 import { initials } from "./aurora/initials";
+
+// The popup and the lists go over the whole page: inside the side menu (where the bells are) its scrollbar covers them,
+// and on a phone they leave the screen with it.
+const overPage = (content: ReactNode) => createPortal(content, document.querySelector(".aur-shell") || document.body);
 
 /** For admins and sales reps (each sees the events sent to them), on every page: each new Customer Activity event, each new or moved Customer Page / Customer Chat
  *  row, each meeting request and each new lead, as a notice until closed. They wait under the side menu's bell (its
@@ -54,7 +59,7 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
   };
 
   return <>
-    {popup && !open ? <div className="activity-notices" role="status" aria-live="polite">
+    {popup && !open ? overPage(<div className="activity-notices" role="status" aria-live="polite">
       <div className="activity-notice">
         <button type="button" className="activity-notice-open" onClick={() => { close(popup.key); setPopup(null); navigate(popup.to); }}>
           <strong>{popup.client || "Unnamed lead"}</strong>
@@ -63,7 +68,7 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
         </button>
         <button type="button" className="activity-notice-close" aria-label="Close" onClick={() => setPopup(null)}><Icon name="close" size={14} /></button>
       </div>
-    </div> : null}
+    </div>) : null}
     {(user?.role === "admin" ? [false, true] : [false]).map((quiet) => {
       const title = quiet ? "Reps' notifications" : "Notifications";
       const list = notices.filter((notice) => !!notice.otherRep === quiet);
@@ -74,7 +79,7 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
           <Icon name={quiet ? "bellQuiet" : "bell"} /><span>{title}</span>
           {list.length ? <b className="aur-nav-count" aria-label={`${list.length} notifications`}>{list.length}</b> : null}
         </button>
-        {isOpen ? <>
+        {isOpen ? overPage(<>
           <button type="button" className="notice-menu-scrim" aria-label="Close notifications" onClick={() => setOpen(null)} />
           <div className="notice-menu" style={open.place} role="dialog" aria-label={title} onKeyDown={(event) => { if (event.key === "Escape") setOpen(null); }}>
             <div className="notice-menu-head">
@@ -97,7 +102,7 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
               </div>)}
             </div>
           </div>
-        </> : null}
+        </>) : null}
       </Fragment>;
     })}
   </>;
