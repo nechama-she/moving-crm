@@ -471,7 +471,7 @@ export default function ChatMessages({ leadId, userId, instagramUserId = "", use
         if (connectChannel === "messenger") setMessengerId(client); else setInstagramId(client);
         setConnectChannel(null);
       }} />}
-      {user?.role === "admin" && (activeTab === "messenger" || activeTab === "instagram") && (() => {
+      {(user?.role === "admin" || isRep) && (activeTab === "messenger" || activeTab === "instagram") && (() => {
         // Connection switch: on = the lead has a chat id for the channel. Turning it on opens the chat picker; turning it off disconnects.
         const channel = activeTab;
         const connectedId = channel === "messenger" ? messengerId : instagramId;

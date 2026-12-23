@@ -50,7 +50,7 @@ def test_picker_searches_message_text_and_excludes_other_platforms_companies_and
         chats = SimpleNamespace(_query_meta_page=lambda start, limit: (rows, {'next': 1}),
             _decode_cursor=lambda value: (None, None), _encode_cursor=lambda *args: 'next-page', _timestamp=float)
         with patch.dict(sys.modules, {'routes.leads': SimpleNamespace(_get_visible_lead_or_404=lambda *args: lead, **ROUTE_KEYS), 'routes.chats': chats}):
-            result = namespace['unconnected_meta']('target', 'messenger', 'BOXES', '', SimpleNamespace(id='admin'), db)
+            result = namespace['unconnected_meta']('target', 'messenger', 'BOXES', '', SimpleNamespace(id='admin', role='admin'), db)
         assert [row['client_identifier'] for row in result['items']] == ['new', 'old']
         assert result['next_cursor'] == 'next-page'
         assert result['has_more'] is True
@@ -100,7 +100,7 @@ def test_connect_saves_the_id_on_the_lead_and_disconnect_clears_it():
         db.commit()
         body = SimpleNamespace(channel='messenger', client_identifier='client', company_identifier='page',
                                lead_id='target', only_if_unconnected=True)
-        admin = SimpleNamespace(id='admin')
+        admin = SimpleNamespace(id='admin', role='admin')
         welcomed = []
         leads_module = SimpleNamespace(send_welcome_meta_on_connect=lambda lead, user_id, db: welcomed.append((lead.id, user_id)), **ROUTE_KEYS)
         with patch.dict(sys.modules, {'routes.leads': leads_module}):
@@ -157,11 +157,11 @@ def test_connect_rejects_wrong_company_and_a_chat_another_lead_has():
         body = SimpleNamespace(channel='messenger', client_identifier='client', company_identifier='page',
                                lead_id='wrong', only_if_unconnected=True)
         with pytest.raises(HTTPException) as error:
-            functions['connect'](body, SimpleNamespace(id='admin'), db)
+            functions['connect'](body, SimpleNamespace(id='admin', role='admin'), db)
         assert error.value.status_code == 400
         body.lead_id = 'target'
         with pytest.raises(HTTPException) as error:
-            functions['connect'](body, SimpleNamespace(id='admin'), db)
+            functions['connect'](body, SimpleNamespace(id='admin', role='admin'), db)
         assert error.value.status_code == 409
         assert db.query(CommunicationAssociation).count() == 0
     engine.dispose()
@@ -181,6 +181,6 @@ def test_a_chat_that_is_already_a_leads_facebook_id_gets_no_welcome():
         welcomed = []
         leads_module = SimpleNamespace(send_welcome_meta_on_connect=lambda lead, user_id, db: welcomed.append(user_id), **ROUTE_KEYS)
         with patch.dict(sys.modules, {'routes.leads': leads_module}):
-            assert functions['connect'](body, SimpleNamespace(id='admin'), db)['ok']
+            assert functions['connect'](body, SimpleNamespace(id='admin', role='admin'), db)['ok']
         assert welcomed == []
     engine.dispose()
