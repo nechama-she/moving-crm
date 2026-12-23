@@ -204,11 +204,10 @@ class CustomerPageState(Base):
 
 
 class Notice(Base):
-    """The bell's notices (notice_store.py), kept 30 days: one row per subject and rep (key), its latest. It holds what the
-    notice is about, and whose lead it was when the notice came."""
+    """The bell's notices (notice_store.py), kept 30 days: a row for each, added and never changed. It holds what the notice
+    is about, and whose lead it was when the notice came."""
     __tablename__ = 'notices'
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    key = Column(String(120), nullable=False, unique=True)
     kind = Column(String(20), nullable=False)  # activity, customer_page, meeting, email, message, lead, assigned
     lead_id = Column(String(36), ForeignKey('leads.id', ondelete='CASCADE'), index=True)
     job_id = Column(String(36), ForeignKey('lead_jobs.id', ondelete='CASCADE'), index=True)

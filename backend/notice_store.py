@@ -35,57 +35,47 @@ def notice_events(event: dict) -> list[dict]:
 
 
 def _row(event: dict) -> dict:
-    """The notices row of one notice (an item of notice_events)."""
+    """What one notice (an item of notice_events) is about, as its notices row holds it."""
     row = dict.fromkeys(("lead_id", "job_id", "activity_id", "meeting_id", "email_id", "channel", "detail", "text"))
     kind = event["type"]
     if kind == "customer_activity":
-        about = row["activity_id"] = event["activity"]["id"]
-        row["kind"] = "activity"
+        row.update(kind="activity", activity_id=event["activity"]["id"])
     elif kind == "customer_page_state_changed":
         page = event["row"]
-        about = row["lead_id"] = page["lead_id"]
-        row.update(kind="customer_page", job_id=page["job_id"], detail=page["state"], channel=page["code_channel"] or None)
+        row.update(kind="customer_page", lead_id=page["lead_id"], job_id=page["job_id"], detail=page["state"],
+                   channel=page["code_channel"] or None)
     elif kind == "meeting_requested":
-        about = row["meeting_id"] = event["meeting"]["id"]
-        row.update(kind="meeting", detail="rescheduled" if event["meeting"]["rescheduled"] else None)
+        meeting = event["meeting"]
+        row.update(kind="meeting", meeting_id=meeting["id"], detail="rescheduled" if meeting["rescheduled"] else None)
     elif kind == "email_state_changed":
-        about = row["email_id"] = event["emails"][0]["id"]
-        row["kind"] = "email"
+        row.update(kind="email", email_id=event["emails"][0]["id"])
     elif kind == "lead_message":
-        row["lead_id"] = event["lead_id"]
-        about = f"{event['lead_id']}:{event['channel']}"
-        row.update(kind="message", channel=event["channel"], text=(event["message"]["text"] or "")[:300])
-    elif kind == "lead_assigned":
-        about = row["lead_id"] = event["lead_id"]
-        row["kind"] = "assigned"
+        row.update(kind="message", lead_id=event["lead_id"], channel=event["channel"], text=(event["message"]["text"] or "")[:300])
     else:
-        about = row["lead_id"] = event["lead_id"]
-        row["kind"] = "lead"
-    row["key"] = f"{row['kind']}:{about}"
+        row.update(kind="assigned" if kind == "lead_assigned" else "lead", lead_id=event["lead_id"])
     return row
 
 
-def _rep_ids(db, event: dict) -> list[str | None]:
-    """Whose leads the notice is about right now: a row for each (None: an unassigned lead)."""
+def _rep_ids(db, event: dict) -> set[str | None]:
+    """Whose leads the notice is about right now: a row for each (None: an unassigned lead, or no lead)."""
+    from models import EmailLead, Lead
     if event["type"] == "lead_assigned":
-        return event["user_ids"]
+        return set(event["user_ids"])
     if event["type"] == "email_state_changed":
-        # The admins' event says whose leads the email is on; a rep's own event is for that rep's leads.
-        email = event["emails"][0]
-        return (email["rep_ids"] or [None]) if "rep_ids" in email else event.get("user_ids") or [None]
-    rep_ids = event.get("rep_ids") or [None]
-    if event["type"] == "lead_message" and rep_ids == [None]:
+        if event.get("user_ids"):
+            return set()  # A rep's own event, of emails the admins' event had already.
+        return {rep_id for rep_id, in db.query(Lead.assigned_to).join(EmailLead, EmailLead.lead_id == Lead.id)
+                .filter(EmailLead.email_id == event["emails"][0]["id"])} or {None}
+    rep_ids = set(event.get("rep_ids") or [])
+    if event["type"] == "lead_message" and not rep_ids:
         # A text on several leads, one of them unassigned: the lead it shows on may still have a rep.
-        from models import Lead
-        rep_id = db.query(Lead.assigned_to).filter(Lead.id == event["lead_id"]).scalar()
-        return [None, rep_id] if rep_id else [None]
-    return rep_ids
+        return {None, db.query(Lead.assigned_to).filter(Lead.id == event["lead_id"]).scalar()}
+    return rep_ids or {None}
 
 
 def save_notices(event: dict) -> None:
-    """Saves the event's notices, if it has any. One row per subject and rep, as each one's bell shows them: the lead's
-    next step or message replaces the one before, but a rep who had the lead before keeps theirs. A failure is logged only:
-    it never stops what the notice is about."""
+    """Adds the event's notices, if it has any: a new row for each, never changed after. A failure is logged only: it
+    never stops what the notice is about."""
     try:
         notices = notice_events(event)
         if not notices:
@@ -94,20 +84,7 @@ def save_notices(event: dict) -> None:
         from models import Notice
         now = datetime.utcnow()
         with SessionLocal() as db:
-            rows = {}
-            for notice in notices:
-                row = _row(notice)
-                for rep_id in _rep_ids(db, notice):
-                    key = f"{row['key']}:{rep_id or ''}"
-                    rows[key] = {**row, "key": key, "rep_id": rep_id, "created_at": now}
-            # The Lambda packages leave out SQLAlchemy's sqlite dialect (buildspec.yml): it is imported only on sqlite.
-            if db.get_bind().dialect.name == "sqlite":
-                from sqlalchemy.dialects.sqlite import insert
-            else:
-                from sqlalchemy.dialects.postgresql import insert
-            statement = insert(Notice).values(list(rows.values()))
-            db.execute(statement.on_conflict_do_update(
-                index_elements=[Notice.key], set_={name: statement.excluded[name] for name in next(iter(rows.values())) if name != "key"}))
+            db.add_all([Notice(**_row(notice), rep_id=rep_id, created_at=now) for notice in notices for rep_id in _rep_ids(db, notice)])
             db.query(Notice).filter(Notice.created_at < now - timedelta(days=KEPT_DAYS)).delete(synchronize_session=False)
             db.commit()
     except Exception:

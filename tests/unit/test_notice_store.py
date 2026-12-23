@@ -1,4 +1,4 @@
-"""Every notice is saved, at publish_realtime_event, as one row per subject and rep."""
+"""Every notice is saved, at publish_realtime_event, as a new row, never changed after."""
 import os
 import sys
 from datetime import datetime, timedelta
@@ -31,10 +31,10 @@ def db(monkeypatch):
     engine.dispose()
 
 
-def saved(db):
+def saved(db, **only):
     from models import Notice
     db.expire_all()
-    return {row.key: row for row in db.query(Notice)}
+    return db.query(Notice).filter_by(**only).all()
 
 
 MESSAGE = {'type': 'lead_message', 'user_ids': ['admin'], 'rep_ids': ['eli'], 'lead_id': 'l1', 'client': 'Ann',
@@ -54,52 +54,41 @@ def test_each_kind_is_saved_with_what_it_is_about(db):
         MESSAGE,
     ):
         publish_realtime_event(event)
-    rows = saved(db)
-    assert set(rows) == {'activity:a1:', 'customer_page:l1:', 'meeting:m1:', 'lead:l1:', 'assigned:l1:eli', 'email:e1:', 'email:e2:',
-                         'message:l1:sms:eli'}
-    assert rows['activity:a1:'].activity_id == 'a1'
-    page = rows['customer_page:l1:']
-    assert (page.lead_id, page.job_id, page.detail) == ('l1', 'j1', 'opened')
-    assert (rows['meeting:m1:'].meeting_id, rows['meeting:m1:'].detail) == ('m1', 'rescheduled')
-    assert rows['lead:l1:'].lead_id == 'l1' and rows['lead:l1:'].rep_id is None
-    assert rows['assigned:l1:eli'].rep_id == 'eli'
-    assert rows['email:e2:'].email_id == 'e2'
-    assert (rows['message:l1:sms:eli'].channel, rows['message:l1:sms:eli'].text, rows['message:l1:sms:eli'].rep_id) == ('sms', 'Hi', 'eli')
+    rows = {row.kind: row for row in saved(db)}
+    assert len(saved(db)) == 8 and set(rows) == {'activity', 'customer_page', 'meeting', 'lead', 'assigned', 'email', 'message'}
+    assert rows['activity'].activity_id == 'a1'
+    assert (rows['customer_page'].lead_id, rows['customer_page'].job_id, rows['customer_page'].detail) == ('l1', 'j1', 'opened')
+    assert (rows['meeting'].meeting_id, rows['meeting'].detail) == ('m1', 'rescheduled')
+    assert (rows['lead'].lead_id, rows['lead'].rep_id) == ('l1', None)
+    assert (rows['assigned'].lead_id, rows['assigned'].rep_id) == ('l1', 'eli')
+    assert {row.email_id for row in saved(db, kind='email')} == {'e1', 'e2'}
+    assert (rows['message'].channel, rows['message'].text, rows['message'].rep_id) == ('sms', 'Hi', 'eli')
 
 
-def test_the_newest_replaces_the_one_before_it(db):
-    from realtime import publish_realtime_event
-    publish_realtime_event(PAGE)
-    first = saved(db)['customer_page:l1:']
-    first_id, first_at = first.id, first.created_at
-    publish_realtime_event({**PAGE, 'row': {**PAGE['row'], 'state': 'code_requested', 'code_channel': 'sms'}})
-    rows = saved(db)
-    assert list(rows) == ['customer_page:l1:']
-    row = rows['customer_page:l1:']
-    assert (row.id, row.detail, row.channel) == (first_id, 'code_requested', 'sms')
-    assert row.created_at >= first_at
-
-
-def test_the_rep_is_whoever_had_the_lead_when_the_notice_came(db):
+def test_a_new_notice_never_changes_one_before_it(db):
     from realtime import publish_realtime_event
     publish_realtime_event(MESSAGE)
     # The lead goes to Avi: his notice is new, and Eli's stays as it was.
     publish_realtime_event({**MESSAGE, 'rep_ids': ['avi'], 'message': {'text': 'Later'}})
-    assert {row.rep_id: row.text for row in saved(db).values()} == {'eli': 'Hi', 'avi': 'Later'}
+    publish_realtime_event({**MESSAGE, 'rep_ids': ['avi'], 'message': {'text': 'Later'}})
+    assert sorted((row.rep_id, row.text) for row in saved(db)) == [('avi', 'Later'), ('avi', 'Later'), ('eli', 'Hi')]
 
 
-def test_a_notice_on_several_leads_is_saved_for_each_ones_rep(db):
-    from models import Lead
+def test_a_notice_on_several_leads_is_saved_once_for_each_ones_rep(db):
+    from models import EmailLead, Lead
     from realtime import publish_realtime_event
-    # The admins' event, then the rep's own one: the second email is also on an unassigned lead.
-    publish_realtime_event({'type': 'email_state_changed', 'emails': [{'id': 'e1', 'rep_ids': ['eli', 'avi']}, {'id': 'e2', 'rep_ids': []}]})
-    publish_realtime_event({'type': 'email_state_changed', 'emails': [{'id': 'e1'}, {'id': 'e2'}], 'user_ids': ['eli']})
-    assert set(saved(db)) == {'email:e1:eli', 'email:e1:avi', 'email:e2:', 'email:e2:eli'}
-    # A text on Eli's lead and an unassigned one.
-    db.add(Lead(id='l1', full_name='Ann', assigned_to='eli'))
+    db.add_all([Lead(id='l1', full_name='Ann', assigned_to='eli'), Lead(id='l2', full_name='Ann', assigned_to='eli'),
+                Lead(id='l3', full_name='Ann', assigned_to='avi'), Lead(id='l4', full_name='Ann'),
+                *(EmailLead(email_id=email, lead_id=lead) for email, lead in
+                  (('e1', 'l1'), ('e1', 'l2'), ('e1', 'l3'), ('e2', 'l1'), ('e2', 'l4')))])
     db.commit()
+    # The admins' event, then the rep's own one, which adds nothing.
+    publish_realtime_event({'type': 'email_state_changed', 'emails': [{'id': 'e1'}, {'id': 'e2'}, {'id': 'e3'}]})
+    publish_realtime_event({'type': 'email_state_changed', 'emails': [{'id': 'e1'}, {'id': 'e2'}], 'user_ids': ['eli']})
+    assert sorted((row.email_id, row.rep_id or '') for row in saved(db)) == [('e1', 'avi'), ('e1', 'eli'), ('e2', ''), ('e2', 'eli'), ('e3', '')]
+    # A text on Eli's lead and an unassigned one.
     publish_realtime_event({**MESSAGE, 'rep_ids': []})
-    assert {key for key in saved(db) if key.startswith('message')} == {'message:l1:sms:', 'message:l1:sms:eli'}
+    assert {row.rep_id for row in saved(db, kind='message')} == {None, 'eli'}
 
 
 def test_events_that_are_no_notice_save_nothing(db):
@@ -107,17 +96,17 @@ def test_events_that_are_no_notice_save_nothing(db):
     for event in ({'type': 'followup_tasks_changed'}, {**MESSAGE, 'notify': False}, {'type': 'email_state_changed', 'emails': []},
                   {'type': 'customer_page_state_changed', 'row': None, 'lead_ids': ['l1']}):
         publish_realtime_event(event)
-    assert saved(db) == {}
+    assert saved(db) == []
 
 
 def test_notices_older_than_30_days_go(db):
     from models import Notice
     from realtime import publish_realtime_event
-    db.add_all([Notice(key='lead:old', kind='lead', created_at=datetime.utcnow() - timedelta(days=31)),
-                Notice(key='lead:kept', kind='lead', created_at=datetime.utcnow() - timedelta(days=29))])
+    db.add_all([Notice(kind='lead', text='old', created_at=datetime.utcnow() - timedelta(days=31)),
+                Notice(kind='lead', text='kept', created_at=datetime.utcnow() - timedelta(days=29))])
     db.commit()
     publish_realtime_event(MESSAGE)
-    assert set(saved(db)) == {'lead:kept', 'message:l1:sms:eli'}
+    assert {row.text for row in saved(db)} == {'kept', 'Hi'}
 
 
 def test_a_failed_save_never_stops_the_event(db, monkeypatch):
