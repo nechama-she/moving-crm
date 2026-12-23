@@ -130,6 +130,18 @@ def test_a_rep_opens_only_their_own_leads_conversations(db, monkeypatch):
 
     assert messenger.get_messenger_messages('fb-mine', user=eli, db=db) == {'messages': []}
     assert refused(lambda: messenger.get_messenger_messages('fb-theirs', user=eli, db=db))
+    # The lead page asks for the Messenger and the Instagram messages of each of the lead's ids: neither is refused.
+    from models import Lead
+    from routes.meta import instagram
+    monkeypatch.setattr(instagram, 'conversations_table', table)
+    db.get(Lead, 'mine').instagram_user_id = 'ig-mine'
+    db.get(Lead, 'theirs').instagram_user_id = 'ig-theirs'
+    db.commit()
+    for read in (messenger.get_messenger_messages, instagram.get_instagram_messages):
+        for meta_id in ('fb-mine', 'ig-mine'):
+            assert read(meta_id, user=eli, db=db) == {'messages': []}
+        for meta_id in ('fb-theirs', 'ig-theirs', 'fb-nobody'):
+            assert refused(lambda: read(meta_id, user=eli, db=db))
 
     assert chats.get_customer_page_chat_messages('cp-rep-acc-mine', user=eli, db=db) == {'messages': []}
     assert refused(lambda: chats.get_customer_page_chat_messages('cp-acc-theirs', user=eli, db=db))
