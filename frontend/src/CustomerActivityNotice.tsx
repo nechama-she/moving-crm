@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router-dom";
 import { authHeaders, useAuth } from "./AuthContext";
 import { refreshMenuCounts } from "./menuCounts";
@@ -10,11 +10,12 @@ import { initials } from "./aurora/initials";
 
 /** For admins and sales reps (each sees the events sent to them), on every page: each new Customer Activity event, each new or moved Customer Page / Customer Chat
  *  row, each meeting request and each new lead, as a notice until closed. They wait under the side menu's bell (its
- *  number counts them); clicking one opens where it is handled. */
+ *  number counts them); clicking one opens where it is handled. An admin has a second bell, for the leads of other
+ *  reps: it only counts, without a popup or a phone notification. */
 export default function CustomerActivityNotice({ token }: { token: string }) {
   const [notices, setNotices] = useState<Notice[]>([]);
-  // Where the list opens: beside the bell.
-  const [place, setPlace] = useState<CSSProperties | null>(null);
+  // The bell whose list is open (quiet: the second one), and where: beside it.
+  const [open, setOpen] = useState<{ quiet: boolean; place: CSSProperties } | null>(null);
   const navigate = useNavigate();
   // The newest notice pops up for a few seconds so it is noticed; it stays under the bell.
   const [popup, setPopup] = useState<Notice | null>(null);
@@ -25,10 +26,10 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
   }, [popup]);
   const show = (notice: Notice) => {
     setNotices((current) => [notice, ...current.filter((item) => item.key !== notice.key)]);
-    setPopup(notice);
+    if (!notice.otherRep) setPopup(notice);
   };
   // Viewing the CRM as someone else leaves the phone with its own user.
-  const { isImpersonating } = useAuth();
+  const { user, isImpersonating } = useAuth();
   useEffect(() => { if (!isImpersonating) void savePhone(token); }, [token, isImpersonating]);
   useEffect(() => onPhoneNotificationTap(navigate), [navigate]);
   const take = (event: RealtimeEvent) => {
@@ -44,16 +45,16 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
     else take(event);
   });
   const close = (key: string) => setNotices((current) => current.filter((item) => item.key !== key));
-  const toggle = (button: HTMLElement) => {
-    if (!isImpersonating) void allowPhone(token);
-    if (place) return setPlace(null);
+  const toggle = (button: HTMLElement, quiet: boolean) => {
+    if (!quiet && !isImpersonating) void allowPhone(token);
+    if (open?.quiet === quiet) return setOpen(null);
     const rect = button.getBoundingClientRect();
     const width = Math.min(380, window.innerWidth - 16);
-    setPlace({ width, left: Math.max(8, Math.min(rect.right + 8, window.innerWidth - width - 8)), top: Math.max(8, Math.min(rect.top, window.innerHeight - 488)) });
+    setOpen({ quiet, place: { width, left: Math.max(8, Math.min(rect.right + 8, window.innerWidth - width - 8)), top: Math.max(8, Math.min(rect.top, window.innerHeight - 488)) } });
   };
 
   return <>
-    {popup && !place ? <div className="activity-notices" role="status" aria-live="polite">
+    {popup && !open ? <div className="activity-notices" role="status" aria-live="polite">
       <div className="activity-notice">
         <button type="button" className="activity-notice-open" onClick={() => { close(popup.key); setPopup(null); navigate(popup.to); }}>
           <strong>{popup.client || "Unnamed lead"}</strong>
@@ -63,34 +64,41 @@ export default function CustomerActivityNotice({ token }: { token: string }) {
         <button type="button" className="activity-notice-close" aria-label="Close" onClick={() => setPopup(null)}><Icon name="close" size={14} /></button>
       </div>
     </div> : null}
-    <button type="button" className={`aur-nav-link aur-bell${place ? " is-active" : ""}`} aria-expanded={!!place} title="Notifications"
-      onClick={(event) => toggle(event.currentTarget)}>
-      <Icon name="bell" /><span>Notifications</span>
-      {notices.length ? <b className="aur-nav-count" aria-label={`${notices.length} notifications`}>{notices.length}</b> : null}
-    </button>
-    {place ? <>
-      <button type="button" className="notice-menu-scrim" aria-label="Close notifications" onClick={() => setPlace(null)} />
-      <div className="notice-menu" style={place} role="dialog" aria-label="Notifications" onKeyDown={(event) => { if (event.key === "Escape") setPlace(null); }}>
-        <div className="notice-menu-head">
-          <strong>Notifications</strong>
-          {notices.length ? <b className="notice-menu-count">{notices.length}</b> : null}
-          {notices.length ? <button type="button" className="notice-menu-clear" onClick={() => setNotices([])}>Clear all</button> : null}
-        </div>
-        {!notices.length ? <p className="notice-menu-empty">No notifications.</p> : null}
-        <div className="notice-menu-list">
-          {notices.map((notice) => <div key={notice.key} className="notice-menu-row">
-            <button type="button" className="notice-menu-open" onClick={() => { close(notice.key); setPlace(null); navigate(notice.to); }}>
-              <span className="notice-menu-avatar" aria-hidden="true">{initials(notice.person || notice.client || "?")}</span>
-              <span className="notice-menu-text">
-                <strong>{notice.client || "Unnamed lead"}</strong>
-                {notice.line ? <span><Icon name={notice.icon} size={15} />{notice.line}</span> : null}
-                {notice.jobNumber ? <small>Job {notice.jobNumber}</small> : null}
-              </span>
-            </button>
-            <button type="button" className="notice-menu-close" aria-label="Remove notification" onClick={() => close(notice.key)}><Icon name="close" size={14} /></button>
-          </div>)}
-        </div>
-      </div>
-    </> : null}
+    {(user?.role === "admin" ? [false, true] : [false]).map((quiet) => {
+      const title = quiet ? "Reps' notifications" : "Notifications";
+      const list = notices.filter((notice) => !!notice.otherRep === quiet);
+      const isOpen = open?.quiet === quiet;
+      return <Fragment key={title}>
+        <button type="button" className={`aur-nav-link aur-bell${isOpen ? " is-active" : ""}`} aria-expanded={isOpen} title={title}
+          onClick={(event) => toggle(event.currentTarget, quiet)}>
+          <Icon name={quiet ? "bellQuiet" : "bell"} /><span>{title}</span>
+          {list.length ? <b className="aur-nav-count" aria-label={`${list.length} notifications`}>{list.length}</b> : null}
+        </button>
+        {isOpen ? <>
+          <button type="button" className="notice-menu-scrim" aria-label="Close notifications" onClick={() => setOpen(null)} />
+          <div className="notice-menu" style={open.place} role="dialog" aria-label={title} onKeyDown={(event) => { if (event.key === "Escape") setOpen(null); }}>
+            <div className="notice-menu-head">
+              <strong>{title}</strong>
+              {list.length ? <b className="notice-menu-count">{list.length}</b> : null}
+              {list.length ? <button type="button" className="notice-menu-clear" onClick={() => setNotices((current) => current.filter((item) => !!item.otherRep !== quiet))}>Clear all</button> : null}
+            </div>
+            {!list.length ? <p className="notice-menu-empty">No notifications.</p> : null}
+            <div className="notice-menu-list">
+              {list.map((notice) => <div key={notice.key} className="notice-menu-row">
+                <button type="button" className="notice-menu-open" onClick={() => { close(notice.key); setOpen(null); navigate(notice.to); }}>
+                  <span className="notice-menu-avatar" aria-hidden="true">{initials(notice.person || notice.client || "?")}</span>
+                  <span className="notice-menu-text">
+                    <strong>{notice.client || "Unnamed lead"}</strong>
+                    {notice.line ? <span><Icon name={notice.icon} size={15} />{notice.line}</span> : null}
+                    {notice.jobNumber ? <small>Job {notice.jobNumber}</small> : null}
+                  </span>
+                </button>
+                <button type="button" className="notice-menu-close" aria-label="Remove notification" onClick={() => close(notice.key)}><Icon name="close" size={14} /></button>
+              </div>)}
+            </div>
+          </div>
+        </> : null}
+      </Fragment>;
+    })}
   </>;
 }

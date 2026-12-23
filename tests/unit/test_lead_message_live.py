@@ -61,7 +61,7 @@ def test_lead_message_goes_to_the_users_who_can_open_the_lead_chat(db, monkeypat
     [event] = published
     # Admins of the lead's company or of every company, and the lead's own rep; no other rep of the company.
     assert sorted(event.pop("user_ids")) == ["all-admin", "gorilla-admin", "gorilla-rep"]
-    assert event == {"type": "lead_message", "lead_id": "lead-1", "client": "Sandta McClain", "channel": "messenger",
+    assert event == {"type": "lead_message", "rep_ids": ["gorilla-rep"], "lead_id": "lead-1", "client": "Sandta McClain", "channel": "messenger",
                      "notify": True, "message": message}
 
 

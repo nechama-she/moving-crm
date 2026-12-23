@@ -533,7 +533,7 @@ def _publish_lead_message(db, lead_ids: list[str], channel: str, notify: bool, i
     in_company = exists().where(UserCompany.user_id == User.id, UserCompany.company_id == Lead.company_id)
     every_company = ~exists().where(UserCompany.user_id == User.id)
     rows = (
-        db.query(Lead.id, Lead.full_name, User.id)
+        db.query(Lead.id, Lead.full_name, Lead.assigned_to, User.id)
         .join(User, or_(
             and_(User.role == "admin", or_(Lead.company_id.is_(None), in_company, every_company)),
             and_(User.role == "sales_rep", User.id == Lead.assigned_to),
@@ -541,11 +541,11 @@ def _publish_lead_message(db, lead_ids: list[str], channel: str, notify: bool, i
         .filter(Lead.id.in_(lead_ids))
         .all()
     )
-    leads: dict[str, tuple[str, list[str]]] = {}
-    for lead_id, name, user_id in rows:
-        leads.setdefault(lead_id, (name or "", []))[1].append(user_id)
-    for lead_id, (name, user_ids) in leads.items():
-        publish_realtime_event({"type": "lead_message", "user_ids": user_ids, "lead_id": lead_id, "client": name,
+    leads: dict[str, tuple[str, str | None, list[str]]] = {}
+    for lead_id, name, rep_id, user_id in rows:
+        leads.setdefault(lead_id, (name or "", rep_id, []))[2].append(user_id)
+    for lead_id, (name, rep_id, user_ids) in leads.items():
+        publish_realtime_event({"type": "lead_message", "user_ids": user_ids, "rep_ids": [rep_id] if rep_id else [], "lead_id": lead_id, "client": name,
                                 "channel": channel, "notify": notify and lead_id == lead_ids[0], "message": item})
 
 
@@ -607,7 +607,7 @@ def handler(event, context):
         if realtime_events:
             # A customer page step also goes, by itself, to the lead's rep (the batch is the admins').
             for event in realtime_events:
-                rep_ids = event.pop("rep_ids", None)
+                rep_ids = event.get("rep_ids")
                 if rep_ids:
                     publish_realtime_event({**event, "user_ids": rep_ids})
             publish_realtime_event({"type": "sales_work_queue_batch", "events": realtime_events})

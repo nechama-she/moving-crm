@@ -97,11 +97,13 @@ def forget_phones(user_id: str) -> None:
 def notice_events(event: dict) -> list[dict]:
     """The events in this one that are a notice, one notice each; most events only refresh open pages. The one list of
     what goes to phones: a new kind of notice is added here, and its wording in notices.ts."""
+    if event.get("other_rep"):
+        return []  # On an admin's quiet bell only.
     kind = event.get("type")
     if kind == "sales_work_queue_batch":
         return [notice for item in event.get("events") or [] for notice in notice_events(item)]
     if kind == "email_state_changed":
-        return [{"type": kind, "emails": [email]} for email in event.get("emails") or []]
+        return [{"type": kind, "emails": [email]} for email in event.get("emails") or [] if not email.get("other_rep")]
     if kind == "lead_message":
         text = (event.get("message") or {}).get("text")
         return [{**event, "message": {"text": text}}] if event.get("notify") else []
@@ -156,10 +158,10 @@ def _send(row: dict, event: dict, key) -> bool:
     return True
 
 
-def send_to_phones(rows: list[dict], events: list[dict], table) -> None:
-    """Each notice to each phone; a phone that is gone is removed."""
+def send_to_phones(pushes: list[tuple[dict, dict]], table) -> None:
+    """Sends each phone its notices; a phone that is gone is removed."""
     key = _signing_key()
     with ThreadPoolExecutor(max_workers=10) as pool:
-        sent = [(row, pool.submit(_send, row, event, key)) for row in rows for event in events]
+        sent = [(row, pool.submit(_send, row, event, key)) for row, event in pushes]
     for connection_id in {row["connection_id"] for row, result in sent if not result.result()}:
         table.delete_item(Key={"connection_id": connection_id})

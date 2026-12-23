@@ -6,8 +6,9 @@ import type { IconName } from "./aurora/Icon";
 
 // The wording of every notice, for the bell (CustomerActivityNotice) and the phone's notifications (pushWorker).
 
+// otherRep: about another rep's lead: on an admin's second bell, without a popup (realtime_handler.py marks the event).
 // person: whose initials the notice shows, when the first line is not just their name.
-export type Notice = { key: string; client: string; line: string; jobNumber: string; to: string; icon: IconName; person?: string };
+export type Notice = { key: string; client: string; line: string; jobNumber: string; to: string; icon: IconName; person?: string; otherRep?: boolean };
 
 const activityNotice = (row: ActivityRow): Notice => ({
   key: `activity:${row.id}`, client: row.client, jobNumber: row.job_number, icon: "document",
@@ -44,7 +45,7 @@ const assignedNotice = (row: NewLead): Notice => ({
 });
 
 // A new customer email (a company's Gmail): opens Unanswered Emails.
-type NewEmail = { id: string; client: string; subject: string };
+type NewEmail = { id: string; client: string; subject: string; other_rep?: boolean };
 const emailNotice = (row: NewEmail): Notice => ({
   key: `email:${row.id}`, client: `New email · ${row.client}`, person: row.client, icon: "mail", line: row.subject || "(no subject)", jobNumber: "",
   to: `/sales-work-queue?queue=emails&email=${encodeURIComponent(row.id)}`,
@@ -63,15 +64,16 @@ const leadMessageNotice = (row: LeadMessage): Notice => ({
 /** The notices an event brings: none for most. A new kind of notice is added here, and to notice_events in
  *  backend/phone_push.py for phones. */
 export function noticesOf(event: RealtimeEvent): Notice[] {
+  const one = (notice: Notice) => [{ ...notice, otherRep: !!event.other_rep }];
   const activity = event.type === "customer_activity" ? event.activity as ActivityRow | null | undefined : null;
-  if (activity?.id) return [activityNotice(activity)];
+  if (activity?.id) return one(activityNotice(activity));
   const row = event.type === CUSTOMER_PAGE_EVENT ? event.row as CustomerPageRow | null | undefined : null;
-  if (row?.lead_id) return [customerPageNotice(row)];
+  if (row?.lead_id) return one(customerPageNotice(row));
   const meeting = event.type === "meeting_requested" ? event.meeting as MeetingRow | null | undefined : null;
-  if (meeting?.id) return [meetingNotice(meeting)];
-  if (event.type === "lead_activity_changed" && event.action === "created" && event.lead_id) return [newLeadNotice(event as unknown as NewLead)];
-  if (event.type === "lead_assigned" && event.lead_id) return [assignedNotice(event as unknown as NewLead)];
-  if (event.type === "email_state_changed") return ((event.emails || []) as NewEmail[]).map(emailNotice);
-  if (event.type === "lead_message" && event.notify) return [leadMessageNotice(event as unknown as LeadMessage)];
+  if (meeting?.id) return one(meetingNotice(meeting));
+  if (event.type === "lead_activity_changed" && event.action === "created" && event.lead_id) return one(newLeadNotice(event as unknown as NewLead));
+  if (event.type === "lead_assigned" && event.lead_id) return one(assignedNotice(event as unknown as NewLead));
+  if (event.type === "email_state_changed") return ((event.emails || []) as NewEmail[]).map((email) => ({ ...emailNotice(email), otherRep: !!email.other_rep }));
+  if (event.type === "lead_message" && event.notify) return one(leadMessageNotice(event as unknown as LeadMessage));
   return [];
 }

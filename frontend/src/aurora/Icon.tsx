@@ -21,6 +21,7 @@ const PATHS = {
   arrow: "M5 12h14M13 6l6 6-6 6",
   close: "M6 6l12 12M18 6L6 18",
   bell: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4",
+  bellQuiet: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4M3 3l18 18",
   menu: "M4 6h16M4 12h16M4 18h16",
   collapse: "M15 6l-6 6 6 6",
   logout: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",

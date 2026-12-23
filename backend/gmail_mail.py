@@ -352,7 +352,10 @@ def sync_mailbox(db, company, history_id):
     rep_notices: dict[str, list[dict]] = {rep_id: [] for on in leads.values() for _, rep_id in on if rep_id}
     for email in incoming:
         on = leads.get(email.id, [])
-        notices.append({"id": email.id, "client": (on[0][0] if on else "") or email.from_address, "subject": email.subject})
+        # rep_ids: whose leads it is on; none when one of them is unassigned.
+        reps = [rep_id for _, rep_id in on]
+        notices.append({"id": email.id, "client": (on[0][0] if on else "") or email.from_address, "subject": email.subject,
+                        "rep_ids": reps if all(reps) else []})
         for name, rep_id in on:
             if rep_id and not any(notice["id"] == email.id for notice in rep_notices.get(rep_id, [])):
                 rep_notices.setdefault(rep_id, []).append({"id": email.id, "client": name or email.from_address, "subject": email.subject})

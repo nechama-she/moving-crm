@@ -54,7 +54,11 @@ def test_encryption_matches_the_standard():
 
 @pytest.mark.parametrize('payload,expected', [
     ({'type': 'lead_assigned', 'lead_id': '1', 'user_ids': ['rep-1']}, ['rep-1']),
-    ({'type': 'lead_activity_changed', 'action': 'created', 'lead_id': '1', 'rep_ids': ['rep-1']}, ['admin', 'rep-1']),
+    ({'type': 'lead_activity_changed', 'action': 'created', 'lead_id': '1', 'rep_ids': ['rep-1']}, ['rep-1']),
+    # An unassigned lead's: the admins'.
+    ({'type': 'lead_activity_changed', 'action': 'created', 'lead_id': '1', 'rep_ids': []}, ['admin']),
+    # An admin's own lead.
+    ({'type': 'lead_activity_changed', 'action': 'created', 'lead_id': '1', 'rep_ids': ['admin']}, ['admin']),
     # Only refreshes open pages.
     ({'type': 'followup_tasks_changed'}, []),
     # A customer page's own event never reaches staff phones.
@@ -118,3 +122,11 @@ def test_save_phone(sent):
             phone_push.save_phone(user, bad, P256DH, AUTH)
     with pytest.raises(ValueError):
         phone_push.save_phone(user, 'https://web.push.apple.com/abc', 'AAAA', AUTH)
+
+
+def test_other_reps_leads_are_marked_for_the_quiet_bell():
+    event = {'type': 'sales_work_queue_batch', 'events': [{'type': 'a', 'rep_ids': ['rep-1']}, {'type': 'b', 'rep_ids': []}]}
+    assert realtime_handler.for_user(event, 'admin')['events'] == [{'type': 'a', 'other_rep': True}, {'type': 'b'}]
+    assert realtime_handler.for_user(event, 'rep-1')['events'] == [{'type': 'a'}, {'type': 'b'}]
+    emails = {'type': 'email_state_changed', 'emails': [{'id': '1', 'rep_ids': ['rep-1']}, {'id': '2', 'rep_ids': []}]}
+    assert [item['emails'][0]['id'] for item in phone_push.notice_events(realtime_handler.for_user(emails, 'admin'))] == ['2']
