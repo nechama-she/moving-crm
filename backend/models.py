@@ -1996,6 +1996,17 @@ class WalkthroughRequest(Base):
     updated_at = Column(DateTime, default=_now, onupdate=_now)
 
 
+class ChatReport(Base):
+    """One call of the chat for a report of its lead's files (public_moves.chat_report); the chat asks by its id whether
+    it is done. Once the report is asked for, its progress is the lead's current report's (lead_liveswitch)."""
+    __tablename__ = 'chat_reports'
+    id = Column(String(36), primary_key=True, default=_uuid)
+    lead_id = Column(String(36), ForeignKey('leads.id', ondelete='CASCADE'), nullable=False, index=True)
+    step = Column(String(20), nullable=False, default='importing')  # importing, report, no_files, failed
+    missing_files = Column(Integer, nullable=False, default=0)  # The chat's files that could not be imported
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class PublicMoveUpload(Base):
     __tablename__ = 'public_move_uploads'
     attachment_id = Column(String(36), ForeignKey('lead_attachments.id', ondelete='CASCADE'), primary_key=True)

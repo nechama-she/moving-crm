@@ -12,8 +12,9 @@ from fastapi import HTTPException
 
 from database import SessionLocal
 import estimate_approval  # noqa: F401  Report results that change an estimate clear a rep's approval.
-from models import LeadAttachment, LeadLiveSwitch, PublicMoveAccess, PublicMoveUpload, User
+from models import ChatReport, LeadAttachment, LeadLiveSwitch, PublicMoveAccess, PublicMoveUpload, User
 from realtime import publish_report_update
+from spark_history import archive_report_for_new_media
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +197,41 @@ def dispatch_files(message, db, dead_letter=False):
             raise RuntimeError('Some file jobs could not be queued')
 
 
+def run_chat_report(message, db):
+    """What staff do with two buttons: Import from chat (a page at a time, until done), then the inventory report."""
+    from inventory_edits import lead_job_id, report_inventory
+    from report_files import active_report_files
+    from routes.liveswitch import trigger_lead_spark
+    from routes.public_moves import ImportChatFilesRequest, import_chat_files
+    lead_id, actor = message['chat_report'], db.get(User, message['actor_id'])
+    page, missing = {'done': False}, 0
+    while not page['done']:
+        page = import_chat_files(lead_id, ImportChatFilesRequest(conversation=page.get('conversation', 0), cursor=page.get('cursor')), actor, db)
+        missing += page['failed']
+        db.commit()  # Each page locks the lead: not for the whole chat.
+    files = {row.id for row in active_report_files(db.query(PublicMoveAccess).filter_by(lead_id=lead_id).one(), db)}
+    run = db.get(ChatReport, message['run_id'])
+    run.missing_files = missing
+    if not files:
+        run.step = 'no_files'
+        db.commit()
+        return
+    saved = db.query(LeadLiveSwitch).filter_by(lead_id=lead_id).with_for_update().first()
+    details = json.loads(saved.details or '{}') if saved else {}
+    if (details.get('last_spark_status') in ('queued', 'running', 'completed')
+            and {file['id'] for file in details.get('report_files', [])} == files):
+        run.step = 'report'
+        db.commit()
+        return  # The same files' report is made or on its way (the customer said yes twice).
+    # Files sent since: the report before goes to history, also while it is still running, as when staff add media.
+    if archive_report_for_new_media(details, report_inventory(lead_job_id(lead_id, db), details, db)):
+        saved.details = json.dumps(details)
+    db.commit()
+    trigger_lead_spark(lead_id, db=db)
+    run.step = 'report'
+    db.commit()
+
+
 def handler(event, context):
     failures = []
     for record in event.get('Records', []):
@@ -212,6 +248,13 @@ def handler(event, context):
                     if not dead_letter and details.get('last_spark_id') == message['start_report']:
                         from routes.liveswitch import start_ready_report
                         start_ready_report(message['lead_id'], db)
+                elif 'chat_report' in message:
+                    if dead_letter:
+                        logger.error('The chat report of lead %s could not be made', message['chat_report'])
+                        db.query(ChatReport).filter_by(id=message['run_id']).update({'step': 'failed'})
+                        db.commit()
+                    else:
+                        run_chat_report(message, db)
                 elif 'attachment_ids' in message:
                     dispatch_files(message, db, dead_letter)
                 elif 'attachment_id' in message:

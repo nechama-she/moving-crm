@@ -3188,7 +3188,7 @@ class ImportChatFilesRequest(BaseModel):
 def import_chat_files(lead_id: str, body: ImportChatFilesRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from db import conversations_table
     from boto3.dynamodb.conditions import Key
-    from meta_attachment_archiver import archive_meta_attachments
+    from meta_attachment_archiver import MAX_IMPORT_BYTES, _attachment_url, archive_meta_attachments
     lead, access = staff_access(lead_id, user, db)
     # The lead's chats: its ids (facebook_user_id, instagram_user_id), each one's Messenger and Instagram messages.
     conversations = set()
@@ -3215,9 +3215,9 @@ def import_chat_files(lead_id: str, body: ImportChatFilesRequest, user: User = D
         if not message_id or not isinstance(attachments, list):
             continue
         existing = db.query(LeadAttachment).filter_by(lead_id=lead_id, external_source='meta_s3').all()
-        expected = sum(1 for index, item in enumerate(attachments) if isinstance(item, dict)
+        expected = sum(1 for index, item in enumerate(attachments) if _attachment_url(item)  # Not a shared location: no file.
                        and not any(row.source_external_id == f'{message_id}:{index}' for row in existing))
-        imported += archive_meta_attachments(db, lead_id, channel, message_id, attachments)
+        imported += archive_meta_attachments(db, lead_id, channel, message_id, attachments, max_bytes=MAX_IMPORT_BYTES)
         db.flush()
         for row in db.query(LeadAttachment).filter(LeadAttachment.lead_id == lead_id, LeadAttachment.external_source == 'meta_s3', LeadAttachment.source_external_id.in_([f'{message_id}:{index}' for index in range(len(attachments))])).all():
             row.liveswitch_panel_visible = True
@@ -3232,6 +3232,55 @@ def import_chat_files(lead_id: str, body: ImportChatFilesRequest, user: User = D
     next_conversation = body.conversation if cursor else body.conversation + 1
     return {'done': next_conversation >= len(conversations), 'conversation': next_conversation,
             'cursor': cursor, 'imported': imported, 'failed': failed}
+
+
+@router.post('/api/leads/{lead_id}/customer-page/chat-report', status_code=202)
+def chat_report(lead_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """For the chat, when the customer has sent all their files: Import from chat, then the inventory report, both in the
+    background worker (public_move_sync_handler), so the caller waits for nothing: it gets an id to ask chat_report_status
+    with. Not for a booked or signed lead: a new report changes its price."""
+    from models import ChatReport
+    from price_validity import is_booked
+    from routes.leads import _has_signed_estimate
+    lead = _get_visible_lead_or_404(lead_id, user, db)
+    if is_booked(lead.status) or _has_signed_estimate(lead.id, db):
+        raise HTTPException(409, 'This lead is booked or has a signed estimate, so no new report is made.')
+    queue_url = os.getenv('PUBLIC_MOVE_SYNC_QUEUE_URL', '').strip()
+    if not queue_url:
+        raise HTTPException(503, 'Report worker is not configured.')
+    generate_customer_page(lead.id, user, db)
+    run = ChatReport(lead_id=lead.id)
+    db.add(run)
+    db.commit()
+    boto3.client('sqs').send_message(QueueUrl=queue_url, MessageBody=json.dumps(
+        {'chat_report': lead.id, 'actor_id': user.id, 'run_id': run.id}))
+    return {'id': run.id, 'status': 'running'}
+
+
+@router.get('/api/leads/{lead_id}/customer-page/chat-report/{run_id}')
+def chat_report_status(lead_id: str, run_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Whether the chat's report is done: running, completed (its items are in the CRM), or failed, with why.
+    missing_files: how many of the chat's files could not be imported; the report is made of the others."""
+    from models import ChatReport
+    lead = _get_visible_lead_or_404(lead_id, user, db)
+    run = db.query(ChatReport).filter_by(id=run_id, lead_id=lead.id).first()
+    if not run:
+        raise HTTPException(404, 'Report not found')
+    saved = db.get(LeadLiveSwitch, lead.id) if run.step == 'report' else None
+    report = json.loads(saved.details or '{}') if saved else {}
+    report_id = report.get('last_spark_id')
+    error = ''
+    if report_id and report.get('spark_extracted_id') == report_id:
+        return {'id': run.id, 'status': 'completed', 'error': '', 'missing_files': run.missing_files}
+    if run.step == 'no_files':
+        error = "The chat's files could not be imported." if run.missing_files else 'The chat has no files.'
+    elif run.step == 'report' and not report_id:
+        error = "The lead's files changed after this call, so its report was stopped."
+    elif run.step == 'failed' or report.get('last_spark_status') in ('failed', 'cancelled'):
+        error = 'The report could not be made.'
+    elif report.get('report_check_timed_out') or run.created_at < datetime.utcnow() - timedelta(hours=1):
+        error = 'The report took too long.'
+    return {'id': run.id, 'status': 'failed' if error else 'running', 'error': error, 'missing_files': run.missing_files}
 
 
 @router.get('/api/leads/{lead_id}/customer-page/media')

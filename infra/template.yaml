@@ -1727,10 +1727,15 @@ Resources:
                 Action:
                   - secretsmanager:GetSecretValue
                 Resource: !GetAtt Database.MasterUserSecret.SecretArn
+              # The chat's files are imported here too (run_chat_report): read from the conversations, saved to the bucket.
               - Effect: Allow
                 Action:
                   - s3:GetObject
+                  - s3:PutObject
                 Resource: !Sub "${AttachmentBucket.Arn}/*"
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/conversations"
               - Effect: Allow
                 Action:
                   - sqs:ReceiveMessage

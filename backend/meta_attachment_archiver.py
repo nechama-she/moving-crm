@@ -14,7 +14,9 @@ from models import Lead, LeadAttachment, User
 
 
 logger = logging.getLogger("moving-crm.meta-attachments")
+# As a message comes in, larger files wait for Import from chat, so they never hold up the messages after it.
 MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+MAX_IMPORT_BYTES = 100 * 1024 * 1024
 
 
 def _safe_name(value: str) -> str:
@@ -54,6 +56,7 @@ def archive_meta_attachments(
     message_id: str,
     attachments: object,
     occurred_at: datetime | None = None,
+    max_bytes: int = MAX_ATTACHMENT_BYTES,
 ) -> int:
     """Copy exact message attachments to S3 once and register them on the lead."""
     if not lead_id or channel not in {"messenger", "instagram"} or not isinstance(attachments, list):
@@ -93,19 +96,16 @@ def archive_meta_attachments(
             request = Request(url, headers={"User-Agent": "moving-crm-attachment-archiver/1.0"})
             with urlopen(request, timeout=15) as response:
                 size_header = int(response.headers.get("content-length") or 0)
-                if size_header > MAX_ATTACHMENT_BYTES:
-                    raise ValueError(f"Meta attachment exceeds {MAX_ATTACHMENT_BYTES} bytes")
-                chunks: list[bytes] = []
-                size = 0
+                if size_header > max_bytes:
+                    raise ValueError(f"Meta attachment exceeds {max_bytes} bytes")
+                content = bytearray()
                 while True:
                     chunk = response.read(64 * 1024)
                     if not chunk:
                         break
-                    size += len(chunk)
-                    if size > MAX_ATTACHMENT_BYTES:
-                        raise ValueError(f"Meta attachment exceeds {MAX_ATTACHMENT_BYTES} bytes")
-                    chunks.append(chunk)
-                content = b"".join(chunks)
+                    content += chunk
+                    if len(content) > max_bytes:
+                        raise ValueError(f"Meta attachment exceeds {max_bytes} bytes")
                 content_type = (response.headers.get("content-type") or "application/octet-stream").split(";", 1)[0]
 
             kind = _attachment_type(attachment)
