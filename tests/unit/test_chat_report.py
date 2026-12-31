@@ -43,14 +43,14 @@ def test_the_call_only_queues_the_work(db, monkeypatch):
     monkeypatch.setattr(public_moves.boto3, 'client', lambda name: sqs)
     monkeypatch.setattr(public_moves, 'generate_customer_page', page)
     user = db.get(User, 'chat')
-    run_id = public_moves.chat_report('l1', user, db)['id']
+    run_id = public_moves.chat_report('l1', None, user, db)['id']
     page.assert_called_once_with('l1', user, db)
-    assert json.loads(sqs.send_message.call_args.kwargs['MessageBody']) == {'chat_report': 'l1', 'actor_id': 'chat', 'run_id': run_id}
+    assert json.loads(sqs.send_message.call_args.kwargs['MessageBody']) == {'chat_report': 'l1', 'actor_id': 'chat', 'run_id': run_id, 'files': None}
     # A booked lead keeps its price.
     db.get(Lead, 'l1').status = 'Booked'
     db.commit()
     with pytest.raises(HTTPException) as error:
-        public_moves.chat_report('l1', user, db)
+        public_moves.chat_report('l1', None, user, db)
     assert error.value.status_code == 409 and sqs.send_message.call_count == 1
 
 
@@ -100,7 +100,7 @@ def test_the_worker_imports_every_page_then_runs_the_report(db, monkeypatch):
     assert run_with('completed', ['f1']) == (0, 's1')
     assert run_with('running', ['f0']) == (1, None)
     assert run_with('failed', ['f1']) == (1, None)
-    report.assert_called_once_with('l1', db=db)
+    report.assert_called_once_with('l1', None, db)
     # The files changed since the call; the retries ran out; nothing came for an hour; another lead's report.
     assert status()[0] == 'failed'
     run = db.get(ChatReport, 'run')
@@ -217,9 +217,10 @@ def test_from_the_chats_call_to_the_liveswitch_report(monkeypatch):
                 assert worker.handler(event, None) == {'batchItemFailures': []}, body
         return delayed
 
-    def call():
+    def call(*links):
         with maker() as request_db:
-            run = public_moves.chat_report('l1', request_db.get(User, 'chat'), request_db)
+            body = public_moves.ChatReportRequest(files=list(links)) if links else None
+            run = public_moves.chat_report('l1', body, request_db.get(User, 'chat'), request_db)
             assert run['status'] == 'running'
             return run['id']
 
@@ -277,6 +278,21 @@ def test_from_the_chats_call_to_the_liveswitch_report(monkeypatch):
     assert calls[-1][0] == 'conversations/conversation-2/sparks'
     assert (state['last_spark_id'], len(state['report_files'])) == ('spark-2', 3)
     assert [row['last_spark_id'] for row in state['spark_history']] == ['spark-1']
+    # A list of links: the report is only of those, also when the chat's other files are in the CRM already. In a message
+    # with two files, only the listed one is imported. A link that is not in the lead's chat is not downloaded.
+    files['https://fb/new.jpg'] = files['https://fb/unwanted.jpg'] = (b'\xff\xd8\xff\xe0' + b'n' * 100, 'image/jpeg')
+    files['https://fb/elsewhere.jpg'] = files['https://fb/new.jpg']
+    messages.append(message('m6', 'https://fb/unwanted.jpg', 'https://fb/new.jpg'))
+    listed = call('https://fb/late.jpg', 'https://fb/new.jpg', 'https://fb/elsewhere.jpg')
+    five_minutes_later(work())
+    sources = {row.id: row.source_external_id for row in session.query(LeadAttachment)}
+    assert {sources[file['id']] for file in details()['report_files']} == {'m5:0', 'm6:1'}
+    assert sorted(sources.values()) == ['m1:0', 'm3:0', 'm5:0', 'm6:1']
+    assert answer(listed)['missing_files'] == 1
+    # The same list again: not made again.
+    before = len(calls)
+    call('https://fb/late.jpg', 'https://fb/new.jpg', 'https://fb/elsewhere.jpg')
+    assert work() == [] and len(calls) == before
     # Not one file of the chat could be imported: said so, not "no files".
     session.query(PublicMoveUpload).delete()
     session.query(LeadAttachment).delete()

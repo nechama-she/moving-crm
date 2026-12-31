@@ -16,7 +16,7 @@ import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from types import SimpleNamespace
 from uuid import uuid4
 from urllib.parse import quote, urlsplit
@@ -3182,6 +3182,7 @@ def staff_file_download(lead_id: str, attachment_id: str, user: User = Depends(g
 class ImportChatFilesRequest(BaseModel):
     conversation: int = Field(default=0, ge=0)
     cursor: dict | None = None
+    links: list[str] | None = None  # Only the chat's files with these links (chat_report); without it, all of them.
 
 
 @router.post('/api/leads/{lead_id}/customer-page/import-chat-files')
@@ -3207,6 +3208,7 @@ def import_chat_files(lead_id: str, body: ImportChatFilesRequest, user: User = D
         params['ExclusiveStartKey'] = body.cursor
     response = conversations_table.query(**params)
     imported = failed = 0
+    files = {}  # Each imported file's link and id.
     for message in response.get('Items', []):
         if str(message.get('page_id', '')) != page or message.get('platform', 'messenger') != channel:
             continue
@@ -3214,13 +3216,17 @@ def import_chat_files(lead_id: str, body: ImportChatFilesRequest, user: User = D
         attachments = message.get('attachments') or []
         if not message_id or not isinstance(attachments, list):
             continue
+        if body.links is not None:  # A file not asked for keeps its place: a file's id has its place in the message.
+            attachments = [item if _attachment_url(item) in body.links else {} for item in attachments]
         existing = db.query(LeadAttachment).filter_by(lead_id=lead_id, external_source='meta_s3').all()
         expected = sum(1 for index, item in enumerate(attachments) if _attachment_url(item)  # Not a shared location: no file.
                        and not any(row.source_external_id == f'{message_id}:{index}' for row in existing))
         imported += archive_meta_attachments(db, lead_id, channel, message_id, attachments, max_bytes=MAX_IMPORT_BYTES)
         db.flush()
-        for row in db.query(LeadAttachment).filter(LeadAttachment.lead_id == lead_id, LeadAttachment.external_source == 'meta_s3', LeadAttachment.source_external_id.in_([f'{message_id}:{index}' for index in range(len(attachments))])).all():
+        links = {f'{message_id}:{index}': _attachment_url(item) for index, item in enumerate(attachments) if _attachment_url(item)}
+        for row in db.query(LeadAttachment).filter(LeadAttachment.lead_id == lead_id, LeadAttachment.external_source == 'meta_s3', LeadAttachment.source_external_id.in_(list(links))).all():
             row.liveswitch_panel_visible = True
+            files[links[row.source_external_id]] = row.id
         if imported:
             saved = db.query(LeadLiveSwitch).filter_by(lead_id=lead_id).with_for_update().first()
             if saved:
@@ -3231,14 +3237,21 @@ def import_chat_files(lead_id: str, body: ImportChatFilesRequest, user: User = D
     cursor = response.get('LastEvaluatedKey')
     next_conversation = body.conversation if cursor else body.conversation + 1
     return {'done': next_conversation >= len(conversations), 'conversation': next_conversation,
-            'cursor': cursor, 'imported': imported, 'failed': failed}
+            'cursor': cursor, 'imported': imported, 'failed': failed, 'files': files}
+
+
+class ChatReportRequest(BaseModel):
+    """files: the links of the chat's files to make the report of, as they came with the customer's messages. All of the
+    report's files each time, not only the new ones. The limits keep the queued message under SQS's 256 KB."""
+    files: list[Annotated[str, Field(min_length=1, max_length=1200)]] | None = Field(default=None, min_length=1, max_length=200)
 
 
 @router.post('/api/leads/{lead_id}/customer-page/chat-report', status_code=202)
-def chat_report(lead_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def chat_report(lead_id: str, body: ChatReportRequest | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """For the chat, when the customer has sent all their files: Import from chat, then the inventory report, both in the
     background worker (public_move_sync_handler), so the caller waits for nothing: it gets an id to ask chat_report_status
-    with. Not for a booked or signed lead: a new report changes its price."""
+    with. With files, only those of the chat's files are imported and in the report; without, all of them.
+    Not for a booked or signed lead: a new report changes its price."""
     from models import ChatReport
     from price_validity import is_booked
     from routes.leads import _has_signed_estimate
@@ -3253,7 +3266,7 @@ def chat_report(lead_id: str, user: User = Depends(get_current_user), db: Sessio
     db.add(run)
     db.commit()
     boto3.client('sqs').send_message(QueueUrl=queue_url, MessageBody=json.dumps(
-        {'chat_report': lead.id, 'actor_id': user.id, 'run_id': run.id}))
+        {'chat_report': lead.id, 'actor_id': user.id, 'run_id': run.id, 'files': body.files if body else None}))
     return {'id': run.id, 'status': 'running'}
 
 

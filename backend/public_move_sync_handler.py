@@ -198,18 +198,25 @@ def dispatch_files(message, db, dead_letter=False):
 
 
 def run_chat_report(message, db):
-    """What staff do with two buttons: Import from chat (a page at a time, until done), then the inventory report."""
+    """What staff do with two buttons: Import from chat (a page at a time, until done), then the inventory report.
+    With the chat's list of links, only those files are imported, and the chat's other files are left out of the report."""
     from inventory_edits import lead_job_id, report_inventory
     from report_files import active_report_files
     from routes.liveswitch import trigger_lead_spark
     from routes.public_moves import ImportChatFilesRequest, import_chat_files
     lead_id, actor = message['chat_report'], db.get(User, message['actor_id'])
-    page, missing = {'done': False}, 0
-    while not page['done']:
-        page = import_chat_files(lead_id, ImportChatFilesRequest(conversation=page.get('conversation', 0), cursor=page.get('cursor')), actor, db)
+    links = message.get('files')
+    page, missing, listed = {'done': False}, 0, {}
+    while not page['done'] and (links is None or set(links) - listed.keys()):
+        page = import_chat_files(lead_id, ImportChatFilesRequest(conversation=page.get('conversation', 0), cursor=page.get('cursor'), links=links), actor, db)
         missing += page['failed']
+        listed.update(page.get('files', {}))
         db.commit()  # Each page locks the lead: not for the whole chat.
-    files = {row.id for row in active_report_files(db.query(PublicMoveAccess).filter_by(lead_id=lead_id).one(), db)}
+    rows = active_report_files(db.query(PublicMoveAccess).filter_by(lead_id=lead_id).one(), db)
+    if links is not None:
+        missing = len(set(links) - listed.keys())  # Also a link that is not in the lead's chat.
+        rows = [row for row in rows if row.external_source != 'meta_s3' or row.id in listed.values()]
+    files = {row.id for row in rows}
     run = db.get(ChatReport, message['run_id'])
     run.missing_files = missing
     if not files:
@@ -227,7 +234,7 @@ def run_chat_report(message, db):
     if archive_report_for_new_media(details, report_inventory(lead_job_id(lead_id, db), details, db)):
         saved.details = json.dumps(details)
     db.commit()
-    trigger_lead_spark(lead_id, db=db)
+    trigger_lead_spark(lead_id, None if links is None else {'file_ids': sorted(files)}, db)
     run.step = 'report'
     db.commit()
 
