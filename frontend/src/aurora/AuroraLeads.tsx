@@ -10,7 +10,9 @@ import { useCountUp } from "./motion";
 import { greeting } from "./greeting";
 import { Attention, PipelineFunnel } from "./LeadsOverview";
 import NewLeadSheet from "./NewLeadSheet";
-import { useMenuCounts } from "../menuCounts";
+import DeleteLeadsDialog from "./DeleteLeadsDialog";
+import { refreshMenuCounts, useMenuCounts } from "../menuCounts";
+import { forgetRecentLead } from "../recentLeads";
 
 type Totals = { new_today: number; new_month: number; quotes: number; quote_value: number; booked_value: number };
 // `previous` (same period one month earlier; new_today = same weekday last week) and `trend` (daily
@@ -130,6 +132,12 @@ export default function AuroraLeads() {
   const [selected, setSelected] = useState<Lead | null>(null);
   // Admins add a lead by hand; saved, it opens.
   const [addingLead, setAddingLead] = useState(false);
+  // Admins tick leads to delete them together. A new search, filter or sort starts with none ticked, so a lead that is
+  // not on the screen is never deleted.
+  const isAdmin = user?.role === "admin";
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const [deleting, setDeleting] = useState(false);
+  const [deletions, setDeletions] = useState(0);
   const navigate = useNavigate();
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = useRef<AbortController | null>(null);
@@ -159,20 +167,24 @@ export default function AuroraLeads() {
   // The New tab shows the side menu's count of New leads (unassigned or the admin's own).
   const { new_leads: newLeads } = useMenuCounts();
 
+  const listParams = useCallback((limit: number, offset: number) => {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset), overview_month: month, sort_by: sortBy, sort_dir: sortDir });
+    if (search) params.set("search", search);
+    if (status) params.set("status", status);
+    if (company) params.set("company_id", company);
+    if (rep) params.set("assigned_to", rep);
+    return params;
+  }, [month, sortBy, sortDir, search, status, company, rep]);
+
   const load = useCallback(async (offset: number) => {
     const first = offset === 0;
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
     const v = first ? ++version.current : version.current;
-    if (first) { setError(""); setLoading(true); setSummaryLoading(true); } else setLoadingMore(true);
+    if (first) { setError(""); setLoading(true); setSummaryLoading(true); setChecked(new Set()); } else setLoadingMore(true);
     try {
-      const params = new URLSearchParams({ limit: "50", offset: String(offset), overview_month: month, sort_by: sortBy, sort_dir: sortDir });
-      if (search) params.set("search", search);
-      if (status) params.set("status", status);
-      if (company) params.set("company_id", company);
-      if (rep) params.set("assigned_to", rep);
-      const res = await fetch(`${API_BASE}/api/leads?${params}`, { headers: authHeaders(token), signal: controller.signal });
+      const res = await fetch(`${API_BASE}/api/leads?${listParams(50, offset)}`, { headers: authHeaders(token), signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (v !== version.current) return;
@@ -191,7 +203,7 @@ export default function AuroraLeads() {
     } finally {
       if (v === version.current && active.current === controller) { setLoading(false); setLoadingMore(false); setSummaryLoading(false); }
     }
-  }, [token, month, sortBy, sortDir, search, status, company, rep]);
+  }, [token, listParams]);
 
   useEffect(() => { load(0); return () => active.current?.abort(); }, [load]);
 
@@ -202,6 +214,32 @@ export default function AuroraLeads() {
     observer.current = new IntersectionObserver(entries => { if (entries[0].isIntersecting && !loadingMore) load(leads.length); });
     observer.current.observe(node);
   }, [hasMore, loadingMore, load, leads.length]);
+
+  function toggle(leadId: string) {
+    setChecked(current => {
+      const next = new Set(current);
+      if (!next.delete(leadId)) next.add(leadId);
+      return next;
+    });
+  }
+
+  // The deleted leads leave the list where it is; only the counts are read again.
+  function removeDeleted(leadIds: string[]) {
+    const gone = new Set(leadIds);
+    setLeads(current => current.filter(lead => !gone.has(lead.id)));
+    setChecked(current => new Set([...current].filter(id => !gone.has(id))));
+    setSelected(current => (current && gone.has(current.id) ? null : current));
+    setTotal(current => Math.max(0, current - gone.size));
+    setDeletions(current => current + 1);
+    leadIds.forEach(id => forgetRecentLead(user?.id, id));
+    refreshMenuCounts(authHeaders(token));
+    if (hasMore && leads.every(lead => gone.has(lead.id))) { void load(0); return; } // All shown ones are gone: the next ones.
+    const v = version.current;
+    fetch(`${API_BASE}/api/leads?${listParams(1, 0)}`, { headers: authHeaders(token) })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => { if (data && v === version.current) { setTotal(data.total); setSummary(data.summary || null); } })
+      .catch(() => undefined);
+  }
 
   function onSearch(value: string) {
     setSearchInput(value);
@@ -240,6 +278,8 @@ export default function AuroraLeads() {
     { label: "Quote value", value: summary ? usd(summary.quote_value) : "—", current: summary?.quote_value, previous: prev?.quote_value, note: `Open quote totals · ${period}`, series: summary?.trend?.quote_value, color: "#0E9F8A", format: usd },
     { label: "Booked value", value: summary ? usd(summary.booked_value) : "—", current: summary?.booked_value, previous: prev?.booked_value, note: `Booked sales · ${period}`, series: summary?.trend?.booked_value, color: "#E2552B", format: usd },
   ];
+  const checkedLeads = leads.filter(lead => checked.has(lead.id));
+  const allChecked = leads.length > 0 && checkedLeads.length === leads.length;
   const companyLabel = companies.find(c => c.id === company)?.name || "All accessible companies";
   const sortMark = (col: string) => (sortBy === col ? (sortDir === "asc" ? "ascending" : "descending") : undefined);
 
@@ -281,7 +321,7 @@ export default function AuroraLeads() {
         })}
       </section>
 
-      <PipelineFunnel month={month} monthLabel={monthLabel} company={company} rep={rep} />
+      <PipelineFunnel key={deletions} month={month} monthLabel={monthLabel} company={company} rep={rep} />
 
       {error && <div className="aur-alert" role="alert"><span>Failed to load leads: {error}</span><button type="button" className="aur-btn" onClick={() => load(0)}>Retry</button></div>}
 
@@ -323,12 +363,23 @@ export default function AuroraLeads() {
             {user?.role === "admin" && <button type="button" className="aur-btn is-primary" onClick={() => setAddingLead(true)}>+ New lead</button>}
           </div>
 
+          {checkedLeads.length > 0 && (
+            <div className="aur-selection" role="status">
+              <strong>{`${checkedLeads.length} selected`}</strong>
+              <button type="button" className="aur-btn is-ghost" onClick={() => setChecked(new Set())}>Clear selection</button>
+              <button type="button" className="aur-btn is-danger" disabled={loading} onClick={() => setDeleting(true)}>Delete</button>
+            </div>
+          )}
+
           {loading && !leads.length ? <div className="aur-empty">Loading leads…</div> : !leads.length ? <div className="aur-empty">No leads match these filters.</div> : (
             <div className="aur-table-wrap" ref={tableWrap}>
               <table className="aur-table">
                 <thead>
                   <tr>
-                    <th scope="col" aria-sort={sortMark("full_name")}><button type="button" onClick={() => sort("full_name")}>Customer</button></th>
+                    <th scope="col" aria-sort={sortMark("full_name")}>
+                      {isAdmin && <input type="checkbox" className="aur-check" aria-label="Select all shown leads" checked={allChecked} ref={box => { if (box) box.indeterminate = checkedLeads.length > 0 && !allChecked; }} onChange={() => setChecked(allChecked ? new Set() : new Set(leads.map(lead => lead.id)))} />}
+                      <button type="button" onClick={() => sort("full_name")}>Customer</button>
+                    </th>
                     <th scope="col" aria-sort={sortMark("status")}><button type="button" onClick={() => sort("status")}>Stage</button></th>
                     <th scope="col" aria-sort={sortMark("pickup_zip")}><button type="button" onClick={() => sort("pickup_zip")}>Route</button></th>
                     <th scope="col">Move</th>
@@ -351,6 +402,7 @@ export default function AuroraLeads() {
                       <tr key={lead.id} className={selected?.id === lead.id ? "is-selected" : undefined} onClick={() => setSelected(lead)}>
                         <td>
                           <div className="aur-person">
+                            {isAdmin && <input type="checkbox" className="aur-check" aria-label={`Select ${name}`} checked={checked.has(lead.id)} onClick={e => e.stopPropagation()} onChange={() => toggle(lead.id)} />}
                             <span className="aur-avatar is-square" style={{ background: bg, color: fg }}>{initials(name)}</span>
                             <span className="aur-person-text">
                               <button type="button" className="aur-link-strong" onClick={e => { e.stopPropagation(); setSelected(lead); }}>{name}</button>
@@ -382,6 +434,7 @@ export default function AuroraLeads() {
         {selected && <button type="button" className="aur-panel-scrim" aria-label="Close lead panel" onClick={() => setSelected(null)} />}
         {selected && <LeadPanel lead={selected} onClose={() => setSelected(null)} />}
       </div>
+      {deleting && <DeleteLeadsDialog token={token} leads={checkedLeads} onClose={() => setDeleting(false)} onDeleted={removeDeleted} />}
       {addingLead && <NewLeadSheet token={token} companies={companies} reps={reps} onClose={() => setAddingLead(false)} onCreated={leadId => navigate(`/leads/${encodeURIComponent(leadId)}`)} />}
     </div>
   );
