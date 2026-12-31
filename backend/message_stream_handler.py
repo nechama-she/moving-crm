@@ -3,6 +3,7 @@
 import json
 import logging
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import boto3
 from boto3.dynamodb.types import TypeDeserializer
@@ -11,8 +12,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import joinedload
 
 from database import SessionLocal
-from models import (AppSetting, Company, CustomerPageState, Lead, LeadContact, MessageState, MissedCallState, User,
-                    UserCompany)
+from models import (AppSetting, Company, CustomerPageState, Lead, LeadContact, MessageState, MissedCallState, Task,
+                    User, UserCompany)
 import customer_page_states
 from communication_associations import find_association
 from meta_attachment_archiver import archive_meta_attachments
@@ -23,6 +24,10 @@ logger = logging.getLogger("moving-crm.message-stream")
 logger.setLevel(logging.INFO)
 _deserialize = TypeDeserializer().deserialize
 IGNORED_CALL_NUMBERS_SETTING = "sales_work_queue.ignored_call_numbers"
+# A rep's customer called the company's main line: the task's title, and the lead's priority (Settings > Priorities,
+# "Call Request"), whose list in Follow-ups shows the task.
+MAIN_LINE_TASK_TITLE = "Client called the company main line"
+CALL_REQUEST_PRIORITY = 10
 # BoxBot's chats, stored in conversations by the meta-webhook Lambda: the gorillahaulers.com website bot and the
 # customer move page assistant.
 BOT_PLATFORMS = {"website_gorillah_bot", "customer_page_bot"}
@@ -247,6 +252,37 @@ def _call_display_row(db, inserted: dict) -> dict:
     }
 
 
+def _add_main_line_task(db, lead_id: str | None, company_identifier: str, item: dict) -> None:
+    """The customer called the company's main line, not their rep's: a call task for the rep, on Call Request. Calls
+    while it is open are added to its notes, so the lead has one task, due since the first call."""
+    lead = db.query(Lead).filter(Lead.id == lead_id).with_for_update().first() if lead_id else None
+    if (not lead or not lead.assignee or not lead.company or _digits(lead.company.phone) != company_identifier
+            or _digits(lead.assignee.phone) == company_identifier):
+        return
+    called_at = _occurred_at(item["timestamp"])
+    try:
+        zone = ZoneInfo(lead.company.timezone or "America/New_York")
+    except (ValueError, ZoneInfoNotFoundError):
+        zone = ZoneInfo("America/New_York")
+    local = called_at.astimezone(zone)
+    call = (f"Called {lead.company.name} on {local:%b} {local.day}, {local.hour % 12 or 12}:{local:%M %p %Z}. "
+            f"{'Answered' if item.get('answered') else 'Not answered'}.")
+    tasks = db.query(Task).filter(Task.lead_id == lead.id, Task.title == MAIN_LINE_TASK_TITLE).all()
+    if any(call in task.notes for task in tasks):
+        return  # The stream can send a call again.
+    open_task = next((task for task in tasks if task.status != "done"), None)
+    if open_task:
+        open_task.notes = f"{open_task.notes}\n{call}".strip()
+    else:
+        db.add(Task(lead_id=lead.id, title=MAIN_LINE_TASK_TITLE, task_type="call", notes=call,
+                    due_at=called_at, due_date=local.date().isoformat()))
+    if lead.priority != CALL_REQUEST_PRIORITY:
+        from followup_tasks import sync
+        lead.priority = CALL_REQUEST_PRIORITY
+        sync(db, lead)
+    db.info["followup_tasks_changed"] = True
+
+
 def _process_call_record(db, record: dict, item: dict, event_id: str) -> tuple[bool, dict | None]:
     call_id = str(item.get("message_id") or "").strip()
     timestamp = item.get("timestamp")
@@ -260,16 +296,17 @@ def _process_call_record(db, record: dict, item: dict, event_id: str) -> tuple[b
         logger.info("Ignoring call with configured number client=%s destination=%s", client_identifier, company_identifier)
         return True, None
 
-    is_missed_inbound = (
-        str(item.get("direction") or "").strip().lower() == "inbound"
-        and item.get("answered") is False
-    )
+    is_inbound = str(item.get("direction") or "").strip().lower() == "inbound"
+    is_missed_inbound = is_inbound and item.get("answered") is False
+    lead_id = _call_lead_id(db, item, client_identifier, company_identifier)
+    if is_inbound:
+        _add_main_line_task(db, lead_id, company_identifier, item)
     state_filter = (
         MissedCallState.client_identifier == client_identifier,
         MissedCallState.company_identifier == company_identifier,
     )
     if not is_missed_inbound:
-        _clear_customer_page(db, _call_lead_id(db, item, client_identifier, company_identifier))
+        _clear_customer_page(db, lead_id)
         clear_statement = delete(MissedCallState).where(*state_filter).returning(MissedCallState.call_id)
         _log_sql(db, "clear_missed_calls", clear_statement)
         removed_ids = [row[0] for row in db.execute(clear_statement).all()]
@@ -287,7 +324,6 @@ def _process_call_record(db, record: dict, item: dict, event_id: str) -> tuple[b
             "count_delta": -1,
         }
 
-    lead_id = _call_lead_id(db, item, client_identifier, company_identifier)
     occurred_at = _occurred_at(timestamp)
     state_already_exists = db.query(MissedCallState.call_id).filter(*state_filter).first() is not None
     statement = insert(MissedCallState).values(
