@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from starlette.routing import Match
 
-from auth import decode_access_token, get_current_user, is_token_valid, require_admin
+from auth import decode_access_token, get_current_user, is_token_valid, request_user, require_admin
 from config import get_config
 from database import SessionLocal
 import estimate_approval  # noqa: F401  Saved changes to an estimate clear a rep's approval.
@@ -130,31 +130,26 @@ async def enforce_authentication(request: Request) -> None:
     auth_header = request.headers.get("Authorization") or ""
     scheme, _, token = auth_header.partition(" ")
     if scheme.lower() == "bearer" and token.strip() and is_token_valid(token.strip()):
-        payload = decode_access_token(token.strip())
-        db = SessionLocal()
-        try:
-            actor = db.query(User).filter(User.id == str(payload.get("sub") or "")).first()
-            if actor and actor.role == "system_user":
-                if not _check_system_user_permission(actor, request):
-                    raise HTTPException(status_code=403, detail="Access denied for this system user")
-                return
+        actor = request_user(request)
+        if actor and actor.role == "system_user":
+            if not _check_system_user_permission(actor, request):
+                raise HTTPException(status_code=403, detail="Access denied for this system user")
+            return
 
-            if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path != "/api/auth/change-password":
-                foreman_job_patch = (
-                    request.method == "PATCH"
-                    and re.fullmatch(r"/api/leads/[^/]+/jobs/[^/]+", request.url.path) is not None
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path != "/api/auth/change-password":
+            foreman_job_patch = (
+                request.method == "PATCH"
+                and re.fullmatch(r"/api/leads/[^/]+/jobs/[^/]+", request.url.path) is not None
+            )
+            foreman_file_upload = (
+                request.method == "POST"
+                and (
+                    re.fullmatch(r"/api/leads/[^/]+/attachments", request.url.path) is not None
+                    or re.fullmatch(r"/api/leads/[^/]+/jobs/[^/]+/attachments", request.url.path) is not None
                 )
-                foreman_file_upload = (
-                    request.method == "POST"
-                    and (
-                        re.fullmatch(r"/api/leads/[^/]+/attachments", request.url.path) is not None
-                        or re.fullmatch(r"/api/leads/[^/]+/jobs/[^/]+/attachments", request.url.path) is not None
-                    )
-                )
-                if actor and actor.role == "foreman" and not (foreman_job_patch or foreman_file_upload):
-                    raise HTTPException(status_code=403, detail="Foreman users are read-only")
-        finally:
-            db.close()
+            )
+            if actor and actor.role == "foreman" and not (foreman_job_patch or foreman_file_upload):
+                raise HTTPException(status_code=403, detail="Foreman users are read-only")
         return
 
     raise HTTPException(status_code=401, detail="Not authenticated")
@@ -191,7 +186,7 @@ def _audit_request_context(request: Request) -> tuple[str, str, str]:
             except Exception:
                 actor_user_id = ""
         if actor_user_id:
-            actor = db.query(User).filter(User.id == actor_user_id).first()
+            actor = request_user(request)
             actor_name = actor.name if actor else ""
     finally:
         db.close()
@@ -219,16 +214,9 @@ def _extract_request_user(request: Request) -> tuple[str | None, str, str | None
     scheme, _, token = auth_header.partition(" ")
     if scheme.lower() == "bearer" and token.strip():
         try:
-            payload = decode_access_token(token.strip())
-            sub = str(payload.get("sub") or "")
-            if sub:
-                db = SessionLocal()
-                try:
-                    user = db.query(User).filter(User.id == sub).first()
-                    if user:
-                        return user.id, user.name, user.email, user.role
-                finally:
-                    db.close()
+            user = request_user(request)
+            if user:
+                return user.id, user.name, user.email, user.role
         except Exception:
             pass
     # Service secret?

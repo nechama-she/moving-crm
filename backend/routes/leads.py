@@ -21,7 +21,7 @@ from dateutil import parser as date_parser
 from fastapi import APIRouter, HTTPException, Query, Depends, Header, UploadFile, File, Request
 from fastapi.responses import Response, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import and_, func, cast, text, or_, true
+from sqlalchemy import and_, func, cast, insert, text, or_, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -48,7 +48,7 @@ from libs.smartmoving.client import (
     finish_request_capture,
     update_opportunity_salesperson,
 )
-from models import Lead, LeadContact, LeadPayment, contact_key, lead_estimated_total, LeadUpdateLog, User, UserCompany, Company, OutreachEvent, AdminUnavailability, AdminUnavailabilityRep, RepAvailabilityWindow, AutoAssignEvent, LeadAttachment, DispatchCalendarDay, LeadJob, LeadJobCharge, Followup, SentMessage, Task, AppSetting, LeadDuplicationRule, LeadDuplicationRuleExcludedPriority, LeadPriority, MessageState, MissedCallState, CommunicationAssociation, PublicMoveAccess, job_number
+from models import Lead, LeadContact, LeadPayment, contact_key, lead_estimated_total, LeadUpdateLog, User, UserCompany, Company, OutreachEvent, AdminUnavailability, AdminUnavailabilityRep, RepAvailabilityWindow, AutoAssignEvent, LeadAttachment, DispatchCalendarDay, LeadJob, LeadJobCharge, AppSetting, LeadDuplicationRule, LeadDuplicationRuleExcludedPriority, LeadPriority, PublicMoveAccess, job_number
 from realtime import publish_lead_assigned, publish_realtime_event
 from referral_assignment_rules import configured_rep_ids_for_referral
 from routes.templates import complete_message, get_company_template
@@ -1707,8 +1707,9 @@ def delete_lead_by_smartmoving(
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
-    _hard_delete_lead(lead, db)
-    return {"ok": True, "deleted_lead_id": lead.id}
+    lead_id = lead.id
+    _hard_delete_lead(lead_id, user, db)
+    return {"ok": True, "deleted_lead_id": lead_id}
 
 
 @router.get("/leads/{lead_id}")
@@ -2137,10 +2138,23 @@ def delete_lead(
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Only admin can delete leads")
 
-    lead = _get_visible_lead_or_404(lead_id, user, db)
+    if not _hard_delete_lead(lead_id, user, db):
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return {"ok": True, "deleted_lead_id": lead_id}
 
-    _hard_delete_lead(lead, db)
-    return {"ok": True, "deleted_lead_id": lead.id}
+
+class DeleteLeadsRequest(BaseModel):
+    lead_ids: list[str] = Field(min_length=1, max_length=1000)
+
+
+@router.post("/leads/delete")
+def delete_leads(body: DeleteLeadsRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Deletes these leads together. The signed ones stay, and are returned as such."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can delete leads")
+    found = _hard_delete_leads(body.lead_ids, user, db, skip_signed=True, log_endpoint="/api/leads/delete")
+    return {"ok": True, "deleted_lead_ids": [lead_id for lead_id, deleted in found.items() if deleted],
+            "signed_lead_ids": [lead_id for lead_id, deleted in found.items() if not deleted]}
 
 
 class ValidateSmartMovingLeadsRequest(BaseModel):
@@ -2190,7 +2204,7 @@ def validate_smartmoving_leads(
             errors.append({"lead_id": lead_id, "error": result.get("error", "SmartMoving check failed")})
             continue
         if result.get("exists") is False:
-            _hard_delete_lead(leads_by_id[lead_id], db)
+            _hard_delete_lead(lead_id, user, db)
             removed.append(lead_id)
             continue
         created_at_utc = _clean_optional_text(result.get("created_at_utc"))
@@ -2224,56 +2238,70 @@ def validate_smartmoving_leads(
     }
 
 
-def _hard_delete_lead(lead: Lead, db: Session) -> None:
-    smartmoving_id = (lead.smartmoving_id or "").strip()
-    resolved_lead_id = lead.id
-    s3_urls_to_delete: list[str] = []
+# Leads and everything under them, in one statement; the rest (payments, contacts, the customer page...) goes with the lead's
+# own row (ON DELETE CASCADE). Postgres checks the links between the tables at its end, so a signed lead stops all of it,
+# unless :skip_signed leaves the signed ones out.
+# Only leads of the user's companies (or of no company), as _get_user_company_ids; any other is not touched.
+# Returns the leads it found, whether each was deleted, and a row for each stored file to remove.
+DELETE_LEADS_SQL = text("""
+WITH allowed AS (SELECT id, trim(smartmoving_id) AS smartmoving_id FROM leads
+                 WHERE id = ANY(:lead_ids) AND (company_id IS NULL
+                     OR company_id IN (SELECT company_id FROM user_companies WHERE user_id = :user_id)
+                     OR (:is_admin AND NOT EXISTS (SELECT 1 FROM user_companies WHERE user_id = :user_id)))),
+target AS (SELECT id, smartmoving_id FROM allowed WHERE NOT :skip_signed OR NOT (
+               EXISTS (SELECT 1 FROM estimate_signatures WHERE lead_id = allowed.id)
+               OR EXISTS (SELECT 1 FROM bill_of_lading_signatures WHERE lead_id = allowed.id)
+               OR EXISTS (SELECT 1 FROM signed_pdf_archive WHERE lead_id = allowed.id))),
+files AS (DELETE FROM lead_attachments WHERE lead_id = ANY(ARRAY(SELECT id FROM target))
+          RETURNING lead_id, external_url, external_source),
+charges AS (DELETE FROM lead_job_charges USING lead_jobs
+            WHERE lead_jobs.id = lead_job_charges.job_id AND lead_jobs.lead_id = ANY(ARRAY(SELECT id FROM target))),
+jobs AS (DELETE FROM lead_jobs WHERE lead_id = ANY(ARRAY(SELECT id FROM target))),
+lead_tasks AS (DELETE FROM tasks WHERE lead_id = ANY(ARRAY(SELECT id FROM target))),
+assignments AS (DELETE FROM auto_assign_events WHERE lead_id = ANY(ARRAY(SELECT id FROM target))),
+outreach AS (DELETE FROM outreach_events WHERE lead_id = ANY(ARRAY(SELECT id FROM target))
+             OR smartmoving_id = ANY(ARRAY(SELECT smartmoving_id FROM target WHERE smartmoving_id <> ''))),
+chats AS (DELETE FROM communication_associations WHERE lead_id = ANY(ARRAY(SELECT id FROM target))),
+smartmoving_followups AS (DELETE FROM followups
+                          WHERE smartmoving_id = ANY(ARRAY(SELECT smartmoving_id FROM target WHERE smartmoving_id <> ''))),
+smartmoving_messages AS (DELETE FROM sent_messages
+                         WHERE smartmoving_id = ANY(ARRAY(SELECT smartmoving_id FROM target WHERE smartmoving_id <> ''))),
+unanswered AS (UPDATE message_states SET lead_id = NULL WHERE lead_id = ANY(ARRAY(SELECT id FROM target))),
+missed_calls AS (UPDATE missed_call_states SET lead_id = NULL WHERE lead_id = ANY(ARRAY(SELECT id FROM target))),
+gone AS (DELETE FROM leads WHERE id = ANY(ARRAY(SELECT id FROM target)) RETURNING id)
+SELECT allowed.id, gone.id IS NOT NULL AS deleted, files.external_url
+FROM allowed LEFT JOIN gone ON gone.id = allowed.id
+LEFT JOIN files ON files.lead_id = gone.id AND right(lower(trim(files.external_source)), 3) = '_s3'
+""")
 
+
+def _hard_delete_leads(lead_ids: list[str], user: User, db: Session, *, skip_signed: bool = False, log_endpoint: str = "") -> dict[str, bool]:
+    """The user's leads among these, and whether each was deleted. log_endpoint: also saves each one's change log, for a
+    request of several leads (the request's own log is of one lead)."""
     try:
-        job_ids = [
-            row[0]
-            for row in db.query(LeadJob.id).filter(LeadJob.lead_id == resolved_lead_id).all()
-            if row and row[0]
-        ]
-        if job_ids:
-            db.query(LeadJobCharge).filter(LeadJobCharge.job_id.in_(job_ids)).delete(synchronize_session=False)
-
-        s3_urls_to_delete = [
-            attachment.external_url or ""
-            for attachment in db.query(LeadAttachment).filter(LeadAttachment.lead_id == resolved_lead_id).all()
-            if (attachment.external_source or "").strip().lower().endswith("_s3")
-        ]
-        db.query(LeadAttachment).filter(LeadAttachment.lead_id == resolved_lead_id).delete(synchronize_session=False)
-        db.query(LeadJob).filter(LeadJob.lead_id == resolved_lead_id).delete(synchronize_session=False)
-        db.query(Task).filter(Task.lead_id == resolved_lead_id).delete(synchronize_session=False)
-        db.query(AutoAssignEvent).filter(AutoAssignEvent.lead_id == resolved_lead_id).delete(synchronize_session=False)
-        db.query(OutreachEvent).filter(OutreachEvent.lead_id == resolved_lead_id).delete(synchronize_session=False)
-        db.query(MessageState).filter(MessageState.lead_id == resolved_lead_id).update(
-            {MessageState.lead_id: None}, synchronize_session=False
-        )
-        db.query(MissedCallState).filter(MissedCallState.lead_id == resolved_lead_id).update(
-            {MissedCallState.lead_id: None}, synchronize_session=False
-        )
-        db.query(CommunicationAssociation).filter(
-            CommunicationAssociation.lead_id == resolved_lead_id
-        ).delete(synchronize_session=False)
-
-        if smartmoving_id:
-            db.query(Followup).filter(Followup.smartmoving_id == smartmoving_id).delete(synchronize_session=False)
-            db.query(SentMessage).filter(SentMessage.smartmoving_id == smartmoving_id).delete(synchronize_session=False)
-            db.query(OutreachEvent).filter(OutreachEvent.smartmoving_id == smartmoving_id).delete(synchronize_session=False)
-
-        db.delete(lead)
+        rows = db.execute(DELETE_LEADS_SQL, {
+            "lead_ids": lead_ids, "user_id": user.id, "is_admin": user.role == "admin", "skip_signed": skip_signed,
+        }).all()
+        found = {lead_id: bool(deleted) for lead_id, deleted, _ in rows}
+        logs = [{"lead_id": lead_id, "actor_user_id": user.id, "actor_name": user.name, "method": "POST",
+                 "endpoint": log_endpoint, "response_status": 200} for lead_id, deleted in found.items() if deleted]
+        if log_endpoint and logs:
+            db.execute(insert(LeadUpdateLog), logs)
         db.commit()
-        for external_url in s3_urls_to_delete:
-            try:
-                _delete_s3_url(external_url)
-            except Exception:
-                logger.exception("Failed cleaning S3 file after deleting lead %s", resolved_lead_id)
     except Exception:
         db.rollback()
-        logger.exception("Failed to hard-delete lead %s", resolved_lead_id)
-        raise HTTPException(status_code=500, detail="Failed to delete lead")
+        logger.exception("Failed to hard-delete leads %s", lead_ids)
+        raise HTTPException(status_code=500, detail="Failed to delete lead" if len(lead_ids) == 1 else "Failed to delete leads")
+    try:
+        _delete_s3_urls([external_url for _, _, external_url in rows if external_url])
+    except Exception:
+        logger.exception("Failed cleaning S3 files after deleting leads %s", lead_ids)
+    return found
+
+
+def _hard_delete_lead(lead_id: str, user: User, db: Session) -> bool:
+    """False when the user has no such lead."""
+    return bool(_hard_delete_leads([lead_id], user, db))
 
 
 MAX_ATTACHMENT_SIZE_BYTES = 15 * 1024 * 1024  # 15 MB
@@ -3816,6 +3844,17 @@ def _delete_s3_url(external_url: str) -> None:
     boto3.client("s3").delete_object(Bucket=configured_bucket, Key=parsed.path.lstrip("/"))
 
 
+def _delete_s3_urls(external_urls: list[str]) -> None:
+    """Many files at once: a request to S3 for each 1000."""
+    bucket = (os.getenv("ATTACHMENTS_BUCKET") or "").strip()
+    parsed = [urlparse(url.strip()) for url in external_urls]
+    keys = [{"Key": url.path.lstrip("/")} for url in parsed if bucket and url.scheme == "s3" and url.netloc == bucket]
+    for start in range(0, len(keys), 1000):
+        result = boto3.client("s3").delete_objects(Bucket=bucket, Delete={"Objects": keys[start:start + 1000], "Quiet": True})
+        for error in result.get("Errors", []):
+            logger.error("Could not delete S3 file %s: %s", error.get("Key"), error.get("Code"))
+
+
 def _stored_attachment_bytes(row: LeadAttachment) -> bytes | None:
     external_url = (row.external_url or "").strip()
     external_source = (row.external_source or "").strip().lower()
@@ -5044,7 +5083,7 @@ def _refresh_lead_from_smartmoving(
                     detail="SmartMoving opportunity was not found; the CRM lead was not changed",
                 )
             resolved_lead_id = lead.id
-            _hard_delete_lead(lead, db)
+            _hard_delete_lead(resolved_lead_id, user, db)
             return {
                 "ok": True,
                 "deleted_lead_id": resolved_lead_id,

@@ -9,38 +9,38 @@ const nameOf = (lead: Lead) => String(lead.full_name || "Unnamed lead");
 const stageOf = (lead: Lead) => String(lead.status || "new").toLowerCase();
 const count = (n: number) => `${n} lead${n === 1 ? "" : "s"}`;
 
-// Deletes the leads ticked in the list, one after another, as the lead page's own Delete does. The ones that could not
-// be deleted stay ticked, so they stay here with the reason.
+// Deletes the leads ticked in the list, all in one request. The signed ones are not deleted: they stay ticked, so they
+// stay here with the reason.
 export default function DeleteLeadsDialog({ token, leads, onClose, onDeleted }: {
   token: string | null; leads: Lead[]; onClose: () => void; onDeleted: (leadIds: string[]) => void;
 }) {
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [failures, setFailures] = useState<Record<string, string>>({});
-  const busy = progress !== null;
+  const [busy, setBusy] = useState(false);
+  const [signed, setSigned] = useState<ReadonlySet<string>>(new Set());
+  const [error, setError] = useState("");
   const booked = leads.filter(lead => BOOKED.has(stageOf(lead))).length;
-  const failed = leads.filter(lead => failures[lead.id]).length;
+  const kept = leads.filter(lead => signed.has(lead.id)).length;
 
   async function deleteAll() {
-    const deleted: string[] = [];
-    const failedNow: Record<string, string> = {};
-    for (const [index, lead] of leads.entries()) {
-      setProgress({ done: index, total: leads.length });
-      try {
-        const res = await fetch(`${API_BASE}/api/leads/${encodeURIComponent(lead.id)}`, { method: "DELETE", headers: authHeaders(token) });
-        // 404: someone deleted it already.
-        if (!res.ok && res.status !== 404) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(typeof body.detail === "string" ? body.detail : `HTTP ${res.status}`);
-        }
-        deleted.push(lead.id);
-      } catch (reason) {
-        failedNow[lead.id] = reason instanceof Error ? reason.message : "Failed to delete lead";
-      }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/leads/delete`, {
+        method: "POST", headers: { ...authHeaders(token), "Content-Type": "application/json" },
+        body: JSON.stringify({ lead_ids: leads.map(lead => lead.id) }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : `HTTP ${res.status}`);
+      const signedNow = new Set<string>(body.signed_lead_ids);
+      setSigned(signedNow);
+      // Neither deleted now nor signed: someone deleted it already.
+      const gone = leads.filter(lead => !signedNow.has(lead.id)).map(lead => lead.id);
+      if (gone.length) onDeleted(gone);
+      if (!signedNow.size) onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Failed to delete leads");
+    } finally {
+      setBusy(false);
     }
-    setFailures(failedNow);
-    setProgress(null);
-    if (deleted.length) onDeleted(deleted);
-    if (!Object.keys(failedNow).length) onClose();
   }
 
   return (
@@ -52,11 +52,12 @@ export default function DeleteLeadsDialog({ token, leads, onClose, onDeleted }: 
         </header>
         <p>Their jobs, files, payments and tasks are deleted too. This cannot be undone.</p>
         {booked > 0 && <p className="aur-alert" role="alert">{`${count(booked)} here ${booked === 1 ? "is" : "are"} booked, scheduled or completed.`}</p>}
-        {failed > 0 && !busy && <p className="aur-alert" role="alert">{`${count(failed)} could not be deleted. A lead with signed documents cannot be deleted.`}</p>}
+        {kept > 0 && !busy && <p className="aur-alert" role="alert">{`${count(kept)} could not be deleted. A lead with signed documents cannot be deleted.`}</p>}
+        {error && <p className="aur-alert" role="alert">{error}</p>}
         <ul>
           {leads.map(lead => (
             <li key={lead.id}>
-              <span><b>{nameOf(lead)}</b><small className="aur-muted">{failures[lead.id] || String(lead.company_name || "Unassigned company")}</small></span>
+              <span><b>{nameOf(lead)}</b><small className="aur-muted">{signed.has(lead.id) ? "Has signed documents" : String(lead.company_name || "Unassigned company")}</small></span>
               <span className={`aur-stage stage-${stageOf(lead)}`}>{stageOf(lead)}</span>
             </li>
           ))}
@@ -64,7 +65,7 @@ export default function DeleteLeadsDialog({ token, leads, onClose, onDeleted }: 
         <footer>
           <button type="button" className="aur-btn is-ghost" autoFocus disabled={busy} onClick={onClose}>Cancel</button>
           <button type="button" className="aur-btn is-danger" disabled={busy || !leads.length} onClick={() => void deleteAll()}>
-            {progress ? `Deleting ${progress.done + 1} of ${progress.total}…` : `Delete ${count(leads.length)}`}
+            {busy ? "Deleting…" : `Delete ${count(leads.length)}`}
           </button>
         </footer>
       </section>

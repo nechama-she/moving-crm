@@ -5,12 +5,12 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 from dotenv import load_dotenv
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
-from database import get_db
+from database import SessionLocal, get_db
 from models import User
 
 load_dotenv()
@@ -82,7 +82,24 @@ def is_token_valid(token: str) -> bool:
         return False
 
 
+def request_user(request: Request) -> User | None:
+    """The user of the request's token, read once per request and shared by the logs, the global check and the route."""
+    if not hasattr(request.state, "user"):
+        scheme, _, token = (request.headers.get("Authorization") or "").partition(" ")
+        try:
+            user_id = decode_access_token(token.strip()).get("sub") if scheme.lower() == "bearer" else None
+        except jwt.PyJWTError:
+            user_id = None
+        user = None
+        if user_id:
+            with SessionLocal() as db:
+                user = db.query(User).filter(User.id == user_id).first()
+        request.state.user = user
+    return request.state.user
+
+
 def get_current_user(
+    request: Request,
     creds: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
@@ -95,10 +112,10 @@ def get_current_user(
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
 
-    user = db.query(User).filter(User.id == user_id).first()
+    user = request_user(request)
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
-    return user
+    return db.merge(user, load=False)  # Into the route's own session, without another query.
 
 
 def require_admin(user: User = Depends(get_current_user)) -> User:

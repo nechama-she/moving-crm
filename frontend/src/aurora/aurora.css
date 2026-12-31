@@ -197,7 +197,7 @@
 .aur-table th .aur-check { margin-right: 10px; vertical-align: middle; }
 .aur-selection { display: flex; align-items: center; gap: 8px; margin: 0 12px 12px; padding: 6px 8px 6px 14px; border-radius: 12px; background: var(--aur-accent-wash); font-size: 13px; }
 .aur-selection strong { margin-right: auto; }
-.aur-dialog-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgba(14, 21, 48, 0.35); }
+.aur-dialog-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(14, 21, 48, 0.35); }
 .aur-dialog { width: min(480px, 100%); max-height: min(640px, 100%); box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; font-size: 13px; }
 .aur-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .aur-dialog header strong { font-size: 16px; font-weight: 800; }
