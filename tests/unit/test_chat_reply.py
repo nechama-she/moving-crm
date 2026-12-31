@@ -54,6 +54,7 @@ def meta(monkeypatch):
         def put_item(self, Item):
             state['saved'].append(Item)
 
+    monkeypatch.setenv('CHAT_REPLY_DRY_RUN', 'false')
     monkeypatch.setattr(messenger, 'send_meta_message', send)
     monkeypatch.setattr(messenger, '_cache_table', Cache())
     monkeypatch.setattr(messenger, 'conversations_table', Conversations())
@@ -64,6 +65,24 @@ def reply(db, messenger, reply_to='m-in', platform='messenger'):
     body = messenger.ChatReply(lead_id='lead', platform=platform, user_id='psid-1', page_id='page-1',
                                text='What size is the unit?', reply_to=reply_to, timestamp=1000)
     return messenger.send_chat_reply(body, None, db)
+
+
+@pytest.mark.parametrize('setting', ['true', None, ''])
+def test_dev_never_sends_to_the_customer(db, meta, monkeypatch, setting):
+    messenger, state = meta
+    if setting is None:
+        monkeypatch.delenv('CHAT_REPLY_DRY_RUN')
+    else:
+        monkeypatch.setenv('CHAT_REPLY_DRY_RUN', setting)
+    assert reply(db, messenger)['status'] == 'not_sent'
+    assert state['sent'] == []
+    assert (state['saved'][0]['text'], state['saved'][0]['send_error']) == \
+        ('What size is the unit?', 'Dev does not send messages to customers')
+
+
+def test_only_prod_sends_the_chats_replies():
+    template = (ROOT / 'infra' / 'template.yaml').read_text(encoding='utf-8')
+    assert template.count('CHAT_REPLY_DRY_RUN: !If [IsProd, "false", "true"]') == 1
 
 
 def test_every_switch_on_sends_and_saves_it_as_sent(db, meta):

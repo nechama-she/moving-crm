@@ -203,6 +203,8 @@ def send_chat_reply(body: ChatReply, _: User = Depends(require_admin), db: Sessi
         reason = f"The chat's lead ({body.lead_id}) is not in the CRM"
     else:
         reason = _chat_off(db, lead, company)
+    if reason is None and os.getenv("CHAT_REPLY_DRY_RUN", "true").strip().lower() != "false":
+        reason = "Dev does not send messages to customers"  # Also when the setting is missing: never sent by mistake.
     message_id = None
     if reason is None:
         try:
